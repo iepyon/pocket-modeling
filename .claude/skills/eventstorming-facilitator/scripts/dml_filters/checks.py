@@ -204,6 +204,9 @@ def unknown_evt_in_policy(model: dict) -> list[Finding]:
     return findings
 
 
+SYSTEM_ACTOR = "System"  # eventstorming_build.py の SKIP_SYSTEM_ACTOR と同じ扱い
+
+
 def language_coverage(model: dict) -> list[Finding]:
     """`contexts[].lang` に登録されていない名前付き要素を列挙する。
 
@@ -216,7 +219,8 @@ def language_coverage(model: dict) -> list[Finding]:
         for cat in ("aggs", "actors", "cmds", "evts", "pols", "qrys", "vos"):
             cat_dict = lang.get(cat) or {}
             if isinstance(cat_dict, dict):
-                registered.update(cat_dict.keys())
+                # ラベルが空のキーは未登録と同じ（ビルダーの用語索引も空ラベルを飛ばし、付箋に「訳未登録」が付く）
+                registered.update(k for k, v in cat_dict.items() if str(v or "").strip())
 
     findings: list[Finding] = []
     reported: set[str] = set()  # warn は同じ識別子を 1 回だけ報告する
@@ -251,7 +255,9 @@ def language_coverage(model: dict) -> list[Finding]:
     _check(scenarios, lambda x: x.get("evt"), "EVT", "scenarios")
     _check(policies, lambda x: x.get("name"), "POL", "policies")
     # 以下はフロー図の付箋に出る識別子。既存 DML の終了コードを変えないよう warn にとどめる。
-    _check(scenarios, lambda x: x.get("actor"), "ACTOR", "scenarios", severity="warn", suffix=".actor")
+    # System はフロー図に付箋を描かない（ビルダーの SKIP_SYSTEM_ACTOR）ので、ラベルも要らない
+    _check(scenarios, lambda x: None if x.get("actor") == SYSTEM_ACTOR else x.get("actor"),
+           "ACTOR", "scenarios", severity="warn", suffix=".actor")
     _check(scenarios, lambda x: [b.get("evt") for b in x.get("brs") or [] if isinstance(b, dict)],
            "EVT", "scenarios", severity="warn", suffix=".brs")
     _check(scenarios, lambda x: _to_list(x.get("qry")), "QRY", "scenarios", severity="warn", suffix=".qry")

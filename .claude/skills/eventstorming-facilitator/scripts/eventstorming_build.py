@@ -2176,19 +2176,12 @@ def strip_for_artifact(html: str) -> str:
     - `<meta http-equiv="refresh">` と `.reload-note` を除去（再公開で自動リロードされる）
     - `<!DOCTYPE>` / `<html>` / `<head>` / `<body>` の外枠と charset meta を除去
       （公開時に Artifact 側のスケルトンで包まれるため、中身だけを渡す）
-    - Mermaid の CDN 読み込みと初期化を除去（Artifact は `<pre class="mermaid">` を自前で描画する）
+    - Mermaid の CDN 読み込み（版を固定した jsdelivr）と初期化は残す。Artifact 側が `<pre class="mermaid">`
+      を描画する保証は無く、除くと状態遷移図がソースのまま出るため
     - ページ上部（進捗バーの直前）にグリル質問パネル `templates/grill-panel.html` を差し込む
     """
     html = re.sub(r'[ \t]*<meta http-equiv="refresh"[^>]*>\s*\n', "", html)
     html = re.sub(r'[ \t]*<div class="reload-note">.*?</div>\s*\n', "", html)
-    html = re.sub(
-        r"[ \t]*<!-- Mermaid:.*?-->\s*<script src=\"[^\"]*mermaid[^\"]*\"></script>\s*"
-        r"<script>.*?</script>\s*\n",
-        "",
-        html,
-        count=1,
-        flags=re.DOTALL,
-    )
     html = re.sub(r"<!DOCTYPE html>\s*", "", html, count=1)
     html = re.sub(r"</?(?:html|head|body)(?:\s[^>]*)?>\s*\n?", "", html)
     html = re.sub(r'[ \t]*<meta charset="[^"]*">\s*\n', "", html, count=1)

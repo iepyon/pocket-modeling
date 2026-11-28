@@ -10,7 +10,11 @@
 
 未反映とは次のどちらか:
     - 回答の qid が grill/progress の reflected に無い
-    - 回答の at が reflected[qid].at より新しい（パネルの「選び直す」で届いた回答）
+    - 選び直された回答（パネルの「選び直す」で届いた回答）。reflected[qid].rev があれば、
+      回答の rev（無ければ 1）がそれより大きいもの。rev の無い古い記録では、回答の at が
+      reflected[qid].at より新しいもの
+      （回答の at はブラウザの時計、反映の at は Claude 側の時計で付くので、時計がずれると
+      時刻の比較では選び直しを取りこぼす。版番号はどちらの時計にも依存しない）
 
 反映の記録の時刻（reflected[qid].at）が現在より先になっているものは、警告を出す。
 未来の時刻があると、その後に届いた選び直しが「反映済み」に見えて拾えなくなるため、
@@ -92,6 +96,12 @@ def load_reflected(root: Path) -> dict:
 CLOCK_SLACK_SEC = 120  # 時計の揺れとして許す幅
 
 
+def answer_rev(a: dict) -> int:
+    """回答の版（パネルは選び直すたびに rev を 2, 3, … と増やす。初回は rev なし＝1）。"""
+    rev = a.get("rev")
+    return rev if isinstance(rev, int) and rev > 0 else 1
+
+
 def future_reflections(reflected: dict, now: datetime | None = None) -> dict[str, datetime]:
     """reflected のうち、at が現在（＋揺れ）より先のもの（qid → at）。手書きの時刻の誤り。"""
     now = now or datetime.now(timezone.utc)
@@ -111,6 +121,10 @@ def pending(answers: list[dict], reflected: dict, now: datetime | None = None) -
         rec = reflected.get(qid)
         if not isinstance(rec, dict):
             rows.append({**a, "_reason": "未反映"})
+            continue
+        if isinstance(rec.get("rev"), int):
+            if answer_rev(a) > rec["rev"]:
+                rows.append({**a, "_reason": "選び直し"})
             continue
         a_at, r_at = _parse_at(a.get("at")), _parse_at(rec.get("at"))
         if a_at and r_at and a_at > r_at:

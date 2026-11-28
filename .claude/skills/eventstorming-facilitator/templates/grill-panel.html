@@ -4,7 +4,7 @@
        質問エリア  #grill        … 答えたらすぐ次の質問へ進む（モデルの反映を待たない）
        反映エリア  #grill-model  … 回答がモデルに反映されたかどうかを表示（この下がモデル本体）
      - 質問:  db `grill/current`  {questions: [...]} … Claude が ArtifactData で書く（閲覧者は読むだけ）
-     - 反映:  db `grill/progress` {reflected: {<qid>: {summary, at}}} … Claude が書く
+     - 反映:  db `grill/progress` {reflected: {<qid>: {summary, at, rev}}} … Claude が書く（rev は反映した回答の版）
      - 回答:  db `answers/<qid>--<uid>` … 閲覧者がこのパネルから書く（choices[] ＋ 単一選択時は互換用 choice）
               「これまでの回答」から選び直すと、同じドキュメントを rev（版）と prev（前の回答）つきで上書きする
      - 通知:  回答保存後、comments.sendToClaude でこのページを見張っている Claude のセッションを起こす
@@ -236,11 +236,18 @@
   }
   function cancelReselect() { S.redo = ''; S.formErr = ''; render(); }
   function atOf(v) { var t = Date.parse(str(v)); return isNaN(t) ? 0 : t; }
-  // 反映待ちか: qid が reflected に無い、または回答が反映より新しい（選び直された回答）
+  // 反映待ちか: qid が reflected に無い、または選び直された回答。
+  // 反映の記録に rev（反映したときの回答の版）があれば版で比べる。回答の at はこの端末の時計、
+  // 反映の at は Claude 側の時計なので、時刻で比べると時計のずれで選び直しを取りこぼす。
+  // rev の無い古い記録だけ時刻で比べる
   function isPending(a) {
     if (!str(a.qid)) return false;
     var r = S.reflected[a.qid];
     if (!r) return true;
+    if (typeof r.rev === 'number') {
+      var aRev = (typeof a.rev === 'number' && a.rev > 0) ? a.rev : 1;
+      return aRev > r.rev;
+    }
     var aAt = atOf(a.at), rAt = atOf(r.at);
     return !!(aAt && rAt && aAt > rAt);
   }

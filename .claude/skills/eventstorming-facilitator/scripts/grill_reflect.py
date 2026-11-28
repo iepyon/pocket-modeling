@@ -13,9 +13,14 @@
     3. 出力された JSON の writes を ArtifactData の batch にそのまま渡す
        質問の列の書き換え（grill_queue.py の出力）も同じ batch に入れるなら --queue-op <file>
 
-出力: {"writes": [ {op: "update", collection: "grill", doc_id: "progress", data: {...}, if_version: N}, … ]}
+出力: {"writes": [ {op: "update", collection: "grill", doc_id: "progress", data: {"reflected": <全件>}, if_version: N}, … ]}
+      保存した progress の reflected に今回の記録を混ぜた **全件** を書く（update はトップレベルの
+      キー単位で置き換わるので、今回の分だけを書くと前の記録が消える）。
 
-終了コード: 0 = 出力した／ 1 = 時刻や qid の誤りで出力しなかった／ 2 = 入力の誤り
+各記録には、そのとき見えている回答の版（rev）の最大値を入れる。選び直しの判定は時刻ではなく
+この版で行う（回答の時刻はブラウザの時計なので、Claude 側の時計と比べると取りこぼす）。
+
+終了コード: 0 = 出力した／ 1 = qid や summary の誤りで出力しなかった／ 2 = 入力の誤り
 """
 
 from __future__ import annotations
@@ -26,54 +31,62 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from grill_pending import _parse_at, load_answers, load_grill_doc
+from grill_pending import _parse_at, answer_rev, load_answers, load_grill_doc
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def build_writes(root: Path, entries: list[tuple[str, str]], decisions: list[str],
+def build_writes(root: Path, entries: list[tuple[str, str, list[str]]],
                  now: datetime | None = None, queue_op: dict | None = None,
-                 allow_unanswered: bool = False) -> tuple[dict | None, list[str]]:
-    """(batch 用の dict, エラー一覧) を返す。エラーがあれば dict は None。"""
+                 allow_unanswered: bool = False) -> tuple[dict | None, list[str], list[str]]:
+    """entries は (qid, summary, decisions) の列。(batch 用の dict, エラー一覧, 警告一覧) を返す。
+    エラーがあれば dict は None。"""
     now = now or _now()
     errors: list[str] = []
+    warnings: list[str] = []
     answers = load_answers(root)
     latest: dict[str, datetime] = {}
+    revs: dict[str, int] = {}
     for a in answers:
         at = _parse_at(a.get("at"))
         qid = a.get("qid")
-        if qid and at and (qid not in latest or at > latest[qid]):
+        if not qid:
+            continue
+        revs[qid] = max(revs.get(qid, 0), answer_rev(a))
+        if at and (qid not in latest or at > latest[qid]):
             latest[qid] = at
-    answered = {a.get("qid") for a in answers}
-    reflected: dict[str, dict] = {}
+    progress, version = load_grill_doc(root, "progress")
+    reflected = dict(progress.get("reflected") or {}) if isinstance(progress.get("reflected"), dict) else {}
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    for qid, summary in entries:
+    for qid, summary, decisions in entries:
         if not summary.strip():
             errors.append(f"{qid}: summary が空です（モデルを変えなかったときも、そう書きます）")
-        if qid not in answered and not allow_unanswered:
+        if qid not in revs and not allow_unanswered:
             errors.append(f"{qid}: 保存した answers にこの qid の回答がありません（qid の打ち間違い？）")
-        if qid in latest and latest[qid] > now:
-            errors.append(
-                f"{qid}: 回答の時刻（{latest[qid]:%H:%M:%S}）が実時計（{now:%H:%M:%S}）より先です。"
-                "answers を保存し直してから実行してください"
+        if qid in latest and (latest[qid] - now).total_seconds() > 120:
+            # 回答の時刻はブラウザの時計。ずれていても判定は rev で行うので、止めずに知らせるだけ
+            warnings.append(
+                f"{qid}: 回答の時刻（{latest[qid]:%H:%M:%S}）が実時計（{now:%H:%M:%S}）より先です"
+                "（回答した端末の時計がずれている可能性）"
             )
         rec: dict = {"at": stamp, "summary": summary}
+        if qid in revs:
+            rec["rev"] = revs[qid]
         if decisions:
             rec["decisions"] = decisions
         reflected[qid] = rec
     if errors:
-        return None, errors
+        return None, errors, warnings
     writes = []
     if queue_op:
         writes.append(queue_op)
-    _progress, version = load_grill_doc(root, "progress")
     op = {"op": "update", "collection": "grill", "doc_id": "progress", "data": {"reflected": reflected}}
     if version is not None:
         op["if_version"] = version
     writes.append(op)
-    return {"writes": writes}, []
+    return {"writes": writes}, [], warnings
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -91,18 +104,22 @@ def main(argv: list[str] | None = None) -> int:
     if not root.is_dir():
         print(f"❌ ディレクトリがありません: {root}", file=sys.stderr)
         return 2
-    entries: list[tuple[str, str]] = []
+    decisions = [d.strip() for d in (args.decisions or "").split(",") if d.strip()]
+    entries: list[tuple[str, str, list[str]]] = []
     if args.qid:
         if not args.summary:
             print("❌ --qid には --summary が要ります", file=sys.stderr)
             return 2
-        entries += [(q, args.summary) for q in args.qid]
+        entries += [(q, args.summary, decisions) for q in args.qid]
+    elif decisions:
+        print("❌ --decisions は --qid と組で使います（--entry には付きません）", file=sys.stderr)
+        return 2
     for e in args.entry:
         qid, sep, summary = e.partition("=")
         if not sep:
             print(f"❌ --entry は qid=summary の形です: {e}", file=sys.stderr)
             return 2
-        entries.append((qid.strip(), summary.strip()))
+        entries.append((qid.strip(), summary.strip(), []))
     if not entries:
         print("❌ --qid か --entry が要ります", file=sys.stderr)
         return 2
@@ -111,9 +128,10 @@ def main(argv: list[str] | None = None) -> int:
         queue_op = json.loads(Path(args.queue_op).read_text(encoding="utf-8"))
         if isinstance(queue_op, dict) and "writes" in queue_op:
             queue_op = queue_op["writes"][0]
-    decisions = [d.strip() for d in (args.decisions or "").split(",") if d.strip()]
-    batch, errors = build_writes(root, entries, decisions, queue_op=queue_op,
-                                 allow_unanswered=args.allow_unanswered)
+    batch, errors, warnings = build_writes(root, entries, queue_op=queue_op,
+                                           allow_unanswered=args.allow_unanswered)
+    for w in warnings:
+        print(f"⚠ {w}", file=sys.stderr)
     if errors:
         for e in errors:
             print(f"❌ {e}", file=sys.stderr)

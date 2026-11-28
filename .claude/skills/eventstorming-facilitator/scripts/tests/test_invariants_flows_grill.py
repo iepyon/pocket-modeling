@@ -134,6 +134,67 @@ class TestPhaseOutputsMissing(unittest.TestCase):
         self.assertEqual(phase_outputs_missing(m), [])
 
 
+class TestLanguageCoverageFixes(unittest.TestCase):
+    def _model(self, label):
+        return {"contexts": [{"name": "a", "lang": {"cmds": {"PlaceOrder": label}}}],
+                "scenarios": [{"name": "注文する", "ctx": "a", "actor": "System", "cmd": "PlaceOrder"}]}
+
+    def test_empty_label_is_unregistered(self):
+        """空のラベルは未登録と数える（review #4）。"""
+        msgs = [f.message for f in CHECKS["language_coverage"](self._model("  "))]
+        self.assertTrue(any("PlaceOrder" in m for m in msgs))
+        self.assertFalse(any("PlaceOrder" in m for m in
+                             (f.message for f in CHECKS["language_coverage"](self._model("注文する")))))
+
+    def test_system_actor_is_not_reported(self):
+        """System の付箋は描かれないので、ラベル抜けとして出さない（review #5）。"""
+        msgs = [f.message for f in CHECKS["language_coverage"](self._model("注文する"))]
+        self.assertFalse(any("System" in m for m in msgs))
+
+
+class TestQuintDuplicatesLiveness(unittest.TestCase):
+    def test_duplicates_skips_liveness(self):
+        """--duplicates では liveness が常に通ってしまうので検査しない（review #1）。"""
+        d = Path(tempfile.mkdtemp())
+        fake = d / "fake.py"
+        log = d / "calls.txt"
+        fake.write_text("import sys\nopen(%r, 'a').write(' '.join(sys.argv) + '\\n')\nprint('[ok]')\n" % str(log),
+                        encoding="utf-8")
+        dml = d / "m.dml.yaml"
+        dml.write_text(yaml.safe_dump({
+            "aggregates": [{"name": "Order", "ctx": "a", "states": ["PLACED", "PAID"],
+                            "transitions": [{"from": "PLACED", "to": "PAID", "via": "Pay"}]}],
+            "scenarios": [{"name": "払う", "ctx": "a", "actor": "U", "cmd": "Pay", "evt": "Paid", "agg": "Order"}],
+            "narratives": [{"id": "happy", "kind": "happy", "entry": "払う"}],
+            "invariants": [{"name": "Paid", "kind": "liveness", "when": {"agg": "Order", "in": ["PLACED"]},
+                            "eventually": {"agg": "Order", "in": ["PAID"]}}],
+        }, allow_unicode=True), encoding="utf-8")
+        # QUINT_BIN は 1 語として扱われるので、python で包むラッパーを置く
+        wrapper = d / "q.sh"
+        wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} {fake} \"$@\"\n", encoding="utf-8")
+        wrapper.chmod(0o755)
+        env = {**os.environ, "QUINT_BIN": str(wrapper)}
+        for dup, expect_live in ((True, False), (False, True)):
+            log.write_text("", encoding="utf-8")
+            args = [sys.executable, str(SCRIPTS / "dml_to_quint.py"), str(dml), "--out", str(d / "m.qnt"),
+                    "--run", "--backend=typescript"] + (["--duplicates"] if dup else [])
+            r = subprocess.run(args, capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual("allQuiescent" in log.read_text(encoding="utf-8"), expect_live)
+            if dup:
+                self.assertIn("liveness を検査しません", r.stderr)
+
+
+class TestArtifactKeepsMermaid(unittest.TestCase):
+    def test_mermaid_script_kept_and_pinned(self):
+        """Artifact 版でも Mermaid の読み込みを残し、版を固定する（review #8）。"""
+        import eventstorming_build
+        html = (SCRIPTS.parent / "templates" / "event-flow.html").read_text(encoding="utf-8")
+        out = eventstorming_build.strip_for_artifact(html)
+        self.assertIn("cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js", out)
+        self.assertIn("mermaid.initialize", out)
+
+
 class TestRenameAffects(unittest.TestCase):
     def test_qualified_reference_is_renamed(self):
         m = {"policies": [{"name": "NotifyX"}],
@@ -203,7 +264,13 @@ class TestDmlctl(unittest.TestCase):
                                  "--no-postprocess").returncode, 2)
 
     def test_init_uses_clock(self):
-        r = _dmlctl("init", "--domain=テスト", "--no-postprocess", cwd=self.dir)
+        sub = self.dir / "sub"
+        sub.mkdir()
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.dir)}
+        # サブフォルダから実行しても、リポジトリのルート（CLAUDE_PROJECT_DIR）に作る（review #7）
+        r = subprocess.run([sys.executable, str(DMLCTL), "init", "--domain=テスト", "--no-postprocess"],
+                           capture_output=True, text=True, cwd=sub, env=env)
+        self.assertFalse((sub / "docs").exists())
         self.assertEqual(r.returncode, 0, r.stderr)
         files = list((self.dir / "docs/eventstorming").glob("eventstorming-*.dml.yaml"))
         self.assertEqual(len(files), 1)
@@ -275,19 +342,56 @@ class TestGrillTools(unittest.TestCase):
     def test_reflect_stamps_clock_and_version(self):
         _write(self.root, "answers/q-1--u.json", {"qid": "q-1", "at": _iso(self.now - timedelta(minutes=1))})
         _write(self.root, "grill/progress.json", {"data": {"reflected": {}}, "version": 7})
-        batch, errors = grill_reflect.build_writes(self.root, [("q-1", "記録した")], ["D3"], now=self.now)
+        batch, errors, _w = grill_reflect.build_writes(self.root, [("q-1", "記録した", ["D3"])], now=self.now)
         self.assertEqual(errors, [])
         op = batch["writes"][0]
         self.assertEqual(op["if_version"], 7)
         rec = op["data"]["reflected"]["q-1"]
         self.assertEqual(rec["at"], _iso(self.now))
         self.assertEqual(rec["decisions"], ["D3"])
+        self.assertEqual(rec["rev"], 1)
 
-    def test_reflect_rejects_unknown_qid_and_future_answer(self):
+    def test_reflect_keeps_earlier_records(self):
+        """update は reflected を丸ごと置き換えるので、前の記録を混ぜた全件を書く（review #2）。"""
+        _write(self.root, "answers/q-3--u.json", {"qid": "q-3", "at": _iso(self.now)})
+        old = {"q-1": {"at": "2026-01-01T00:00:00Z", "summary": "a"}, "q-2": {"at": "2026-01-01T00:00:00Z", "summary": "b"}}
+        _write(self.root, "grill/progress.json", {"data": {"reflected": old}, "version": 2})
+        batch, errors, _w = grill_reflect.build_writes(self.root, [("q-3", "c", [])], now=self.now)
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(batch["writes"][0]["data"]["reflected"]), ["q-1", "q-2", "q-3"])
+
+    def test_reflect_rejects_unknown_qid_and_warns_future_answer(self):
         _write(self.root, "answers/q-1--u.json", {"qid": "q-1", "at": _iso(self.now + timedelta(hours=1))})
-        batch, errors = grill_reflect.build_writes(self.root, [("q-1", "s"), ("q-9", "s")], [], now=self.now)
+        batch, errors, _w = grill_reflect.build_writes(self.root, [("q-1", "s", []), ("q-9", "s", [])], now=self.now)
         self.assertIsNone(batch)
-        self.assertEqual(len(errors), 2)
+        self.assertEqual(len(errors), 1)
+        batch, errors, warnings = grill_reflect.build_writes(self.root, [("q-1", "s", [])], now=self.now)
+        self.assertIsNotNone(batch)  # 端末の時計のずれでは止めない
+        self.assertEqual(len(warnings), 1)
+
+    def test_rechoice_found_despite_slow_browser_clock(self):
+        """ブラウザの時計が遅れていても、選び直しを版（rev）で拾う（review #3）。"""
+        _write(self.root, "answers/q-4--u.json", {"qid": "q-4", "at": _iso(self.now - timedelta(minutes=10))})
+        batch, _e, _w = grill_reflect.build_writes(self.root, [("q-4", "s", [])], now=self.now)
+        _write(self.root, "grill/progress.json", {"reflected": batch["writes"][0]["data"]["reflected"]})
+        # 実際はあとで選び直したが、遅れた時計で反映より前の時刻が付いた回答
+        _write(self.root, "answers/q-4--u.json",
+               {"qid": "q-4", "at": _iso(self.now - timedelta(minutes=2)), "rev": 2, "prev": {"choices": ["a"]}})
+        rows = grill_pending.pending(grill_pending.load_answers(self.root), grill_pending.load_reflected(self.root))
+        self.assertEqual([(r["qid"], r["_reason"]) for r in rows], [("q-4", "選び直し")])
+
+    def test_reflect_decisions_only_on_qid_entries(self):
+        """--decisions は --qid の記録にだけ付く（review #6）。"""
+        for q in ("q-1", "q-2"):
+            _write(self.root, f"answers/{q}--u.json", {"qid": q, "at": _iso(self.now)})
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            rc = grill_reflect.main([str(self.root), "--qid", "q-1", "--summary", "s", "--decisions", "D7",
+                                     "--entry", "q-2=other"])
+        self.assertEqual(rc, 0)
+        rec = json.loads(out.getvalue())["writes"][0]["data"]["reflected"]
+        self.assertEqual(rec["q-1"]["decisions"], ["D7"])
+        self.assertNotIn("decisions", rec["q-2"])
 
     def test_queue_prune_front_add(self):
         q = lambda qid: {"qid": qid, "text": "?", "options": [{"label": "x"}, {"label": "y"}]}  # noqa: E731

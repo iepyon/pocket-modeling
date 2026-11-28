@@ -400,7 +400,9 @@ Markdown 風の散文として書く。bullet (`- foo`) と `**強調**` は HTM
 // grill/progress — どの回答をモデルに反映したか。反映エリアに summary が出る
 {"reflected": {"q-20261127-03": {"at": "2026-11-27T23:15:00Z",
   "summary": "「直前だけ確認を取る」→ 未確認事項 Q3 に記録",
+  "rev": 1,                // 反映したときの回答の版（選び直すたびに増える）。選び直しの判定はこの版で行う
   "decisions": ["D7"]}}}   // 任意。この回答が元になった decisions[].id。パネルの「これまでの回答」に出る（選び直す前に影響が分かる）
+// 書くのは grill_reflect.py（時刻と rev を自動で付け、前の記録を混ぜた reflected 全件を出す）
 ```
 
 - **画面に出るのは 1 問ずつ**（①会話プロトコルと同じ）。ただし回答者を待たせないため、**列には常に 2〜3 問先まで積んでおく**。積むのは互いに独立した質問（前の答えで問い方が変わらないもの）。前の答えに依存する深掘りは、回答を読んでから**列の先頭**に差し込む
@@ -408,12 +410,12 @@ Markdown 風の散文として書く。bullet (`- foo`) と `**強調**` は HTM
 - **`multi: true` を付けたときだけ**複数選択になる（「当てはまるものをすべて」型の質問向け。排他的な選択には付けない）。付けなければ従来どおり単一選択
 - **`qid` は質問ごとに一意**。ヒントを足して出し直すときも新しい qid にする（同じ qid は回答済み扱いで表示されない）
 - `summary` は非エンジニアが読む一言（「回答」→ モデルで何が変わったか）。DDD 用語・英語識別子を避ける。モデルを変えなかった場合もそう書く
-- 既存ドキュメントの上書きには `if_version` が要る（直前の get/set 結果の `version`）。`progress` は `update` で 1 件ずつ足すと他の記録を消さずに済む
+- 既存ドキュメントの上書きには `if_version` が要る（直前の get/set 結果の `version`）。**`progress` の `update` は `reflected` を丸ごと置き換える**（入れ子の中までは混ぜない）ので、今回の分だけを書くと前の記録が消える。`grill_reflect.py` は保存した `reflected` に今回の分を混ぜた全件を出す
 - **`grill/current` と `grill/progress` は `ArtifactData` の `batch` で 1 回で書く**。2 つは別ドキュメントで `if_version` も別。別々に書くと版を取り違えて `version_mismatch` になりやすい。`writes` の各エントリに、それぞれ直前に読んだ `version` を付ける:
   ```json
   {"action": "batch", "url": "<artifact url>", "writes": [
     {"op": "set",    "collection": "grill", "doc_id": "current",  "data": {"questions": [...]}, "if_version": 12},
-    {"op": "update", "collection": "grill", "doc_id": "progress", "data": {"reflected": {"q-…": {"at": "…", "summary": "…"}}}, "if_version": 30}
+    {"op": "update", "collection": "grill", "doc_id": "progress", "data": {"reflected": {<前の記録を含む全件>}}, "if_version": 30}
   ]}
   ```
 - 質問文を出す前に、使う業務用語を DML の `lang` のラベル（`dmlctl view <file> --view=bc-language`）と見比べる。同じ読みの別の字（「淹れる」と「添れる」など）は、選択肢の誤字として後から直しにくい
@@ -422,7 +424,7 @@ Markdown 風の散文として書く。bullet (`- foo`) と `**強調**` は HTM
 
 パネルからの通知（「【グリル回答】…」で始まる Artifact コメント）、またはユーザーがチャットで「回答した」と言ったら:
 
-1. **未反映の回答**をすべて拾う。通知 1 回につき 1 件とは限らない。未反映とは「`qid` が `reflected` に無い」か「回答の `at` が `reflected[qid].at` より新しい」（**選び直された回答**）もの。1 コマンドで出せる:
+1. **未反映の回答**をすべて拾う。通知 1 回につき 1 件とは限らない。未反映とは「`qid` が `reflected` に無い」か「回答の `rev`（無ければ 1）が `reflected[qid].rev` より大きい」（**選び直された回答**。`rev` の無い古い記録では回答の `at` が `reflected[qid].at` より新しいもの）。回答の時刻はブラウザの時計なので、時刻では比べない。1 コマンドで出せる:
    ```sh
    # ArtifactData list collection=answers と get grill/progress を、同じ out_dir に保存してから
    python3 scripts/grill_pending.py <out_dir>    # 未反映が無ければ exit 0・何も出さない。あれば exit 1 で一覧
@@ -435,11 +437,12 @@ Markdown 風の散文として書く。bullet (`- foo`) と `**強調**` は HTM
    `--prune` は反映済みの質問を外す。qid の再利用・選択肢の数・label の記号を検査し、違反があれば出力しない。列の書き込みは 5 の反映の記録と同じ `batch` で行う（列が空になりそうなら、ここで先に `batch` してよい）
 3. **未反映の回答を、まとめて解釈して DML を更新する**（回答 1 件ごとに 3〜5 を回さない。回答は 20〜60 秒おきに届き、1 件ずつでは常に遅れる）。dmlctl の書き込みは最後の 1 回以外 `--no-postprocess` でつなぐ。`hint: true` の回答は ①会話プロトコルの `？` シグナルとして扱い、DML は変えずに `hint` を付けた質問を新しい qid で列の先頭に出し直す
 4. `eventstorming_build.py <dml> --artifact` → 同じファイルパスで `Artifact` 再公開を**まとめて 1 回**（開いている画面のモデル部分が更新される。質問エリアの入力途中の内容は保たれる）
-5. 反映の記録を `grill_reflect.py` で組み立て、出力の `writes` を `ArtifactData` の `batch` にそのまま渡す。**時刻は手で書かない**（実時計で付き、回答より前・未来の時刻は作らない。手書きの未来の時刻は、後の選び直しを `grill_pending.py` から隠す）:
+5. 反映の記録を `grill_reflect.py` で組み立て、出力の `writes` を `ArtifactData` の `batch` にそのまま渡す。**記録を手で書かない**（時刻は実時計、`rev` は回答の版から付き、保存した `reflected` に混ぜた全件が出る。手書きだと時刻の誤りや前の記録の消失が起きる）。ArtifactData で `grill/progress` を out_dir に保存し直してから実行する:
    ```sh
    python3 scripts/grill_reflect.py <out_dir> --entry 'q-…-04=「直前だけ確認」→ 未確認事項に記録' --entry 'q-…-05=…' \
-       [--decisions D7] --queue-op <out_dir>/queue.json
+       [--qid q-…-06 --summary '…' --decisions D7] --queue-op <out_dir>/queue.json
    ```
+   `--decisions` は `--qid` の記録にだけ付く（`--entry` には付かない）
    ヒント要求の qid も、応答したら記録する
 6. **コメントへの返信は、確認の質問を出したとき（食い違い・選び直しの影響が大きいとき）だけ**。通常の反映は反映エリアの `summary` で伝わるので返信しない（毎回返すとスレッドが「返信待ち」の印で埋まるだけで、読み手の役に立たない）
 7. **ターンを終える前に、必ず 1 の `grill_pending.py` をもう一度回す**。exit 1 なら 1 に戻る（パネルは連続回答の通知を 1 回にまとめるので、後から届いた分は通知されないことがある。ここを抜かすと、パネルが「反映中」のまま回り続ける）
@@ -492,7 +495,7 @@ Markdown 風の散文として書く。bullet (`- foo`) と `**強調**` は HTM
 | `scripts/dmlctl.py` | DML 観点別 I/O CLI（view/set/add/remove/check） |
 | `scripts/grill_pending.py` | Artifact グリルの未反映の回答（選び直しを含む）を一覧する。`ArtifactData` の `out_dir` に保存した answers / grill/progress を読む。未来の時刻の反映の記録を警告する |
 | `scripts/grill_queue.py` | 質問の列（`grill/current`）の追加・削除・掃除を、検査つきの `batch` 用 set 操作にする |
-| `scripts/grill_reflect.py` | 反映の記録（`grill/progress`）を実時計の時刻で組み立てる（`--queue-op` で列の書き込みと 1 つの `batch` に） |
+| `scripts/grill_reflect.py` | 反映の記録（`grill/progress`）を、実時計の時刻・回答の版（`rev`）つきで、前の記録を混ぜた全件として組み立てる（`--queue-op` で列の書き込みと 1 つの `batch` に） |
 | `scripts/dml_to_quint.py` | `invariants[]` / `requires` を Quint に変換してモデル検査する（`dmlctl quint` から呼ぶ。`--backend` は自動で切り替わる） |
 | `requirements.txt` | Python 依存（pyyaml / jsonschema / ruamel.yaml）。SessionStart フックが自動で入れる（`quint` CLI も） |
 | `scripts/dml_filters/*.py` | view と check の Python 実装 |

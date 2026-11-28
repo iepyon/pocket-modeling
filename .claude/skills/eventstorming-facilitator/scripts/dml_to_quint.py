@@ -380,7 +380,13 @@ def main(argv: list[str] | None = None) -> int:
 
     has_live = any(isinstance(i, dict) and i.get("kind") == "liveness" for i in dml.get("invariants") or [])
     jobs = [("safety（step 上の allInvariants）", "allInvariants", "step")]
-    if has_live:
+    if has_live and args.duplicates:
+        # 重複配信では配送してもメッセージが inbox に残り、配送・拒否の遷移が常に可能になる。
+        # すると「システム側の遷移が尽きた（静止）」状態が来ず、quiet_<Name> が常に真になって
+        # 本当の行き詰まりも [ok] と出てしまう。誤った「違反なし」を出さないよう検査しない
+        print("⚠ --duplicates では liveness を検査しません（静止状態が来ないため、常に違反なしになる）。"
+              "liveness は --duplicates なしで検査してください", file=sys.stderr)
+    elif has_live:
         jobs.append(("liveness（stepLive 上の allQuiescent）", "allQuiescent", "stepLive"))
     modes = []
     if args.run:

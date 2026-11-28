@@ -556,7 +556,16 @@ def cmd_view(args) -> int:
 # ============================================================
 
 
-SESSION_DIR = Path("docs/eventstorming")
+def _session_dir() -> Path:
+    """ファイル名を省いた init の保存先。作業フォルダではなくリポジトリのルート基準
+    （$CLAUDE_PROJECT_DIR があればそれ、無ければこのスクリプトから 4 階層上）。"""
+    import os
+
+    root = os.environ.get("CLAUDE_PROJECT_DIR")
+    return (Path(root) if root else SCRIPT_DIR.parents[3]) / "docs" / "eventstorming"
+
+
+
 _SESSION_ID_RE = re.compile(r"eventstorming-(\d{8})-(\d{4})")
 _CLOCK_SKEW_MIN = 60  # ファイル名の時刻が実時計からこれ以上ずれたら警告
 
@@ -591,7 +600,7 @@ def _clock_skew_warning(session_id: str, now: datetime) -> str | None:
 def cmd_init(args) -> int:
     yml = _require_ruamel()
     now = _utcnow()
-    path = Path(args.file) if args.file else SESSION_DIR / f"eventstorming-{now:%Y%m%d-%H%M}.dml.yaml"
+    path = Path(args.file) if args.file else _session_dir() / f"eventstorming-{now:%Y%m%d-%H%M}.dml.yaml"
     session_id = args.session_id or _session_stem(path)
     if session_id != _session_stem(path):
         print(f"⚠ session id '{session_id}' とファイル名 '{path.name}' が食い違っています", file=sys.stderr)
