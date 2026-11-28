@@ -14,6 +14,7 @@ from .flow_walk import (
     index_policies_by_trg as _index_policies_by_trg,
     pick_active_branch as _pick_active_branch,
 )
+from .shared import AI_MARKS, chosen_names
 
 
 # ============================================================
@@ -127,7 +128,7 @@ def _emit_policy_chain(
 
 def _branch_view(br: dict, taken: bool) -> dict:
     """brs 要素を verbatim（cond/evt/pol/next/terminal/after/note）で出し、選択分岐に taken: true を注入。"""
-    out = {k: br[k] for k in ("cond", "evt", "pol", "next", "terminal", "after", "note") if k in br}
+    out = {k: br[k] for k in ("cond", "evt", "pol", "next", "terminal", "flows", "after", "note") if k in br}
     if taken:
         out["taken"] = True
     return out
@@ -295,22 +296,45 @@ def flow_causality(model: dict, *, id: str | None = None, **_) -> Any:
     return {"flows": result_flows}
 
 
-def ai_decided(model: dict, **_) -> Any:
-    """本人未確認の決定（decided_by が ai-default / ai-persona）だけを一覧する。
+def _chosen_label(d: dict) -> Any:
+    """採用案を「label (name)」で。複数選択なら配列で返す。"""
+    labels = {o.get("name"): o.get("label") for o in d.get("options") or [] if isinstance(o, dict)}
+    out = [f"{labels[c]} ({c})" if labels.get(c) else c for c in chosen_names(d)]
+    return out if isinstance(d.get("chosen"), list) else (out[0] if out else d.get("chosen"))
 
-    自動実行や「おまかせ」で AI が選んだ決定を、本人に確認してもらうときの棚卸し用。"""
+
+def _drafted_rows(model: dict) -> list[dict]:
+    """drafted_by が AI の印（ai-draft / ai-default / ai-persona）の要素を一覧する。"""
+    rows: list[dict] = []
+    for sec in ("aggregates", "policies", "invariants"):
+        for i, x in enumerate(model.get(sec) or []):
+            if isinstance(x, dict) and x.get("drafted_by") in AI_MARKS:
+                rows.append({"path": f"{sec}[{i}]", "name": x.get("name"), "drafted_by": x["drafted_by"],
+                             "note": x.get("note")})
+    for i, sc in enumerate(model.get("scenarios") or []):
+        if not isinstance(sc, dict):
+            continue
+        for j, r in enumerate(sc.get("rules") or []):
+            if isinstance(r, dict) and r.get("drafted_by") in AI_MARKS:
+                rows.append({"path": f"scenarios[{i}].rules[{j}]", "scenario": sc.get("name"),
+                             "rule": r.get("rule"), "drafted_by": r["drafted_by"]})
+    return rows
+
+
+def ai_decided(model: dict, **_) -> Any:
+    """本人未確認のものを一覧する。
+
+    - ai_decided: decided_by が ai-default / ai-persona の決定（自動実行や「おまかせ」で AI が選んだ）
+    - ai_drafted: drafted_by が ai-* の集約・自動処理・不変条件・決まり（進行役が下書きした）
+    本人に確認してもらうときの棚卸し用。確認したら decided_by / drafted_by を user にする（drafted_by は消してもよい）。"""
     rows = []
     for d in model.get("decisions") or []:
         if not isinstance(d, dict):
             continue
         by = d.get("decided_by")
-        if by not in ("ai-default", "ai-persona"):
+        if by not in AI_MARKS:
             continue
-        chosen = d.get("chosen")
-        label = chosen
-        for o in d.get("options") or []:
-            if isinstance(o, dict) and o.get("name") == chosen and o.get("label"):
-                label = f"{o['label']} ({chosen})"
+        label = _chosen_label(d)
         rows.append({
             "id": d.get("id"),
             "decided_by": by,
@@ -319,7 +343,8 @@ def ai_decided(model: dict, **_) -> Any:
             "affects": d.get("affects") or [],
             "note": d.get("note"),
         })
-    return {"ai_decided": rows, "count": len(rows)}
+    drafted = _drafted_rows(model)
+    return {"ai_decided": rows, "ai_drafted": drafted, "count": len(rows) + len(drafted)}
 
 
 def decisions(model: dict, **_) -> Any:

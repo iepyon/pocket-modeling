@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from .flow_walk import index_policies_by_trg, pick_active_branch
 from .shared import INITIAL_STATE as INITIAL_PSEUDO_STATE
-from .shared import PHASES, policy_triggers, scenario_evts
+from .shared import AI_MARKS, PHASES, chosen_names, policy_triggers, scenario_evts
 from .shared import to_list as _to_list
 
 
@@ -415,6 +415,16 @@ def flow_chain_resolution(model: dict) -> list[Finding]:
                         slice={"scenario": sname, "next": br_next},
                     )
                 )
+            for fid in br.get("flows") or []:
+                if narrative_ids and fid not in narrative_ids:
+                    findings.append(
+                        Finding(
+                            kind="flow_chain_resolution",
+                            path=f"scenarios[{i}].brs[{j}].flows",
+                            message=f"scenario '{sname}' brs[{j}] の flows '{fid}' が narratives[].id に存在しません",
+                            slice={"scenario": sname, "flows": fid},
+                        )
+                    )
             term = br.get("terminal")
             if term and narrative_ids and term not in narrative_ids:
                 findings.append(
@@ -446,7 +456,7 @@ def _diverges_downstream(start: str | None, by_name: dict[str, dict]) -> bool:
         if isinstance(sc.get("next"), dict):
             return True
         for br in sc.get("brs") or []:
-            if isinstance(br, dict) and br.get("terminal"):
+            if isinstance(br, dict) and (br.get("terminal") or br.get("flows")):
                 return True
         nxt = sc.get("next")
         cur = nxt if isinstance(nxt, str) else None
@@ -497,6 +507,8 @@ def narrative_entry_consistency(model: dict) -> list[Finding]:
         for br in sc.get("brs") or []:
             if isinstance(br, dict) and br.get("terminal"):
                 terminal_narratives.add(br["terminal"])
+            if isinstance(br, dict):
+                terminal_narratives.update(br.get("flows") or [])  # この分岐を通る流れも区別済み
 
         nxt = sc.get("next")
         if isinstance(nxt, dict):
@@ -800,24 +812,38 @@ def decision_chosen_adopted(model: dict) -> list[Finding]:
         if not options:
             continue  # options 未記入の進行中 decision はスキップ
         chosen = d.get("chosen")
+        names = chosen_names(d)
         option_names = [o.get("name") for o in options]
         adopted = [o.get("name") for o in options if o.get("adopted") is True]
 
-        if chosen and chosen not in option_names:
-            findings.append(
-                Finding(
-                    kind="decision_chosen_adopted",
-                    path=f"decisions[{i}].chosen",
-                    message=f"decision '{did}' の chosen '{chosen}' が options[].name に存在しません",
-                    slice={"decision": did, "chosen": chosen, "options": option_names},
+        for c in names:
+            if c not in option_names:
+                findings.append(
+                    Finding(
+                        kind="decision_chosen_adopted",
+                        path=f"decisions[{i}].chosen",
+                        message=f"decision '{did}' の chosen '{c}' が options[].name に存在しません",
+                        slice={"decision": did, "chosen": c, "options": option_names},
+                    )
                 )
-            )
+        if isinstance(chosen, list):
+            # 複数選択: adopted: true を明示しているなら、chosen の集合と一致していること
+            if adopted and set(adopted) != set(names):
+                findings.append(
+                    Finding(
+                        kind="decision_chosen_adopted",
+                        path=f"decisions[{i}]",
+                        message=f"decision '{did}' の chosen {names} と adopted: true の option {adopted} が一致しません",
+                        slice={"decision": did, "chosen": names, "adopted": adopted},
+                    )
+                )
+            continue
         if len(adopted) >= 2:
             findings.append(
                 Finding(
                     kind="decision_chosen_adopted",
                     path=f"decisions[{i}].options",
-                    message=f"decision '{did}' で adopted: true が {len(adopted)} 件あります（採用は 1 件だけ。通常は adopted を省いて chosen に任せる）: {adopted}",
+                    message=f"decision '{did}' で adopted: true が {len(adopted)} 件あります（採用は 1 件だけ。複数選択の回答なら chosen を配列にする）: {adopted}",
                     slice={"decision": did, "adopted": adopted},
                 )
             )
@@ -1640,6 +1666,7 @@ def alt_flow_takes_default_branch(model: dict) -> list[Finding]:
       - entry がメインの流れ（`kind: happy` の entry からたどった道）に無いシナリオ
       - 途中の分岐に、この流れの終わりの宣言（`brs[].terminal: <この流れの id>`）がある
       - 途中の `next` が dict で、この流れの id のキーを持つ
+      - 途中の分岐が `flows` にこの流れの id を持つ（この分岐を通って先へ続く。差し戻しのループなど）
     どれも無いと、フロー図ではメインと同じ経路（既定の分岐）が描かれ、題名の出来事
     （「条件つき承認」など）が図に出ない。構造チェックはこの食い違いを見ないので、ここで拾う。
     メインの流れの entry が無い DML は比べる相手がないので対象外。"""
@@ -1659,6 +1686,7 @@ def alt_flow_takes_default_branch(model: dict) -> list[Finding]:
         diverges = (
             n["entry"] not in happy_names
             or any(br and br.get("terminal") == flow_id for _sc, br, _k in steps)
+            or any(br and flow_id in (br.get("flows") or []) for _sc, br, _k in steps)
             or any(keyed for _sc, _br, keyed in steps)
         )
         if diverges:
@@ -1672,7 +1700,8 @@ def alt_flow_takes_default_branch(model: dict) -> list[Finding]:
                 f"代替の流れ '{flow_id or n.get('title')}' が、メインの流れと同じ道（既定の分岐）だけをたどっています"
                 + (f"（通った分岐: {', '.join(branched)}）" if branched else "")
                 + "。entry を分岐の先のシナリオに置くか、分岐に terminal: " + (flow_id or "<id>")
-                + " を付けるか、next を dict にしてこの流れの行き先を書いてください"
+                + "（そこで終わる）か flows: [" + (flow_id or "<id>") + "]（通って先へ続く）を付けるか、"
+                "next を dict にしてこの流れの行き先を書いてください"
             ),
             slice={"id": flow_id, "entry": n["entry"], "path": [sc["name"] for sc, _br, _k in steps]},
         ))
@@ -1897,6 +1926,28 @@ def phase_drift(model: dict) -> list[Finding]:
     )]
 
 
+def for_check_note(model: dict) -> list[Finding]:
+    """検査の都合で足した遷移（`transitions[].for_check: true`）に、理由の note が無いものを警告する。
+
+    業務の事実ではない遷移は、なぜ足したか（例: 各集約 1 インスタンスの近似で、2 件目の相談を
+    同じ記録の「また相談中に戻る」で表す）が書かれていないと、後から本物の業務ルールと誤読される。"""
+    findings: list[Finding] = []
+    for i, agg in enumerate(model.get("aggregates") or []):
+        if not isinstance(agg, dict):
+            continue
+        for j, tr in enumerate(agg.get("transitions") or []):
+            if isinstance(tr, dict) and tr.get("for_check") and not str(tr.get("note") or "").strip():
+                findings.append(Finding(
+                    kind="for_check_note", severity="warn", path=f"aggregates[{i}].transitions[{j}].note",
+                    message=(
+                        f"AGG '{agg.get('name')}' の検査用の遷移 {tr.get('from')} → {tr.get('to')}（{tr.get('via')}）に"
+                        " note がありません（なぜ検査のために足したかを書く）"
+                    ),
+                    slice={"agg": agg.get("name"), "transition": dict(tr)},
+                ))
+    return findings
+
+
 def phase_outputs_missing(model: dict) -> list[Finding]:
     """完了したフェーズで書くはずの散文が空のものを警告する。
 
@@ -1961,4 +2012,5 @@ CHECKS: dict[str, Callable[[dict], list[Finding]]] = {
     "policy_scenario_overlap": policy_scenario_overlap,
     "phase_drift": phase_drift,
     "phase_outputs_missing": phase_outputs_missing,
+    "for_check_note": for_check_note,
 }

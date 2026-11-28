@@ -120,7 +120,10 @@ docs/eventstorming/*.dml.yaml  ──┐
 - `aggregates[]` は v3 でトップレベル化、`contexts[].aggs` は名前リストだけの軽量名簿（双方向参照）
 - `scenarios[].name` のみ日本語（アクター＋行為）。それ以外の識別子は英語 PascalCase または `lowercase-with-hyphen`
 - `policies[]` は EVENTUAL-TX 専用。SAME-TX 分岐は発行元 scenario の `brs` で書く
-- `decisions[].options[]` は `name`（英語 slug 推奨）と任意の `label`（日本語）で「日本語 (english-id)」表示
+- `decisions[].options[]` は `name`（英語 slug 推奨）と任意の `label`（日本語）で「日本語 (english-id)」表示。複数選択の回答は `chosen` を配列にする
+- 集約の生成は `transitions[]` に `from: NONE` で書く。検査の都合で足した遷移は `for_check: true` ＋ `note`
+- 代替の流れが分岐を通ってメインに戻る（差し戻しのループ）ときは、その分岐に `brs[].flows: [<narrative id>]`
+- 進行役（AI）が下書きした集約・自動処理・不変条件・決まりには `drafted_by: ai-draft`（本人確認後に `user`）。本人未確認の一覧は `dmlctl view <file> --view=ai-decided`
 
 ## ファシリテーション セッションの保存先
 

@@ -197,8 +197,10 @@ $defs:
           - { $ref: "#/$defs/upperSnake" }
           - type: array
             items: { $ref: "#/$defs/upperSnake" }
-      via: { $ref: "#/$defs/pascalCase" }       # トリガー CMD（scenarios[].cmd と一致）
+      via: { $ref: "#/$defs/pascalCase" }       # トリガー CMD（scenarios[].cmd と一致）。from: NONE は生成（作られる瞬間）
       when: { type: string }                    # 日本語補足
+      for_check:                                # true なら業務の事実ではなく検査（Quint の 1 インスタンス近似）の都合で
+        type: boolean                           # 足した遷移。HTML では点線と「検査用」で区別し、note で理由を書く
       note: { type: string }
 
   # ---------- AGG が emit するイベント宣言 ----------
@@ -243,6 +245,7 @@ $defs:
       events:                                   # この AGG が emit する EVT 宣言
         type: array
         items: { $ref: "#/$defs/eventMeta" }
+      drafted_by: { $ref: "#/$defs/drafter" }   # 誰が書いたか（任意。ai-* は本人未確認）
       note: { type: string }
 
   # ---------- Context（BC 宣言） ----------
@@ -305,6 +308,7 @@ $defs:
     properties:
       rule: { type: string }     # 英語の不変条件（自然文）
       why: { type: string }
+      drafted_by: { $ref: "#/$defs/drafter" }
       note: { type: string }
   error:
     type: object
@@ -335,6 +339,10 @@ $defs:
             items: { $ref: "#/$defs/pascalCase" }
       next: { type: string }                                # この分岐が発火した時に進む scenarios[].name
       terminal: { $ref: "#/$defs/contextName" }             # この分岐がフロー終端（narratives[].id 参照）
+      flows:                                                # この分岐を通る代替の流れ（narratives[].id）。終わらずに
+        type: array                                         # next / scenario.next へ続く（差し戻しのループなど）
+        minItems: 1
+        items: { $ref: "#/$defs/contextName" }
       after: { type: string }                               # タイムアウト分岐の待機時間（自然文。例「入金なく1週間」）
       note: { type: string }
     not:
@@ -422,6 +430,7 @@ $defs:
       requires:                                  # 他集約の状態に対する実行前提（読み取りのみ・任意）。モデル検査が配送の条件に使う
         type: array
         items: { $ref: "#/$defs/stateCondition" }
+      drafted_by: { $ref: "#/$defs/drafter" }
       note: { type: string }
     allOf:
       - not:
@@ -476,6 +485,7 @@ $defs:
         items: { $ref: "#/$defs/stateCondition" }
       when: { $ref: "#/$defs/stateCondition" }
       eventually: { $ref: "#/$defs/stateCondition" }
+      drafted_by: { $ref: "#/$defs/drafter" }
       note: { type: string }
     allOf:
       - if: { properties: { kind: { const: safety } } }
@@ -487,6 +497,14 @@ $defs:
           required: [when, eventually]
           not: { required: [never] }
 
+  # ---------- 誰が書いたか（集約・自動処理・不変条件・決まり） ----------
+  #   user=本人が確認済み / ai-draft=進行役が下書きした（本人未確認）/
+  #   ai-default=「おまかせ」で AI / ai-persona=自動実行で AI が顧客像に沿って（本人未確認）
+  #   省略時は印なし（本人確認済みとは見なさない）。本人が確認したら消すか user にする
+  drafter:
+    type: string
+    enum: [user, ai-draft, ai-default, ai-persona]
+
   decision:
     type: object
     additionalProperties: false
@@ -496,7 +514,12 @@ $defs:
         type: string
         pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*$"  # e.g. D1 / capacity-owner
       topic: { type: string }                   # 意思決定のテーマ（1 行）
-      chosen: { type: string }                  # 採用した options[].name のいずれか
+      chosen:                                   # 採用した options[].name。複数選択の回答は配列（各 option に adopted: true）
+        oneOf:
+          - type: string
+          - type: array
+            minItems: 1
+            items: { type: string }
       options:
         type: array
         minItems: 1

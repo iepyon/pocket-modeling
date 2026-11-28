@@ -116,7 +116,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from dml_filters.views import VIEWS  # noqa: E402
 from dml_filters.checks import CHECKS, finding_to_dict  # noqa: E402
-from dml_filters.shared import PHASES  # noqa: E402
+from dml_filters.shared import PHASES, chosen_names  # noqa: E402
 from dml_filters.refs import collect_refs, apply_rename  # noqa: E402
 from dml_filters.hints import resolve_hint  # noqa: E402
 
@@ -1055,31 +1055,38 @@ def cmd_decision(args) -> int:
     dec = hits[0]
     options = [o for o in dec.get("options") or [] if isinstance(o, dict)]
     by_name = {o.get("name"): o for o in options}
-    if args.choose not in by_name:
-        print(f"❌ {args.id} の options に '{args.choose}' がありません（既知: {', '.join(map(str, by_name))}）", file=sys.stderr)
+    choose = list(dict.fromkeys(args.choose))  # 重複を除き、指定順を保つ
+    unknown = [c for c in choose if c not in by_name]
+    if unknown:
+        print(f"❌ {args.id} の options に {', '.join(unknown)} がありません（既知: {', '.join(map(str, by_name))}）", file=sys.stderr)
         return 2
     prev = dec.get("chosen")
-    if prev == args.choose and by_name[args.choose].get("adopted") is True:
-        print(f"ℹ {args.id} はすでに '{args.choose}' を採用しています（変更なし）", file=sys.stderr)
+    prev_names = chosen_names(dec)
+    if set(prev_names) == set(choose) and all(by_name[c].get("adopted") is True for c in choose):
+        print(f"ℹ {args.id} はすでに {', '.join(choose)} を採用しています（変更なし）", file=sys.stderr)
         return 0
+    label = lambda n: (by_name.get(n) or {}).get("label") or n  # noqa: E731
+    after = "・".join(label(c) for c in choose)
     for o in options:
-        if o is by_name[args.choose] or not o.get("adopted"):
+        was_adopted = o.get("adopted") is True or (o.get("adopted") is None and o.get("name") in prev_names)
+        if o.get("name") in choose or not was_adopted:
             continue
         old_why = o.pop("why", None)
         o.pop("adopted", None)
-        label = lambda n: (by_name.get(n) or {}).get("label") or n  # noqa: E731
-        reason = args.reason or f"回答の選び直しで不採用（{label(o.get('name'))}→{label(args.choose)}）"
+        reason = args.reason or f"回答の選び直しで不採用（{label(o.get('name'))}→{after}）"
         o["why_not"] = reason + (f"。当初の採用理由: {old_why}" if old_why else "")
-    new = by_name[args.choose]
-    new.pop("why_not", None)
-    new["adopted"] = True
-    if args.why:
-        new["why"] = args.why
-    dec["chosen"] = args.choose
+    for c in choose:
+        new = by_name[c]
+        new.pop("why_not", None)
+        new["adopted"] = True
+        if args.why:
+            new["why"] = args.why
+    # 複数選択の回答は配列、1 つなら従来どおり文字列
+    dec["chosen"] = choose if len(choose) > 1 else choose[0]
     if args.decided_by:
         dec["decided_by"] = args.decided_by
-    print(f"✅ {args.id}: 採用案を '{prev}' → '{args.choose}' に付け替えました", file=sys.stderr)
-    if not new.get("why"):
+    print(f"✅ {args.id}: 採用案を '{prev}' → '{dec['chosen']}' に付け替えました", file=sys.stderr)
+    if not all(by_name[c].get("why") for c in choose):
         print("   ℹ 新しい採用案に why がありません。回答者が理由を言っていれば --why で足してください（推測では書かない）", file=sys.stderr)
     affects = dec.get("affects") or []
     if affects:
@@ -1377,7 +1384,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_decision = sub.add_parser("decision", help="decisions[] の採用案を付け替える（選び直しの反映。前の案の理由は why_not に残す）")
     p_decision.add_argument("file")
     p_decision.add_argument("--id", required=True, help="対象 decision の id（例: D14）")
-    p_decision.add_argument("--choose", required=True, help="新しく採用する options[].name")
+    p_decision.add_argument("--choose", required=True, action="append",
+                            help="新しく採用する options[].name（複数選択の回答なら繰り返す。chosen は配列になる）")
     p_decision.add_argument("--why", help="新しい採用案の理由（回答者が言ったときだけ）")
     p_decision.add_argument("--reason", help="前の採用案の why_not（省略時は「回答の選び直しで不採用（前→後）」）")
     p_decision.add_argument("--decided-by", choices=["user", "ai-default", "ai-persona"], help="decided_by も更新する")

@@ -14,8 +14,10 @@ def pick_active_branch(sc: dict, flow_id: str) -> dict | None:
 
     優先順位:
       1. `terminal == flow_id` の brs（このフローはここで終わる宣言）
-      2. `terminal` を持たない brs（happy 系・デフォルト分岐）
-      3. fallback: 最初の brs
+      2. `flows` に flow_id を含む brs（このフローはこの分岐を通って先へ続く。差し戻しのループなど）
+      3. `terminal` も `flows` も持たない brs（happy 系・既定の分岐）
+      4. `terminal` を持たない brs
+      5. fallback: 最初の brs
     brs が無ければ None を返す。
     """
     brs = sc.get("brs") or []
@@ -23,6 +25,12 @@ def pick_active_branch(sc: dict, flow_id: str) -> dict | None:
         return None
     for br in brs:
         if isinstance(br, dict) and br.get("terminal") == flow_id:
+            return br
+    for br in brs:
+        if isinstance(br, dict) and flow_id in (br.get("flows") or []):
+            return br
+    for br in brs:
+        if isinstance(br, dict) and not br.get("terminal") and not br.get("flows"):
             return br
     for br in brs:
         if isinstance(br, dict) and not br.get("terminal"):

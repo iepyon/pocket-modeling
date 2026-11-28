@@ -2,7 +2,7 @@
 
 > 元のメモ: [`20261128-invariants-flows-and-grill-tooling.md`](20261128-invariants-flows-and-grill-tooling.md)（事業計画書セッションの振り返り。改善点 20 項目）
 >
-> **対応状況（2026-11-28）**: ✅ 段階 1（道具の穴）と段階 2（手順の書き直し）は実施済み。段階 2 の確かめのセッション、§3 の判断 1〜4、段階 3・4 は未着手。詳細は §7
+> **対応状況（2026-11-28）**: ✅ 段階 1（道具の穴）・段階 2（手順の書き直し）・判断 1〜5（すべて推奨案で決定）とその実装は実施済み。残りは段階 2 の確かめのセッション、#9（Quint の回数・複数インスタンス）、#20（意味チェックのコスト）。詳細は §7・§8
 
 この計画書は、元のメモの改善点 #1〜#20 を「どの順で・何を変えて・何をもって完了とするか」に落としたもの。番号（#n）は元のメモ §4 の表の番号、原因（A〜E）は元のメモ §2 の分類をそのまま使う。
 
@@ -187,3 +187,25 @@
 - 段階 2 の確かめのセッション（本人の回答が要る）
 - 段階 3（#8 #9 #11 #12）— 判断待ち
 - 段階 4（#20）— 意味チェックの指摘の良し悪しを比べる評価が要る
+
+## 8. 判断 1〜5 の決定と実装（2026-11-28）
+
+5 つとも推奨案で決まった。
+
+| 判断 | 決定 | 入ったもの |
+|---|---|---|
+| 1. 生成を遷移に書くか | 書く（`from: NONE`） | playbook §8 の規約を書き換え（生成の遷移が無い既存モデルも有効）。状態遷移図は開始点 `[*]` から、遷移の詳細は「（生成）」。`hint` の例 |
+| 2. 検査用の遷移の印 | `transitions[].for_check: true` | schema。図のラベルと遷移の詳細に「検査用」。構造チェック `for_check_note`（note が無いと warn） |
+| 3. 複数選択の記録 | `chosen` に配列を許す | schema（文字列か配列）。`decision_chosen_adopted` は配列なら集合で照合。HTML は採用案をすべて ✓。`dmlctl decision --choose` の繰り返し |
+| 4. AI 下書きの印 | `drafted_by`（`user` / `ai-draft` / `ai-default` / `ai-persona`） | schema（aggregates / policies / invariants / rules）。view `ai-decided` に `ai_drafted` を追加。集約カードと不変条件の行に「AI 下書き（要確認）」 |
+| 5. 差し戻しのループ | `brs[].flows: [<narrative id>]` | schema。分岐の選び方（terminal → flows → 既定の分岐。flows を持つ分岐は既定に選ばれない）を図・view・構造チェックで共有。`flow_chain_resolution` が flows の id を検査 |
+
+テスト: `scripts/tests/test_modeling_decisions.py`（13 件）。既存のテストと全モデルの schema 検証はすべて通過。
+
+### モデルへの適用
+
+- `eventstorming-20261128-0900`（事業計画書）:
+  - `alt-returned`: 差し戻しの分岐に `flows: [alt-returned]`、entry を「経営会議が最終判断する」へ。図が「差し戻し → 直す → 再提出 → …」をたどるようになり、`alt_flow_takes_default_branch` の警告が消えた
+  - 相談とレビューの「同じ記録に戻る」遷移 2 本に `for_check: true`（note は既存）
+  - Quint（safety・liveness）は違反なしのまま
+- `eventstorming-20260905-1311`（ミートアップ）の `alt-waitlist` は未修正。キャンセル待ちの分岐の先が「参加者が申込を取り消す」になっており、題名の「繰り上がる」流れをどう描くかは業務の確認が要る

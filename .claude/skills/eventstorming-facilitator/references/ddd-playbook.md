@@ -112,10 +112,12 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 | 属性・回数・権限・金額の決まり（「直しは 5 回まで」「承認者は役員」） | `scenarios[].rules[]`（＋破ったときの `errs[]`） | **検査されない**（意味チェックが文面を読むだけ） |
 
 - **`rules` に他の集約の状態が出てきたら、`requires` を対で書く**。例: 提出のシナリオに `rule: NoSubmitWhileConsultationPending` を書いたら、同じシナリオに `requires: [{agg: Consultation, in: [ANSWERED, NONE]}]` も書く（`NONE` は「その集約がまだ作られていない」。相談が 1 件も無い計画書も提出できる、を表す）。`rules` は理由の説明として残してよい
-  - 注意: Quint の変換は、集約に `from: NONE` の遷移（生成）が書かれているときだけ初期状態を `NONE` にする。書かれていないと「最初から states 先頭の状態で存在する」と見なされ、`NONE` を前提にした `requires` は成り立たない。§8 の「生成は `transitions[]` に書かない」規約との整理は未決（改善計画 `docs/skill-improvements/20261128-invariants-flows-and-grill-tooling-plan.md` の判断 1）。それまでは、`NONE` を使う集約にだけ生成の遷移を書き、`note` に「検査のため」と添える
+  - 注意: Quint の変換は、集約に `from: NONE` の遷移（生成）が書かれているときだけ初期状態を `NONE` にする。書かれていないと「最初から states 先頭の状態で存在する」と見なされ、`NONE` を前提にした `requires` は成り立たない。`NONE` を使う集約には生成の遷移を書く（§8 transitions[] の書き方）
 - **`requires` は「実行してよい前提」、`invariants[]` は「どんな順序で何が起きても成り立つ性質」**。両方書くと、前提の書き漏れ（`requires` を付け忘れた別の経路）が Quint の反例として出る
 - **liveness の使いどころ**: 検査は「仕組みの側の動き（配送・自動処理）が尽きた状態で `when` が成り立つなら `eventually` も成り立つ」を見る。だから **自動処理が最後まで運ぶ性質にだけ書く**。次の一手が人の操作である性質（「経営会議に上がれば、いずれ結論が出る」）は、人が動かないかぎり必ず違反になるので書かない。保証したいなら、期限と自動処理（「期限が来たら催促する／自動で差し戻す」）を足し、その自動処理が運ぶ性質として書く
 - **Quint で表せないもの**: 回数の上限、属性の値の決まり、同じ集約が複数並ぶ場合（各集約 1 インスタンスで近似する）。これらは `rules[]` に書き、「検査の対象外」として報告する（`references/quality-check.md` §報告の文言）
+- **検査の都合で足す遷移には `for_check: true`**: 1 インスタンス近似のために、業務の事実ではない遷移（「答えが出た相談が、また相談中に戻る」＝ 2 件目の相談を同じ記録で表す）を足すときは、その遷移に `for_check: true` と `note`（なぜ足したか）を付ける。HTML では「検査用」と表示され、業務の遷移と見分けられる。`note` が無いと構造チェック `for_check_note` が警告する
+- **誰が書いたか（`drafted_by`）**: 進行役（AI）が下書きして本人が確認していない集約・自動処理・不変条件・決まり（`aggregates[]` / `policies[]` / `invariants[]` / `rules[]`）には `drafted_by: ai-draft` を付ける。HTML に「AI 下書き（要確認）」の印が出て、`dmlctl view --view=ai-decided` の `ai_drafted` に並ぶ。本人が確認したら `user` にする
 
 ### 検証観点
 
@@ -281,16 +283,16 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 - **`purpose` は業務語彙・単一責任で**（`checks/agg-purpose-quality.md` の根拠）: 実装詳細（「テーブル trade_in を CRUD する」）や短すぎる記述（「下取を扱う」）は NG。OK 例「旧機種の引き受けから売買成立まで状態を所有し、各遷移の根拠を法令準拠で明示する」。
 - **不変条件と運用モードを分ける**: `constraints[]` は「どの運用でも破れない業務の制約」（例: 焙煎ロットは生豆ロット 1 つからだけ作る）を書く場所。「当面は全ロットを試飲する」「繁忙期は予約を止める」のような**店の運用の選び方（運用モード）**は、変わりうる方針なので `constraints[]` に書かない。運用モードは `decisions[]`（何を選んだか・なぜか）に記録し、モードで振る舞いが分かれるなら SCENARIO の `rules[]` か `brs[].cond` に条件として書く。`constraints[]` に運用モードが混ざると、方針を変えたときに集約の定義そのものを書き換えることになる。
 - **AGG は所有 BC が 1 つ**: 複数 BC で参照される AGG でも `ctx` は 1 つに決める。参照側 BC は up/dn の依存関係で表現する（§9）。
-- **transitions[] の初期化規約**: **AGG 生成（creation）は `transitions[]` に書かない**（schema の `from` は実在状態名のみ、`(initial)` 等の疑似状態は不可）。
+- **transitions[] の初期化規約**: **AGG 生成（creation）は `from: NONE` の遷移で書く**。`NONE` は「まだ作られていない」を表す擬似状態で、`states[]` には書かない（状態遷移図では開始点 ● から矢印が出る）。作られる瞬間も業務の事実（「計画書が起案された」）なので、他の遷移と同じく `via` に生成のコマンドを書く。生成を書くと、モデル検査（Quint）も「まだ作られていない」状態から始められる（書かないと「最初から存在する」と見なされ、`requires` の `in: [NONE]` が成り立たない）。
 
   | 状況 | 書き方 |
   |---|---|
-  | 単一の入口状態（Group → ACTIVE） | `states: [ACTIVE]` だけ書き `transitions:` には書かない |
-  | 入口で分岐（Rsvp → ACCEPTED / WAITLISTED） | 入口受付ステート `APPLIED` を states[] に加え `{ from: APPLIED, to: [ACCEPTED, WAITLISTED], via: ApplyForMeetup }` |
+  | 単一の入口状態（Group → ACTIVE） | `states: [ACTIVE]` ＋ `{ from: NONE, to: ACTIVE, via: CreateGroup }` |
+  | 入口で分岐（Rsvp → ACCEPTED / WAITLISTED） | `{ from: NONE, to: [ACCEPTED, WAITLISTED], via: ApplyForMeetup }`（`when` で分かれ方を補足） |
   | 同一状態内の属性変更（AppointCoOrganizer） | `transitions[]` には書かず `scenarios[].agg` ＋ `lang.cmds` で表現 |
-  | 単一状態のみで終わる AGG（CheckIn → CHECKED_IN） | `states: [CHECKED_IN]`、`transitions: []`（空配列）を明示 |
+  | 単一状態のみで終わる AGG（CheckIn → CHECKED_IN） | `states: [CHECKED_IN]` ＋ `{ from: NONE, to: CHECKED_IN, via: CheckIn }` |
 
-  `state_reachability` は「states[] 先頭を入口とみなし、それ以外はいずれかの `to` で到達可能でなければ違反」と解釈する。入口状態を states[] 先頭に置くこと。
+  生成の遷移が無い既存のモデルも有効（`states[]` 先頭を入口とみなす）。`state_reachability` は「states[] 先頭、または `from: NONE` の行き先を入口とみなし、それ以外はいずれかの `to` で到達可能でなければ違反」と解釈する。
 
 ### 検証観点
 
@@ -379,8 +381,8 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 ### 命名・構文
 
 - schema: `decisions[]` は `#/$defs/decision`（必須 `[id, topic, chosen, options]`）、`options[]` は `#/$defs/decisionOption`。
-- `chosen` は `options[].name` のいずれかと完全一致（未確定なら `chosen: 未確定`）。
-- **`options[].adopted: true`** — 採用した option を boolean で明示する。`chosen`（採用案の名前）と `adopted: true`（採用フラグ）は**対で書く**。構造チェック `decision_chosen_adopted` が両者の整合（不在 / 0 件 / 複数 / 不一致）を検証するため、`chosen` だけ書いて `adopted` を落とすと違反になる。
+- `chosen` は `options[].name` のいずれかと完全一致（未確定なら `chosen: 未確定`）。**複数選択の回答**（「当てはまるものをすべて」）は配列 `chosen: [market, cost]` にし、含まれる各 option に `adopted: true` を付ける。提示していない対案（「2 つだけ」など）を `options[]` に作らない。選ばれなかった項目は不採用の option として残す。
+- **`options[].adopted: true`** — 採用した option を boolean で明示する。`chosen`（採用案の名前）と `adopted: true`（採用フラグ）は**対で書く**。構造チェック `decision_chosen_adopted` が両者の整合（不在 / 0 件 / 複数 / 不一致。`chosen` が配列なら集合の一致）を検証するため、`chosen` だけ書いて `adopted` を落とすと違反になる。選び直しで付け替えるときは `dmlctl decision <file> --id=<D#> --choose=<name>`（複数なら `--choose` を繰り返す）。
 - `options[].name` は追跡用の英語 slug 推奨（例 `10-days`, `hold-difference`）。`options[].label` は HTML 表示用の日本語ラベル（あれば「label (name)」形式で描画）。
 
 ### 設計判断ルール
@@ -437,7 +439,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 - 同一 `ctx` の連続 sync ステップはビルダーが 1 レーンに併合。`ctx` 変化・policy ステップ・`trgs` join は非同期矢印・sync-bar として描画。
 - **複数 `narratives[].entry` が同一 scenario を指す場合**は当該 scenario の `next` を dict 形式 `{happy: ..., alt-X: ...}` にしてフロー別の継続先を分岐させる。
 - policy ステップはビルダーが `scenarios[].evt → policies[].trg` マッチで**自動挿入**する（手書きの記号 DSL は無い）。
-- **分岐での流れの選ばれ方**: 分岐（`brs[]`）のあるシナリオでは、その流れ用の終わりの宣言（`terminal: <この流れの id>`）がある分岐、無ければ `terminal` を持たない最初の分岐（既定の分岐）が選ばれる。**`brs[].next` を書いただけの分岐は、代替の流れからも選ばれない**。
+- **分岐での流れの選ばれ方**: 分岐（`brs[]`）のあるシナリオでは、(1) その流れ用の終わりの宣言（`terminal: <この流れの id>`）がある分岐、(2) その流れを `flows` に含む分岐（通って先へ続く）、(3) `terminal` も `flows` も持たない最初の分岐（既定の分岐）、の順に選ばれる。**`brs[].next` を書いただけの分岐は、代替の流れからも選ばれない**。
 
 ### 代替の流れ（`kind: alt`）の書き方
 
@@ -447,6 +449,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 |---|---|
 | 分岐の先で続く（条件つき承認 → 条件を確かめる → …） | **`entry` を分岐の先のシナリオに置く**（`brs[].next` が指すシナリオ）。分岐の手前はメインの流れの図で見える |
 | 分岐で終わる（却下で終わる） | その分岐に `terminal: <この流れの id>`。`entry` はメインと同じ起点でよい |
+| 分岐を通ってメインに戻る（差し戻し → 直す → 再提出） | その分岐に `flows: [<この流れの id>]`。`entry` は分岐のあるシナリオ（下記） |
 | 同じシナリオから流れごとに行き先が違う | そのシナリオの `next` を dict（`{happy: …, alt-x: …}`）にする |
 
 ```yaml
@@ -464,7 +467,17 @@ scenarios:
       - { cond: 却下, evt: PlanRejected, terminal: alt-rejected }
 ```
 
-- **差し戻し（ループ）の流れの限界**: 「差し戻し → 直す → 再提出 → 承認」のように、分岐の先がメインの流れの途中に戻る場合、`entry` を分岐の先に置いてもメインの道の上なので、差し戻しの分岐そのもの（`PlanReturned`）は図に出ない。いまの DML には「この流れでは、この分岐を選んで先へ続く」を書く手段が無い（今後の課題）。当面は散文（`prose`）に差し戻しの経緯を書き、`alt_flow_takes_default_branch` の警告は意図どおりとして読み流す
+- **差し戻し（ループ）の流れは `brs[].flows`**: 「差し戻し → 直す → 再提出 → 承認」のように、分岐の先がメインの流れの途中に戻る場合、`entry` を分岐の先に置いてもメインの道の上なので、差し戻しの分岐そのもの（`PlanReturned`）は図に出ない。その分岐に **`flows: [<この流れの id>]`**（「この流れでは、この分岐を通って先へ続く」）を書き、`entry` は分岐のあるシナリオ（またはその手前）に置く。流れは分岐を通って `brs[].next` へ進み、メインの道に戻ったところで（一度通ったシナリオに来たら）図が止まる。`flows` を持つ分岐は、メインの流れの既定の分岐には選ばれない
+
+  ```yaml
+  narratives:
+    - { id: alt-returned, kind: alt, entry: 経営会議が最終判断する }
+  scenarios:
+    - name: 経営会議が最終判断する
+      brs:
+        - { cond: 承認, evt: PlanApproved }
+        - { cond: 差し戻し, evt: PlanReturned, next: AIエージェントが指摘を受けて計画書を直す, flows: [alt-returned] }
+  ```
 
 ### 検証観点
 

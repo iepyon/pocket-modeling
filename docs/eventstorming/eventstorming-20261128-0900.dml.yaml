@@ -814,7 +814,7 @@ narratives:
     kind: alt
     title: 代替シナリオ — 経営会議が差し戻す
     prose: "経営会議が計画書を差し戻した。AIエージェントが指摘を受けて直し、起案者が中身を確かめて出し直す。一次判定を経て、ふたたび経営会議に上がる。差し戻せるのは 5 回まで。5 回差し戻した起案がもう一度上がってきたら、経営会議は審議するが、差し戻しはもう選べず、承認・条件つき承認・却下のどれかに決める。\n"
-    entry: AIエージェントが指摘を受けて計画書を直す
+    entry: 経営会議が最終判断する
   - id: alt-conditional
     kind: alt
     title: 代替シナリオ — 条件つき承認
@@ -1147,6 +1147,8 @@ scenarios:
       - cond: 議長が、直して出し直すよう求めた
         evt: PlanReturned
         next: AIエージェントが指摘を受けて計画書を直す
+        flows:
+          - alt-returned
       - cond: 議長が、進めないと決めた
         evt: PlanRejected
         terminal: alt-rejected
@@ -1378,6 +1380,7 @@ aggregates:
         note: 検査上は相談を1件として扱うため、答えが出たあとの次の相談を同じ記録の再開として表す
         to: AWAITING_ANSWER
         via: RequestConsultation
+        for_check: true
     events:
       - name: ConsultationRequested
       - name: ConsultationAnswered
@@ -1401,6 +1404,7 @@ aggregates:
         note: 検査上はレビューを1件として扱うため、2回目以降のレビューを同じ記録の更新として表す
         to: FINDINGS_RAISED
         via: ReviewPlan
+        for_check: true
   - name: PreliminaryJudgment
     ctx: review
     purpose: 提出された計画書が基準を満たすかの一次判定の結果を、基準ごとに保持する

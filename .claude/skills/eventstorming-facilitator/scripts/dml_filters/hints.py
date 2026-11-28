@@ -297,8 +297,26 @@ _PATH_NOTES: dict[str, dict[str, str]] = {
         "correct": "via: ConfirmOrder   # ✕ via: OrderConfirmed",
     },
     "transitions": {
-        "meaning": "状態遷移の配列。各要素の via はコマンド名",
-        "correct": "add --to='aggregates[name=Order].transitions' --item='{from: PLACED, to: CONFIRMED, via: ConfirmOrder}'",
+        "meaning": "状態遷移の配列。各要素の via はコマンド名。集約が作られる瞬間（生成）は from: NONE で書く。"
+                   "検査の都合で足した遷移には for_check: true と note（なぜ足したか）を付ける",
+        "correct": "add --to='aggregates[name=Order].transitions' --item='{from: PLACED, to: CONFIRMED, via: ConfirmOrder}'"
+                   "   /   生成: {from: NONE, to: PLACED, via: PlaceOrder}",
+    },
+    "transitions[].from": {
+        "meaning": "遷移元の状態（states のいずれか）。集約が作られる瞬間（生成）は NONE（states には書かない）",
+        "correct": "from: NONE   # 生成   /   from: PLACED",
+    },
+    "transitions[].for_check": {
+        "meaning": "true なら業務の事実ではなく検査（Quint の 1 インスタンス近似）の都合で足した遷移。HTML では「検査用」と出る。note に理由を書く",
+        "correct": "{from: ANSWERED, to: PENDING, via: AskSpecialist, for_check: true, note: 2 件目の相談を同じ記録で表すため}",
+    },
+    "drafted_by": {
+        "meaning": "誰が書いたか。ai-draft は進行役（AI）の下書きで本人未確認（HTML に「AI 下書き」の印が出て、view ai-decided に並ぶ）。本人が確認したら user にする",
+        "correct": "drafted_by: ai-draft   →（確認後）drafted_by: user",
+    },
+    "decisions[].chosen": {
+        "meaning": "採用した options[].name。複数選択の回答は配列にし、各 option に adopted: true を付ける（提示していない対案を作らない）",
+        "correct": "chosen: by-meeting   /   chosen: [market, cost, team]",
     },
     "events[].params": {
         "meaning": "イベントのペイロード属性。要素は文字列ではなく {name, type, required, note} の辞書",
@@ -315,6 +333,10 @@ _PATH_NOTES: dict[str, dict[str, str]] = {
     "brs": {
         "meaning": "同じトランザクション内の分岐。cond が成り立てば evt が起きる。next（その分岐の続き）と terminal（その分岐でフローが終わる narratives[].id）はどちらか一方だけ",
         "correct": "{cond: 在庫あり, evt: StockReserved, next: システムが出荷を手配する}  /  {cond: 在庫なし, evt: StockShortage, terminal: alt-shortage}",
+    },
+    "brs[].flows": {
+        "meaning": "この分岐を通って先へ続く代替の流れ（narratives[].id の配列）。分岐の先がメインの流れに戻るループ（差し戻し → 直す → 再提出）を代替の流れとして描くときに使う。terminal（そこで終わる）とは別",
+        "correct": "{cond: 差し戻し, evt: PlanReturned, next: AIエージェントが指摘を受けて計画書を直す, flows: [alt-returned]}",
     },
     "brs[].terminal": {
         "meaning": "この分岐が起きたらフローが終わる narratives[].id（next と同時には書けない）",

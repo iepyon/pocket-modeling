@@ -15,6 +15,18 @@ INITIAL_STATE = "NONE"  # transitions[].from に書く「生成前」の擬似�
 PHASES = ["1", "2", "3", "4", "4.5", "4.6", "5", "6", "7"]
 
 
+# 本人未確認の印（decisions[].decided_by と、aggregates / policies / invariants / rules の drafted_by）
+AI_MARKS = ("ai-draft", "ai-default", "ai-persona")
+
+
+def chosen_names(decision: dict) -> list[str]:
+    """decisions[].chosen を採用案の名前のリストにする（単一の文字列も、複数選択の配列も）。"""
+    c = decision.get("chosen")
+    if isinstance(c, list):
+        return [x for x in c if isinstance(x, str) and x]
+    return [c] if isinstance(c, str) and c else []
+
+
 def to_list(v: Any) -> list[str]:
     """単一値 / 配列 / None を文字列リストに正規化する。"""
     if isinstance(v, list):

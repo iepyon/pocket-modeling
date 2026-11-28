@@ -29,6 +29,7 @@ from pathlib import Path
 
 from dml_filters.checks import language_coverage
 from dml_filters.flow_walk import index_policies_by_trg, pick_active_branch
+from dml_filters.shared import AI_MARKS, INITIAL_STATE, chosen_names
 
 try:
     # DML を構造化して読むためのオプション依存（validate_dml.py と同じ依存）。
@@ -606,6 +607,7 @@ def aggregates_from_dml(model: dict) -> list[dict]:
             "attrs": list(ag.get("attrs") or []),
             "events": derived,
             "note": ag.get("note", ""),
+            "drafted_by": ag.get("drafted_by"),
             "invariants": rules_by_agg.get(name, []),
             "errors": errs_by_agg.get(name, []),
             "related_scenarios": [n for n in rel_by_agg.get(name, []) if n],
@@ -1356,8 +1358,8 @@ def _render_state_diagram(agg: dict, glossary_index: dict[str, str]) -> str:
 
     lines: list[str] = ["stateDiagram-v2"]
 
-    # 状態に日本語ラベルを与える
-    declared: set[str] = set()
+    # 状態に日本語ラベルを与える。生成前の擬似状態 NONE は宣言せず、Mermaid の開始点 [*] で描く
+    declared: set[str] = {INITIAL_STATE}
     for s in states:
         s_name = str(s)
         jp = localize(s_name, glossary_index)
@@ -1385,12 +1387,17 @@ def _render_state_diagram(agg: dict, glossary_index: dict[str, str]) -> str:
                 if needed and needed not in declared:
                     lines.append(f'    state "{esc(needed)}" as {esc(needed)}')
                     declared.add(needed)
+            src = "[*]" if frm == INITIAL_STATE else esc(frm)
+            # 検査の都合で足した遷移（for_check）は、業務の遷移と見分けられるよう「検査用」と添える
+            check_mark = "（検査用）" if t.get("for_check") else ""
             if via:
                 via_jp = localize(via, glossary_index)
                 via_label = via_jp if via_jp and via_jp != via else via
-                lines.append(f"    {esc(frm)} --> {esc(tgt)} : {esc(via_label)}")
+                lines.append(f"    {src} --> {esc(tgt)} : {esc(via_label + check_mark)}")
+            elif check_mark:
+                lines.append(f"    {src} --> {esc(tgt)} : {esc(check_mark)}")
             else:
-                lines.append(f"    {esc(frm)} --> {esc(tgt)}")
+                lines.append(f"    {src} --> {esc(tgt)}")
 
     return (
         '<div class="state-diagram">\n'
@@ -1455,7 +1462,8 @@ def render_agg_cards_from_dml(
         if a["transitions"]:
             items = []
             for t in a["transitions"]:
-                frm_html = _state_label(str(t.get("from", "")))
+                frm = str(t.get("from", ""))
+                frm_html = '<span class="why">（生成）</span>' if frm == INITIAL_STATE else _state_label(frm)
                 to = t.get("to", "")
                 to_html = (
                     " | ".join(_state_label(str(x)) for x in to)
@@ -1468,8 +1476,12 @@ def render_agg_cards_from_dml(
                 via_label = f"<code>{via}</code>" + (
                     f" <span class=\"why\">({via_jp})</span>" if via_jp and via_jp != via else ""
                 )
+                check_html = (
+                    ' <span class="ai-badge is-default" title="業務の事実ではなく、検査（モデル検査の近似）の都合で足した遷移です">検査用</span>'
+                    if t.get("for_check") else ""
+                )
                 items.append(
-                    f"<li>{frm_html} → {to_html} via {via_label}{when_html}</li>"
+                    f"<li>{frm_html} → {to_html} via {via_label}{when_html}{check_html}</li>"
                 )
             transitions_html = (
                 '<details class="agg-subsection transitions-details">'
@@ -1485,7 +1497,7 @@ def render_agg_cards_from_dml(
                 base = esc(r.get("rule", ""))
                 why = r.get("why") or ""
                 why_html = f' <span class="why">— {esc(why)}</span>' if why else ""
-                items.append(f"<li>{base}{why_html}</li>")
+                items.append(f"<li>{base}{why_html}{_draft_badge(r)}</li>")
             inv_html = (
                 '<div class="inv-section"><strong>✓ 不変条件:</strong>'
                 f"<ul>\n      " + "\n      ".join(items) + "\n    </ul></div>"
@@ -1552,11 +1564,19 @@ def render_agg_cards_from_dml(
         heading = _slug_heading(agg_label_ja if agg_label_ja != a["name"] else "", a["name"])
         out.append(
             f'<div class="bc-card">\n'
-            f'    <h3>{heading}</h3>\n'
+            f'    <h3>{heading}{_draft_badge(a)}</h3>\n'
             "    " + "\n    ".join(s for s in sections if s)
             + "\n  </div>"
         )
     return "\n  ".join(out)
+
+
+def _draft_badge(item: dict) -> str:
+    """drafted_by が AI の印なら「AI 下書き（要確認）」のバッジを返す。"""
+    if not isinstance(item, dict) or item.get("drafted_by") not in AI_MARKS:
+        return ""
+    return (' <span class="ai-badge" title="進行役（AI）が下書きしたもので、本人の確認がまだです。'
+            '確認したら drafted_by を user にしてください">AI 下書き（要確認）</span>')
 
 
 def render_decisions(model: dict, glossary_index: dict[str, str]) -> str:
@@ -1572,18 +1592,15 @@ def render_decisions(model: dict, glossary_index: dict[str, str]) -> str:
     for d in decisions:
         did = esc(d.get("id", ""))
         topic = esc(d.get("topic", ""))
-        chosen = d.get("chosen", "")
+        chosen_set = chosen_names(d)  # 複数選択の回答は配列
         options = d.get("options") or []
         # chosen に対応する option を引き、label があれば「label (name)」形式で見出しに反映
-        chosen_label = ""
-        for opt in options:
-            if opt.get("name") == chosen:
-                chosen_label = opt.get("label") or ""
-                break
-        chosen_html = (
-            f'<code>{esc(chosen_label)}</code> <code class="opt-id">({esc(str(chosen))})</code>'
-            if chosen_label else f'<code>{esc(str(chosen))}</code>'
-        )
+        labels = {opt.get("name"): opt.get("label") or "" for opt in options if isinstance(opt, dict)}
+        chosen_html = "・".join(
+            (f'<code>{esc(labels[c])}</code> <code class="opt-id">({esc(c)})</code>'
+             if labels.get(c) else f'<code>{esc(c)}</code>')
+            for c in chosen_set
+        ) or f'<code>{esc(str(d.get("chosen", "")))}</code>'
         affects = d.get("affects") or []
         affects_html = ""
         if affects:
@@ -1598,7 +1615,7 @@ def render_decisions(model: dict, glossary_index: dict[str, str]) -> str:
             label = opt.get("label") or ""
             adopted = opt.get("adopted")
             if adopted is None:
-                adopted = (name == chosen)
+                adopted = name in chosen_set
             cls = "adopted" if adopted else "rejected"
             if adopted:
                 reason = opt.get("why") or ""
