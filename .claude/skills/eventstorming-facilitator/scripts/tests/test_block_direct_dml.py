@@ -48,7 +48,7 @@ class TestBlock(unittest.TestCase):
                 self.assertEqual(run(tool, "docs/eventstorming/a.dml.yaml"), 2)
 
     def test_allows_other_paths_and_tools(self):
-        self.assertEqual(run("Read", "docs/dimensional/a.dimml.yaml"), 0)
+        self.assertEqual(run("Read", "docs/other/a.yaml"), 0)
         self.assertEqual(run("Read", "README.md"), 0)
         self.assertEqual(run("Bash", "docs/eventstorming/a.dml.yaml"), 0)
 

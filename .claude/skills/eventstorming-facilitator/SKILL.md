@@ -48,20 +48,13 @@ PostToolUse hook が `scripts/eventstorming_build.py` を起動して `dist/even
 ```json
 {"questions": [
   {"qid": "q-YYYYMMDD-01", "phase": "1. スコープ確認",
-   "text": "このモデリングで、まず何を整理したいですか？",
-   "why": "使うやり方が変わるため",
-   "options": [{"label": "仕事の流れ（誰が何をして、何が起きるか）", "desc": "EventStorming で進めます"},
-               {"label": "数字で測る仕組み（売上・件数などの集計）", "desc": "ディメンショナル・モデリングに切り替えます"}]},
-  {"qid": "q-YYYYMMDD-02", "phase": "1. スコープ確認",
    "text": "どんな<ドメイン>を思い浮かべていますか？",
    "options": [{"label": "<典型 1>"}, {"label": "<典型 2>"}, {"label": "<典型 3>"}]},
-  {"qid": "q-YYYYMMDD-03", "phase": "1. スコープ確認",
+  {"qid": "q-YYYYMMDD-02", "phase": "1. スコープ確認",
    "text": "整理した結果を、何に使いますか？",
    "options": [{"label": "システムを作る・入れ替える"}, {"label": "仕事のやり方を見直す"}, {"label": "人に説明する・引き継ぐ"}]}
 ]}
 ```
-
-1 問目（スキルの選択）は、最初の発言が EventStorming ともディメンショナル・モデリングとも取れるときだけ出す。「仕事の流れ」以外が選ばれたら `dimensional-modeling-facilitator` に切り替える。
 
 `Artifact` ツールが無い環境では、従来どおりフェーズ 1 の質問をチャットで 1 問ずつ出す。
 
