@@ -5,14 +5,7 @@
 </p>
 
 
-EventStorming／DDD のドメインモデリングと、Kimball 流ディメンショナル・モデリングを **対話で進めるためのファシリテータースキル一式** を抱えるナレッジリポジトリ。アプリケーションコードは持たず、AI（Claude Code）と人間がモデルを育てるための仕組みと、その生成物だけを管理する。
-
-| 軸 | スキル | 何のモデルか | ソース・オブ・トゥルース |
-| --- | --- | --- | --- |
-| DDD（EventStorming） | `eventstorming-facilitator` | 業務が正しく動くための **運用モデル** | `docs/eventstorming/*.dml.yaml` |
-| ディメンショナル（Kimball） | `dimensional-modeling-facilitator` | 業務を測るための **分析モデル**（DWH／BI） | `docs/dimensional/*.dimml.yaml` |
-
-2 つは独立した別成果物で、互いに干渉しない。
+EventStorming／DDD のドメインモデリングを **対話で進めるためのファシリテータースキル一式** を抱えるナレッジリポジトリ。アプリケーションコードは持たず、AI（Claude Code）と人間がモデルを育てるための仕組みと、その生成物だけを管理する。
 
 ## 何ができるか
 
@@ -23,7 +16,6 @@ EventStorming／DDD のドメインモデリングと、Kimball 流ディメン�
 - 「ドメインモデリングしたい」「イベントストーミングやろう」
 - 「DDD で整理したい」「DML を育てたい」
 - 既存 DML のリファイン、新機能のドメインモデル起こし
-- 「ディメンショナル・モデリング」「スタースキーマ」「バスマトリクス」「ファクト表を設計したい」「グレインを決めたい」（DimML）
 
 ## 生成物
 
@@ -31,10 +23,8 @@ EventStorming／DDD のドメインモデリングと、Kimball 流ディメン�
 | --- | --- | --- |
 | DML（真実源） | `docs/eventstorming/<session>.dml.yaml` | AI が `dmlctl` 経由で育てる唯一のソース |
 | HTML（派生物） | `dist/eventstorming/<session>.html` | DML から機械生成。`dist/` は gitignore 済み、**手編集しない** |
-| DimML（真実源） | `docs/dimensional/<session>.dimml.yaml` | ディメンショナル・モデルのソース |
-| HTML（派生物） | `dist/dimensional/<session>.html` | バスマトリクス＋スタースキーマ。手編集しない |
 
-セッションは EventStorming が `eventstorming-YYYYMMDD-HHMM`、ディメンショナルが `dimensional-YYYYMMDD-HHMM` 形式で保存する。
+セッションは `eventstorming-YYYYMMDD-HHMM` 形式で保存する。
 
 ## パイプライン
 
@@ -48,8 +38,6 @@ docs/eventstorming/*.dml.yaml ──┬──→ eventstorming_build.py ──�
 
 **DML への I/O は `dmlctl.py` 経由のみ。** `docs/eventstorming/*.dml.yaml` への `Read`/`Edit`/`Write` は PreToolUse フック（`.claude/settings.json` → `scripts/hooks/block_direct_dml.py`）がブロックする。`dmlctl` の書き込み系コマンド（`init`/`set`/`add`/`update`/`remove`）は build＋validate を自動実行する。PostToolUse hook は直接書き込みがすり抜けた場合の安全網。手動編集が必要なら Claude Code の外のエディタを使う。
 
-DimML は別パイプライン（`validate_dimml.py` → `dimml_build.py`）で、専用 CLI もブロックフックも無い。AI が直接 `Read`/`Write`/`Edit` し、書き込み後に validate → build を手で回す。
-
 ## ディレクトリ構成
 
 ```
@@ -57,15 +45,8 @@ DimML は別パイプライン（`validate_dimml.py` → `dimml_build.py`）で�
 ├── CLAUDE.md                     # Claude Code 向けの運用ガイド（開発者も必読）
 ├── docs/
 │   ├── eventstorming/            # DML セッションファイル（真実源）
-│   ├── dimensional/              # DimML セッションファイル（真実源）
 │   └── skill-improvements/       # スキル改善メモ
 ├── dist/eventstorming/           # 生成 HTML（gitignore）
-├── dist/dimensional/             # 生成 HTML（gitignore）
-├── .claude/skills/dimensional-modeling-facilitator/
-│   ├── SKILL.md                  # Kimball モデリングのワークフロー
-│   ├── references/               # dimensional-playbook.md（正典）/ dimml.schema.yaml ほか
-│   ├── scripts/                  # validate_dimml.py / dimml_build.py
-│   ├── templates/ examples/
 └── .claude/skills/eventstorming-facilitator/
     ├── SKILL.md                  # ファシリテーション ワークフロー（9 フェーズ）
     ├── references/
@@ -106,7 +87,6 @@ npm i -g @informalsystems/quint
 
 ```sh
 python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py build --all
-python3 .claude/skills/dimensional-modeling-facilitator/scripts/dimml_build.py --all   # docs/dimensional/ が空なら対象なし
 open dist/eventstorming/*.html   # または任意のブラウザで開く
 ```
 
@@ -118,7 +98,6 @@ open dist/eventstorming/*.html   # または任意のブラウザで開く
     "allow": [
       "Bash(git add docs/eventstorming/*)",
       "Bash(git add docs/skill-improvements/*)",
-      "Bash(git add docs/dimensional/*)",
       "Bash(git commit -m *)",
       "Bash(git push -u origin *)"
     ]
@@ -130,7 +109,7 @@ open dist/eventstorming/*.html   # または任意のブラウザで開く
 
 ### 使い始める
 
-Claude Code に話しかけるだけ。「イベントストーミングやろう」「スタースキーマを設計したい」などでスキルが起動する。新規 DML は `dmlctl init`、新規 DimML は `references/template.dimml.yaml` をコピーして `session` を埋めて作る（完成例は `examples/retail-sales.dimml.yaml`）。Artifact ツールが使えるセッションでは、HTML を Artifact として公開し、質問パネルに 1 問ずつ出して回答を DML に反映するグリル運用ができる（`eventstorming_build.py <dml> --artifact`、詳細は SKILL.md「Artifact 上のグリル」。ディメンショナル側は未対応）。
+Claude Code に話しかけるだけ。「イベントストーミングやろう」などでスキルが起動する。新規 DML は `dmlctl init` で作る。Artifact ツールが使えるセッションでは、HTML を Artifact として公開し、質問パネルに 1 問ずつ出して回答を DML に反映するグリル運用ができる（`eventstorming_build.py <dml> --artifact`、詳細は SKILL.md「Artifact 上のグリル」）。
 
 ## よく使うコマンド
 
@@ -175,16 +154,6 @@ python3 $SKILL/eventstorming_build.py --all                      # 全件
 python3 $SKILL/eventstorming_build.py --watch                    # 監視モード
 ```
 
-## ディメンショナル・モデリングのコマンド
-
-```sh
-DIM=.claude/skills/dimensional-modeling-facilitator/scripts
-
-python3 $DIM/validate_dimml.py docs/dimensional/<session>.dimml.yaml   # 構文＋参照整合（違反で exit 1）
-python3 $DIM/dimml_build.py docs/dimensional/<session>.dimml.yaml      # バスマトリクス＋スタースキーマ HTML
-python3 $DIM/dimml_build.py --all
-```
-
 ## 2 段の検証
 
 - **構文 validity** — `validate_dml.py` が JSON Schema で機械検証。Schema 通過は必要条件であって十分条件ではない
@@ -194,6 +163,5 @@ python3 $DIM/dimml_build.py --all
 
 - 運用原則・命名規約・アーキテクチャ詳細 → [CLAUDE.md](./CLAUDE.md)
 - ファシリテーションの進め方 → `.claude/skills/eventstorming-facilitator/SKILL.md`
-- ディメンショナル・モデリング → `.claude/skills/dimensional-modeling-facilitator/SKILL.md`、ルール正典 `references/dimensional-playbook.md`、構文 `references/dimml.schema.yaml`
 - DDD モデリングルール（定義・命名・設計判断・検証観点）→ `references/ddd-playbook.md`
 - DML の構文（型・enum・命名 pattern）→ `references/dml.schema.yaml`
