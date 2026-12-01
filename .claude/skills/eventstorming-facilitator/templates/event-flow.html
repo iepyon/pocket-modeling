@@ -907,6 +907,9 @@
           b.addEventListener('change', function () { apply(b.checked); });
         });
 
+        // 既定は「イベントのみ」ON（checkbox の checked 属性を初期値として反映）
+        apply(boxes.some(function (b) { return b.checked; }));
+
         document.addEventListener('keydown', function (e) {
           var t = e.target;
           var typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
@@ -989,7 +992,7 @@
       <span class="note-mini readmodel">Read Model</span>
     </div>
     <label class="view-toggle" title="イベント付箋だけに絞って時系列を俯瞰する（キーボード: e）">
-      <input type="checkbox" id="events-only-toggle">
+      <input type="checkbox" id="events-only-toggle" checked>
       <span class="view-toggle-track"><span class="view-toggle-knob"></span></span>
       <span class="view-toggle-text">イベントのみ <kbd>e</kbd></span>
     </label>
