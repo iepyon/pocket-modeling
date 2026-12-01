@@ -765,7 +765,7 @@ def render_flows(
         '      <span class="note-mini event pivotal-mini">⭐ Pivotal (節目)</span>\n'
         "    </div>\n"
         '    <label class="view-toggle" title="イベント付箋だけに絞って時系列を俯瞰する（キーボード: e）">\n'
-        '      <input type="checkbox" id="events-only-toggle">\n'
+        '      <input type="checkbox" id="events-only-toggle" checked>\n'
         '      <span class="view-toggle-track"><span class="view-toggle-knob"></span></span>\n'
         '      <span class="view-toggle-text">イベントのみ <kbd>e</kbd></span>\n'
         "    </label>\n"

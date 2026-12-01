@@ -145,6 +145,8 @@ python3 .claude/skills/eventstorming-facilitator/scripts/eventstorming_build.py 
   - `.flow-view-events` … `_render_flow_body_events()` が組み立てる EVT のみ
 - 切替は JS が `body` に `events-only` class を付け外しするだけ（`display` の切替は CSS）。
   トグル UI は checkbox 1 個 + `e` キーのショートカット（目次モーダルが開いている間は無効）
+- **既定は ON（イベントのみ表示）**。checkbox は `checked` 付きで出力し、JS 初期化時に `body.events-only` を付ける。
+  JS 無効環境では class が付かないため full ビューが表示される
 - グリッド再配置を JS でやらないので、印刷・Artifact 化・JS 無効環境でも full ビューは壊れない
 
 EVT のみビューのレイアウト規則（`_events_only_steps()` / `_render_flow_body_events()`）:
