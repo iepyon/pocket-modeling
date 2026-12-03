@@ -58,6 +58,7 @@ docs/eventstorming/*.dml.yaml ──┬──→ eventstorming_build.py ──�
     │   ├── eventstorming_build.py  # DML → HTML レンダラ（全 9 セクション）
     │   ├── validate_dml.py         # Schema 構文検証
     │   ├── dmlctl.py               # 観点別スライス I/O・構造チェック
+    │   ├── dml_to_quint.py         # 【試験的】DML → Quint 変換・モデル検査
     │   └── dml_filters/            # views（17）/ checks（32）の実装
     ├── templates/event-flow.html
     └── examples/sample.dml.yaml
@@ -77,7 +78,7 @@ Claude Code のセッション開始時には SessionStart フック（`.claude/
 - `pyyaml` / `jsonschema` — 検証・ビルド用
 - `ruamel.yaml` — `dmlctl` の構造化編集（set/add/remove、コメント・引用形式を維持）用
 
-3. （任意）集約をまたぐ不変条件のモデル検査（`dmlctl quint`）を使う場合のみ Node.js と Quint CLI:
+3. （任意・試験的）集約をまたぐ不変条件のモデル検査（`dmlctl quint`、[後述](#試験的-quint-による集約またぎのモデル検査)）を使う場合のみ Node.js と Quint CLI:
 
 ```sh
 npm i -g @informalsystems/quint
@@ -144,7 +145,7 @@ python3 $SKILL/dmlctl.py check <file> --check=<name>             # 個別観点
 # 新規 DML 作成（テンプレートから session 入りの空 DML を生成）
 python3 $SKILL/dmlctl.py init <file> --session-id=<id> --domain=<name> [--goal=...]
 
-# 集約またぎの不変条件検査（DML の invariants[] を Quint に変換。quint CLI 必須）
+# 【試験的】集約またぎの不変条件検査（DML の invariants[] を Quint に変換。quint CLI 必須）
 python3 $SKILL/dmlctl.py quint <file> --run
 
 # 検証 / ビルド（dmlctl の書き込み系は自動実行。手動は補助用途）
@@ -158,6 +159,48 @@ python3 $SKILL/eventstorming_build.py --watch                    # 監視モー�
 
 - **構文 validity** — `validate_dml.py` が JSON Schema で機械検証。Schema 通過は必要条件であって十分条件ではない
 - **意味 validity** — 参照の実在・因果整合・モデル品質は `references/checks/*.md` の 6 観点を LLM（Agent tool）で 1 つずつチェックする。詳細は `references/quality-check.md`
+
+## 試験的: Quint による集約またぎのモデル検査
+
+> **ステータス: スパイク（試験導入）。** 仕様・DML の書き方・出力は予告なく変わりうる。結果は参考情報として扱い、違反が出なかったことを「正しい」証明とみなさない。
+
+構文検証と LLM の意味チェックでは拾いにくい「**集約をまたぐ性質**」を、DML から [Quint](https://github.com/informalsystems/quint) の状態遷移系を機械生成して検査する。POLICY 連鎖の非同期性・メッセージ拒否・配送順の揺れを含めて、「開催完了したのに会場が仮押さえのまま」のような組み合わせが起こりうるかを探す。
+
+**DML に書くもの**（いずれも任意）:
+
+- `invariants[]` — 検査したい性質
+  - `kind: safety` … `never` に並べた状態の組が同時に成り立ってはいけない
+  - `kind: liveness` … `when` が成り立ったら、いずれ `eventually` が成り立つ
+- `scenarios[].requires` / `policies[].requires` — 他集約の状態への実行前提（`{agg, in: [状態]}` の配列）。配送の条件として検査に反映される（自然文の `errs` / `rules` は読めない）
+
+```yaml
+invariants:
+  - name: HeldMeetupHasBookedVenue
+    kind: safety
+    never:
+      - { agg: Meetup,       in: [HELD] }
+      - { agg: VenueBooking, in: [NONE, TENTATIVE, RELEASED, CANCELLED, EXPIRED] }
+    note: 開催完了したミートアップの会場は本予約のままであること
+```
+
+**実行**:
+
+```sh
+python3 $SKILL/dmlctl.py quint <file>            # .qnt を出力するだけ（既定 dist/verify/<name>.qnt）
+python3 $SKILL/dmlctl.py quint <file> --run      # ランダムシミュレーションで検査（通常はこれ）
+python3 $SKILL/dmlctl.py quint <file> --verify   # Apalache による有界の網羅検査（遅い。9 ステップで約 2 分）
+```
+
+`--duplicates` でメッセージの重複配信を許す。`--max-steps` / `--max-samples`（既定 6000）/ `--verify-steps` で探索量を調整する。
+
+**既知の制約**:
+
+- 各集約 1 インスタンスの抽象化。「申込 N 件のうち 1 件」のような多重度は表せない
+- EVT と遷移先の対応づけは過大近似（対応づけられないときは全分岐の EVT を許す）ため、偽の反例が出ることがある
+- `--run` はランダム検査なので稀な経路を見逃しうる
+- liveness は Apalache の temporal 検査が規模的に実用外のため、「システム側の遷移が尽きた静止状態で `when` なら `eventually`」という safety に落として検査する（配送が次の利用者操作より先に起きる前提。競合は safety 側で見る）
+
+変換モデルの詳細は `scripts/dml_to_quint.py` 冒頭のコメントを参照。
 
 ## もっと知る
 
