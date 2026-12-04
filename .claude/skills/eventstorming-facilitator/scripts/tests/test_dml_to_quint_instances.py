@@ -309,8 +309,10 @@ class MultiTlcTest(unittest.TestCase):
         text = "\n".join(describe_trace(r, gen))
         self.assertIn("Booking#0: NONE → CONFIRMED", text)
         self.assertIn("Booking#1: NONE → CONFIRMED", text)
-        # 1 件なら同じ集約を 2 回書いても「2 件」にならない（従来どおり）
-        self.assertEqual(self.tlc(double_booking(1))[0].status, "ok")
+        self.assertEqual(r.trace_steps, 4)  # 2 人がそれぞれ予約して配送される
+        # 1 件なら同じ集約を 2 回書いても「2 件」にならない（従来どおり、同じ 1 件が CONFIRMED で破れる）
+        r1, _ = self.tlc(double_booking(1))
+        self.assertEqual((r1.status, r1.trace_steps), ("violation", 2))
 
     def test_taking_the_slot_first_prevents_the_double_booking(self):
         self.assertEqual(self.tlc(slot_first())[0].status, "ok")
