@@ -54,8 +54,29 @@ class GenerateTest(unittest.TestCase):
 
     def test_policy_fires_after_trigger_and_sends_message(self):
         q = generate(model())
-        self.assertIn('emitted.contains("OrderPlaced")', q)
+        # トリガー EVT の発行で pend に入り、発火で pend から出て cmd を送る
+        self.assertIn('pend\' = pend.union(Set("ReserveOnPlaced"))', q)
+        self.assertIn('pend.contains("ReserveOnPlaced")', q)
+        self.assertIn('pend\' = pend.exclude(Set("ReserveOnPlaced"))', q)
         self.assertIn('inbox.union(Set("Stock.Reserve"))', q)
+        self.assertNotIn('fired.contains("ReserveOnPlaced")', q)  # 1 回きりの発火ではない
+
+    def test_all_mode_policy_fires_once_when_all_events_seen(self):
+        m = model()
+        m["policies"].append({"name": "ReserveWhenBoth", "ctx": "s", "agg": "Stock", "cmd": "Reserve",
+                              "trgs": {"evts": ["OrderPlaced", "StockOpened"], "mode": "all"}})
+        q = generate(m)
+        self.assertIn('(emitted.contains("OrderPlaced") and emitted.contains("StockOpened"))', q)
+        self.assertIn('not(fired.contains("ReserveWhenBoth"))', q)
+        self.assertNotIn('Set("ReserveOnPlaced", "ReserveWhenBoth")', q)  # all は pend に入れない
+
+    def test_any_mode_policy_uses_pend_for_each_event(self):
+        m = model()
+        m["policies"].append({"name": "ReserveOnEither", "ctx": "s", "agg": "Stock", "cmd": "Reserve",
+                              "trgs": {"evts": ["OrderPlaced", "StockOpened"], "mode": "any"}})
+        q = generate(m)
+        self.assertIn('pend.union(Set("ReserveOnEither", "ReserveOnPlaced"))', q)  # OrderPlaced の配送
+        self.assertIn('pend.union(Set("ReserveOnEither"))', q)  # StockOpened の配送
 
     def test_policy_driven_scenario_has_no_user_issue_action(self):
         q = generate(model())
@@ -311,6 +332,29 @@ class QuintIntegrationTest(unittest.TestCase):
             self.assertIn("破れた不変条件: B", report_safety(r, gen)[0])
             r = run_tlc(quint, f, "unreach_1", "step", 120)  # Stock RESERVED に届く
             self.assertEqual(r.status, "violation")
+
+    @unittest.skipUnless(os.environ.get("QUINT_TLC"), "QUINT_TLC 未設定のため TLC 結合テストは省略（Apalache の取得が要る）")
+    def test_policy_fires_again_on_second_lap(self):
+        # 注文が取り消し → 再開で 2 周すると OrderPlaced が 2 回起きる。自動処理が 2 回発火しないと
+        # Lap は TWO に届かない（旧実装は 1 回きりで、2 周目の自動処理が消えていた）
+        m = model()
+        m["aggregates"][0]["transitions"].append({"from": "CANCELLED", "to": "PLACED", "via": "ReopenOrder"})
+        m["aggregates"].append({"name": "Lap", "ctx": "o", "states": ["ONE", "TWO"],
+                                "transitions": [{"from": "NONE", "to": "ONE", "via": "CountLap"},
+                                                {"from": "ONE", "to": "TWO", "via": "CountLap"}]})
+        m["scenarios"] += [
+            {"name": "取り消す", "ctx": "o", "actor": "U", "agg": "Order", "cmd": "CancelOrder", "evt": "OrderCancelled"},
+            {"name": "再開する", "ctx": "o", "actor": "U", "agg": "Order", "cmd": "ReopenOrder", "evt": "OrderPlaced"},
+            {"name": "周回を数える", "ctx": "o", "actor": "System", "agg": "Lap", "cmd": "CountLap", "evt": "LapCounted"},
+        ]
+        m["policies"].append({"name": "CountOnPlaced", "ctx": "o", "trg": "OrderPlaced", "agg": "Lap", "cmd": "CountLap"})
+        m["invariants"] = [{"name": "X", "kind": "safety", "never": [{"agg": "Lap", "in": ["TWO"]}]}]
+        q, _ = build(m)
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "m.qnt"
+            f.write_text(q, encoding="utf-8")
+            r = run_tlc([os.environ["QUINT_BIN"]], f, "unreach_0", "step", 120)
+            self.assertEqual(r.status, "violation", r.log[-2000:])  # Lap TWO に到達できる
 
 
 if __name__ == "__main__":

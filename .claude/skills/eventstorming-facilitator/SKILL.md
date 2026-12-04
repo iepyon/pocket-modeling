@@ -75,7 +75,7 @@ PostToolUse hook が `scripts/eventstorming_build.py` を起動して `dist/even
 | **4.6. 目的・背景・制約** | **`aggregates[]` の `name`/`ctx`/`purpose`/`background`/`constraints[]`/`states` ＋ `contexts[].aggs` に AGG 名** |
 | **5. 不変条件・エラー＋属性・イベントペイロード** | **`scenarios[].rules[]`（rule/why）／`scenarios[].errs[]`（cond/err/when）／`aggregates[].transitions[]`／`aggregates[].attrs[]`／`aggregates[].events[].params[]` ＋ `queries[]`（リードモデル候補）** |
 | **6. 意思決定ログ（棚卸し）** | **`decisions[]` は随時記録が原則**（§毎ターンの行動）。このフェーズは*新規に書く*場ではなく、**書き溜めた `decisions[]` の棚卸し**をする場 — 記録漏れの補完、`why`/`why_not` が抽象用語だけになっている項目の書き直し、`questions[].status` を closed にして `decision_id` を紐付け |
-| 7. 整合性チェック → 出力 | `dmlctl check --all` で全構造観点を一括実行 → 観点別 LLM 評価 → `actions[].done` 更新 → 確定版 `.dml.yaml` |
+| 7. 整合性チェック → 出力 | `dmlctl check --all` で全構造観点を一括実行 → 観点別 LLM 評価 → **`invariants[]` があれば `dmlctl quint <file> --check`（TLC のモデル検査）** → `actions[].done` 更新 → 確定版 `.dml.yaml` |
 
 `.dml.yaml` の編集ごとに HTML は自動再生成されるが、**ブラウザの自動リロードはしない**（必要に応じて手動）。
 
@@ -252,10 +252,13 @@ DML は **`docs/eventstorming/<session>.dml.yaml`** 1 ファイルに **YAML 直
 - **集約の `events[]` はシナリオから補える**: シナリオの `evt` が集約の `events[]` に無いと `scenario_agg_consistency` が指摘する。手で数えず `dmlctl derive-agg-events <file> --agg=<Name> [--dry-run]` で不足分を足す（`params` は空で入るので、フェーズ 5 で埋める）。
 - **POLICY が起動する CMD へ `next` でつなぐのは、前のシナリオがその POLICY の `trg` を発行するときだけ**: ビルダーは「前の evt → POLICY → `next` のシナリオ」と描くので、`trg` を発行しないシナリオから直結すると「〜が起きたら〜する」という起動条件が図から消える。間に `trg` を発行するシナリオを挟むか、人が起動する経路なら `actor` の違うシナリオに分ける。POLICY とシナリオで同じ CMD を書くなら `evt` / `agg` を揃える（`next_bypasses_policy` / `policy_scenario_overlap` が警告。詳細: playbook §6）。
 
+- **フェーズ 5 で、複数の集約にまたがる決まりは検査できる形でも書く**: 「答え待ちの相談があるあいだは提出できない」のように**他の集約の状態**が出てくる決まりは、`rules` の自然文だけだと何も検査されない。前提なら実行するシナリオ／ポリシーの `requires`（`{agg, in: [状態]}`）、「同時に成り立ってはいけない状態の組」なら `invariants[]`（`kind: safety` の `never`）にも書く。1 つの集約の中の決まりは `transitions`、属性・回数・権限は `rules`（検査されない）に書く。1 つの CMD に遷移先が 2 つ以上あるシナリオでは、`brs[].to` で分岐ごとの遷移先も書く（書かないとモデル検査が出現順で推測し、外れると偽の反例が出る）。
+
 **書き出し後の品質チェック（必須）**: 詳細は `references/quality-check.md`。
 
 1. **構造チェック**（LLM 不要）— `dmlctl check <file> --all` で全観点を一括実行（`{clean, results}` サマリ + 違反ありは exit 1）。個別に見たいときは `--check=<name>`
 2. **意味チェック**（観点別 Agent 起動）— `references/checks/*.md` を 1 観点ずつ
+3. **モデル検査**（`invariants[]` があるとき）— `dmlctl quint <file> --check`。結果は「網羅して違反なし／N 手まで網羅／反例あり」を言い分け、構造チェック 0 件を「モデルが正しい」根拠にしない。反例はユーザーに確かめ、直し方が決まるまでは `questions[]` に残す（`references/quality-check.md` §標準フロー 3）
 
 **途中保存と再開**: フェーズ完了ごとに `dmlctl advance <file> [--status='Phase 4.6 完了']` で
 `session.phase` を前進させる（enum 検証つき。status も同時更新可）。action の完了は

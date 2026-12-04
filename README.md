@@ -161,6 +161,7 @@ python3 $SKILL/eventstorming_build.py --watch                    # 監視モー�
 
 - **構文 validity** — `validate_dml.py` が JSON Schema で機械検証。Schema 通過は必要条件であって十分条件ではない
 - **意味 validity** — 参照の実在・因果整合・モデル品質は `references/checks/*.md` の 6 観点を LLM（Agent tool）で 1 つずつチェックする。詳細は `references/quality-check.md`
+- （`invariants[]` があるとき）**集約をまたぐ決まり** — 上の 2 段は「決まりが実際に効いているか」を見ないので、`dmlctl quint <file> --check` でモデル検査する（[後述](#試験的-quint-による集約またぎのモデル検査)）
 
 ## 試験的: Quint による集約またぎのモデル検査
 

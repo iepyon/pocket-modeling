@@ -31,10 +31,15 @@
 ## 変換モデル（過大近似・各集約 1 インスタンス）
 
 - 状態: 集約ごとに変数 `st_<Agg>`。初期値は `NONE` から出る遷移があれば `NONE`、なければ states[0]
-- 履歴: `emitted`（発生済み EVT）, `inbox`（配送待ちの `Agg.Cmd` メッセージ）, `fired`（発火済み POLICY）
+- 履歴: `emitted`（発生済み EVT）, `inbox`（配送待ちの `Agg.Cmd` メッセージ）, `pend`（起点の EVT が起きて
+  まだ発火していない POLICY）, `fired`（発火済みの、複数 EVT がすべて揃うと発火する POLICY）
 - 配送: メッセージが現在状態から遷移できれば遷移（`to` が複数なら非決定）して EVT を発行、
   できなければ拒否（状態不変・EVT なし）。遷移を持たない CMD（属性変更など）は状態不変で EVT を発行
-- POLICY: トリガー EVT が発生済みなら、cmd のメッセージを inbox に追加（非同期・遅延は任意）
+- POLICY: トリガー EVT が起きるたびに `pend` に入り、いずれ発火して cmd のメッセージを inbox に追加
+  （非同期・遅延は任意）。同じ集約が 2 周目に入って同じ EVT がまた起きれば、2 周目にも発火する
+  （差し戻し → 再上程のようなループで、2 周目の自動処理が消えない）。発火前に同じ EVT が重ねて起きても
+  発火は 1 回にまとまる（集合のため）。`trgs`（mode: all）で複数 EVT がすべて揃うと発火する POLICY だけは、
+  「揃ったか」を発生済み EVT の集合で見るため 1 回の実行で 1 回しか発火しない
 - 利用者操作: scenario の cmd は、narrative の entry、`next` / `brs[].next` の先行 EVT 発生後、
   またはどの POLICY も発行しない自発的な操作（時刻駆動・外部起因）のとき発行できる
 - EVT と遷移先の対応（scenario に brs があるとき）:
@@ -115,6 +120,12 @@ class Model:
         self.invariants = [i for i in (dml.get("invariants") or []) if isinstance(i, dict)]
         self.stateful = {n: a for n, a in self.aggs.items() if a.get("states")}
         self.warnings: list[str] = []  # 変換時の注意（分岐の対応づけの推測など）
+        # EVT → それを起点に発火を待つ POLICY（pend 方式の POLICY のみ）
+        self.pend_triggers: dict[str, list[str]] = defaultdict(list)
+        for i, p in enumerate(self.policies):
+            if self.is_pend(p):
+                for e in policy_triggers(p)[0]:
+                    self.pend_triggers[e].append(p.get("name") or f"P{i}")
 
         # (agg, cmd) → scenario / policy
         self._sc: dict[Key, list[dict]] = defaultdict(list)
@@ -133,6 +144,12 @@ class Model:
             for t in agg.get("transitions") or []:
                 if isinstance(t, dict) and t.get("via"):
                     self._trs[(name, t["via"])].append((t.get("from") or "", to_list(t.get("to"))))
+
+    @staticmethod
+    def is_pend(p: dict) -> bool:
+        """EVT が起きるたびに発火する POLICY か（単一 EVT、または trgs の mode: any）。"""
+        events, mode = policy_triggers(p)
+        return bool(events) and (len(events) == 1 or mode == "any")
 
     @staticmethod
     def key(src: dict) -> Key:
@@ -251,7 +268,7 @@ class Model:
 class Gen:
     def __init__(self, model: Model):
         self.m = model
-        self.vars = [f"st_{ident(n)}" for n in model.stateful] + ["emitted", "inbox", "fired"]
+        self.vars = [f"st_{ident(n)}" for n in model.stateful] + ["emitted", "inbox", "pend", "fired"]
         self.sys_actions: list[str] = []
         self.env_actions: list[str] = []
         self.enabled: dict[str, str] = {}
@@ -285,9 +302,15 @@ class Gen:
     def pycond(c: dict) -> tuple[str, set[str]]:
         return f"st_{ident(c.get('agg') or '')}", set(c.get("in") or [])
 
-    @staticmethod
-    def emit(evts: list[str]) -> str:
-        return f"emitted.union({qset(evts)})" if evts else "emitted"
+    def emit(self, evts: list[str]) -> dict[str, str]:
+        """EVT の発行: emitted に足し、それを起点にする POLICY を pend に入れる。"""
+        if not evts:
+            return {}
+        out = {"emitted": f"emitted.union({qset(evts)})"}
+        pols = sorted({n for e in evts for n in self.m.pend_triggers.get(e, [])})
+        if pols:
+            out["pend"] = f"pend.union({qset(pols)})"
+        return out
 
     def delivery(self, key: Key) -> None:
         m = self.m
@@ -312,7 +335,7 @@ class Gen:
                         self.action(
                             f"deliver_{base}_{k}_{ti}" + (f"_{ai}" if len(alts) > 1 else ""),
                             [guard_in, f"{stv} == {qstr(frm)}"] + req,
-                            {**consume, stv: qstr(to), "emitted": self.emit(evts)},
+                            {**consume, stv: qstr(to), **self.emit(evts)},
                             desc=f"{msg} を配送 → {agg_name}: {frm} → {to}" + (f"（{', '.join(evts)}）" if evts else ""),
                         )
             froms = sorted({f for f, _ in trs})
@@ -321,7 +344,7 @@ class Gen:
                 self.action(
                     f"deliver_{base}_noop_{ei}",
                     [guard_in, "(" + " or ".join(f"{stv} == {qstr(f)}" for f in froms) + ")"] + req,
-                    {**consume, "emitted": self.emit(single + [ev])},
+                    {**consume, **self.emit(single + [ev])},
                     desc=f"{msg} を配送 → {agg_name} は状態そのまま（{', '.join(single + [ev])}）",
                 )
             # 現在状態から遷移できない、または前提を満たさない → 拒否
@@ -334,7 +357,7 @@ class Gen:
             single, brs = m.branches(key)
             for ci, ch in enumerate([e for e, _ in brs] or [None]):
                 evts = single + ([ch] if ch else [])
-                self.action(f"deliver_{base}_{ci}", [guard_in] + req, {**consume, "emitted": self.emit(evts)},
+                self.action(f"deliver_{base}_{ci}", [guard_in] + req, {**consume, **self.emit(evts)},
                             desc=f"{msg} を配送" + (f"（{', '.join(evts)}）" if evts else ""))
             if req_ng:
                 self.action(f"reject_{base}", [guard_in] + req_ng, consume,
@@ -345,14 +368,17 @@ class Gen:
         events, mode = policy_triggers(p)
         if not events:
             return
-        parts = [f"emitted.contains({qstr(e)})" for e in events]
-        trig = parts[0] if len(parts) == 1 else "(" + (" or " if mode == "any" else " and ").join(parts) + ")"
-        assigns = {"fired": f"fired.union({qset([name])})"}
+        if self.m.is_pend(p):  # EVT が起きるたびに発火（2 周目にも発火する）
+            guards = [f"pend.contains({qstr(name)})"]
+            assigns = {"pend": f"pend.exclude({qset([name])})"}
+        else:  # 複数 EVT がすべて揃ったら 1 回だけ発火
+            guards = ["(" + " and ".join(f"emitted.contains({qstr(e)})" for e in events) + ")",
+                      f"not(fired.contains({qstr(name)}))"]
+            assigns = {"fired": f"fired.union({qset([name])})"}
         if p.get("cmd"):
             assigns["inbox"] = f"inbox.union({qset([self.m.msg(self.m.key(p))])})"
         sends = f" → {self.m.msg(self.m.key(p))} を送る" if p.get("cmd") else ""
-        self.action(f"fire_{ident(name)}", [trig, f"not(fired.contains({qstr(name)}))"], assigns,
-                    desc=f"自動処理 {name} が発火{sends}")
+        self.action(f"fire_{ident(name)}", guards, assigns, desc=f"自動処理 {name} が発火{sends}")
 
     def build(self) -> str:
         m = self.m
@@ -370,9 +396,10 @@ class Gen:
         allacts = self.sys_actions + self.env_actions
         out = ["// 自動生成: scripts/dml_to_quint.py（手で編集しない）", f"module {MODULE} {{"]
         out += [f"  var st_{ident(n)}: str" for n in m.stateful]
-        out += ["  var emitted: Set[str]", "  var inbox: Set[str]", "  var fired: Set[str]", ""]
+        out += ["  var emitted: Set[str]", "  var inbox: Set[str]", "  var pend: Set[str]",
+                "  var fired: Set[str]", ""]
         init = [f"st_{ident(n)}' = {qstr(m.initial(a))}" for n, a in m.stateful.items()]
-        init += ["emitted' = Set()", "inbox' = Set()", "fired' = Set()"]
+        init += ["emitted' = Set()", "inbox' = Set()", "pend' = Set()", "fired' = Set()"]
         out += ["  action init = all {", *self.items(init), "  }", ""]
         out += self.lines
         out += ["  action step = any {", *self.items(allacts or ["all { true }"]), "  }", ""]
