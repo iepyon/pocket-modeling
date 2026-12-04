@@ -109,6 +109,10 @@
 | 7 | 状態を減らす。`emitted` を「POLICY の起点になる EVT」と「`next` の先行 EVT」に絞る、`inbox` の上限を設ける | `dml_to_quint.py` | ミートアップのモデルが終わらない |
 | 8 | 反例 1 を本人に確かめる（`EscalateToExecutiveMeeting` に `requires: BusinessPlan in [SUBMITTED]` を足すか、一次判定を版に結びつけるか） | 20261128-0900 の DML | 反例 1 |
 
+### 決定: Lean（Veil）は採用しない
+
+件数によらない証明は魅力だが、補助の不変条件を探す手間・反例の読みにくさ・ツールの重さに見合わないと判断した（2026-12-04）。上の改善は Quint＋TLC の範囲で進める。
+
 ## 7. 参照
 
 - Quint CHANGELOG（v0.25.0〜v0.35.0）: https://github.com/informalsystems/quint/blob/main/CHANGELOG.md
