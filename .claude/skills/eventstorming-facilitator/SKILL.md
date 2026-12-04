@@ -264,7 +264,7 @@ DML は **`docs/eventstorming/<session>.dml.yaml`** 1 ファイルに **YAML 直
 
 1. **構造チェック**（LLM 不要）— `dmlctl check <file> --all` で全観点を一括実行（`{clean, results}` サマリ + 違反ありは exit 1）。個別に見たいときは `--check=<name>`
 2. **意味チェック**（観点別 Agent 起動）— `references/checks/*.md` を 1 観点ずつ
-3. **モデル検査**（`invariants[]` があるとき）— `dmlctl quint <file> --check`。結果は「網羅して違反なし／N 手まで網羅／反例あり」を言い分け、構造チェック 0 件を「モデルが正しい」根拠にしない。反例はユーザーに確かめ、直し方が決まるまでは `questions[]` に残す（`references/quality-check.md` §標準フロー 3）
+3. **モデル検査**（`invariants[]` があるとき）— `dmlctl quint <file> --check`。結果は「網羅して違反なし／N 手まで網羅／反例あり」を言い分け、構造チェック 0 件を「モデルが正しい」根拠にしない。反例はユーザーに確かめ、直し方が決まるまでは `questions[]` に残す（`references/quality-check.md` §標準フロー 3）。liveness は配送・タイマー満了・人の操作を順不同に探索するので、「配送中に人が割り込む」「期限より前に人が取り消す」反例は本当の競合として読む。同じ集約どうしの取り合いは `aggregates[].instances: 2` で見る
 
 **途中保存と再開**: フェーズ完了ごとに `dmlctl advance <file> [--status='Phase 4.6 完了']` で
 `session.phase` を前進させる（enum 検証つき。status も同時更新可）。action の完了は
@@ -282,7 +282,7 @@ DML は **`docs/eventstorming/<session>.dml.yaml`** 1 ファイルに **YAML 直
 | `queries[]` | リードモデル候補（name/ctx/purpose/users/sources/formula） |
 | `domains[]` | ドメイン分類（任意） |
 | `contexts[]` | BC 宣言（name/description 散文/lang/up/dn/aggs 軽量名簿） |
-| `aggregates[]` | AGG 詳細（name/ctx/purpose/background/constraints/states/transitions/attrs/events） |
+| `aggregates[]` | AGG 詳細（name/ctx/purpose/background/constraints/states/transitions/attrs/events、検査用の任意 `initial` / `instances`（1〜3。同じ種類を N 件同時に扱い、取り合いを検査する。状態数は件数の累乗）） |
 | `scenarios[]` | Scenario（name/ctx/actor/cmd/evt/agg/rules/errs/brs/`next`/`requires`）。`next` と `brs[].terminal` でフロー連鎖を駆動。`requires` と `brs[].to` はモデル検査が読む |
 | `policies[]` | Policy / EVENTUAL-TX（name/ctx/trg/cmd/evt/agg/requires/`rules`/`timer`/`within`） |
 | `invariants[]` | 集約をまたぐ不変条件（name/kind: safety\|liveness/never または when・eventually）。`dmlctl quint --check` で検査（playbook §3） |

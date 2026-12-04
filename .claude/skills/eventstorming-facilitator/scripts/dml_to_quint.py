@@ -12,7 +12,7 @@
     python3 scripts/dml_to_quint.py <file.dml.yaml> --verify [--verify-steps N]
 
 --check  （標準）`quint verify --backend=tlc`（TLC・明示状態の幅優先探索）で、safety（`step` 上）と
-        liveness（`stepLive` 上の静止検査）を網羅的に検査し、続けて止まらない自動処理（輪）が無いかと、
+        liveness（`stepLive` 上の静止検査。--instant-first なら `stepInstant` 上）を網羅的に検査し、続けて止まらない自動処理（輪）が無いかと、
         invariants[] に出てくる各状態に到達できるかを確かめる（到達できない条件を含む不変条件は空振り）。
         反例が出たら、破れた不変条件を除いて残りを検査し直し、**不変条件ごとの合否一覧**を最後に出す
         （--first で最初の反例で止める）。
@@ -83,7 +83,8 @@
   ことはない。after の時間は前提が整うまでには経つ、と見なす）。満了と配送のあいだに状態が変われば拒否
   されうる（本当の競合）。repeat: true は満了のあと札 `名前~again` を残し、配送で状態が変わりうるあいだ
   何度でも満了する（requires を満たさなくなるか cancel_on で止まる）。after の長さ・タイマー同士の
-  順序は表さない（「30 日後」と「3 年後」のどちらが先かは非決定）
+  順序は表さない（「30 日後」と「3 年後」のどちらが先かは非決定）。満了は人の操作と順不同（liveness でも
+  優先しない）なので、「期限より前に人が取り消す・受け取る」経路も探索する
 - 誰が起こすか（シナリオの actor）:
   * 人（既定）: 環境の一手。narrative の entry、`next` / `brs[].next` の先行 EVT 発生後、またはどの POLICY も
     発行しない自発的な操作（外部起因）のとき、いつでも出せる。liveness では「人が動かなければ止まる」
@@ -95,7 +96,9 @@
     - それ以外（時刻駆動の定時バッチなど）は、safety では人の操作と同じく発行条件のあといつでも起きうる。
       liveness（stepLive）では「必ずいずれ起きる」扱いにする: システム側の遷移として扱い、受け付けられる
       とき（状態が遷移元にあり requires を満たす）に、人の操作のあいだに各シナリオ 1 回まで起きる
-      （`autoRan` で数える。人の操作で数え直す）。「定時バッチが走らない経路」は liveness の反例にならない
+      （`autoRan` で数える。人の操作で数え直す）。受け付けられるようになったら、配送まで含めて人の次の操作より
+      先に起きる。
+      「定時バッチが走らない経路」は liveness の反例にならない
   * 外部の BC（contexts[].external: true の ctx のシナリオ）: 自社で変えられない相手なので、actor に
     よらず非決定（いつ応答するか・応答するかどうか分からない）の環境の一手。liveness で必ず起きる扱いに
     しない（外部の応答を待つ性質は、when を外部の応答の後から始めて書く）。ただし POLICY と同じ CMD で
@@ -112,16 +115,30 @@
 - liveness の検査（quiescence 検査）: Apalache は fairness 演算子に未対応で temporal 検査も
   この規模では終わらないため、別の遷移 `stepLive` の上で「システム側の遷移が尽きた（静止）状態で
   when が成り立つなら eventually も成り立つ」を safety として検査する（`quiet_<Name>` / `allQuiescent`）。
-  `stepLive` は「配送・POLICY 発火・タイマー満了・人でない actor の自発操作などシステム側の遷移が可能なら
-  必ずそれを先に行い、なければ人の操作、どちらもなければ停止（stutter）」という優先スケジューラ。
-  静止したのに結果が出ていなければ本当の行き詰まりなので反例になる。停止を stutter にしているのは、
-  デッドロックで性質が満たされないケースを違反として検出するため
-  仮定: 「メッセージは次の利用者操作より前に配送される」。つまり競合（配送中に別の操作が割り込む）は
-  liveness 検査では消えるので、競合は safety 側（`step`）で検査する
+  静止 = 配送・POLICY 発火・タイマー満了・人でない actor の自発操作のどれも起こせない状態（`sysEnabled` が偽）。
+  人がそこで手を止めればシステムはそれ以上進まないので、結果が出ていなければ本当の行き詰まりとして反例になる。
+  静止の判定にはタイマーも入る（保留のタイマーが満了できるあいだは静止でない = いずれ満了する）。
+  `stepLive` の順序（既定）: 人でない actor の自発操作（出してから配送されるまで）が可能ならそれを先に行い、なければ
+  配送・POLICY 発火・タイマー満了・人の操作のどれでも（順不同）、どれもできなければ停止（stutter）。
+  つまり「メッセージは次の人の操作より前に配送される」「タイマーは人の操作より先に満了する」とは仮定しない。
+  非同期の配送中に人の操作が割り込む競合（例: 取り置きの直後・棚に置く前の取り消し、繰り上げの配送中の
+  休診で枠を閉じる）や、期限内の取り消しも liveness の反例になる。停止を stutter にしているのは、
+  デッドロックで性質が満たされないケースを違反として検出するため。
+  この順序で探索した静止状態は、どれも実際に起こりうる順序でたどり着ける（人が手を止めればシステムは
+  静止へ進む）ので、静止状態の集合を削らずに検査できる。代わりに状態数は safety（`step`）並みに増える。
+  人でない actor の自発操作（定時バッチ）だけは「受け付けられるようになったら、配送まで含めて人の次の操作・
+  ほかの配送より先に起きる」と仮定する（S3-#10: 月を開く定時バッチの配送が注文 1 件の処理の後ろに回る経路を
+  反例にしない）。同じメッセージを人・POLICY も出すときは、その配送も先に行う（その分の競合は見ない）。
+  `--instant-first`（`stepInstant`）: 即時の配送・POLICY 発火も人の操作より先に済ませる旧来の順序
+  （タイマーの満了は人の操作と順不同のまま）。状態は大幅に減るが、配送中に人の操作が割り込む競合は
+  見ない。liveness が打ち切りになるときの補助。check.json の `liveness_order` に
+  `interleaved`（既定）/ `instant-first` を残す
   止まらない自動処理: POLICY が輪になって配送・発火だけで同じ状態を回り続けられると、その経路は
   静止しないので静止検査は何も確かめない（輪の先にある liveness 違反が隠れる）。そこで写しのモジュール
   `DmlLoop` に「最後の利用者操作のあと、システム側の遷移だけで通ってきた状態」の集合 `trail` を持たせ、
-  `stepLoop` 上で「いまの状態が trail に無い」（`noSysLoop`）を検査する。破れたら輪がある
+  `stepLoop` 上で「いまの状態が trail に無い」（`noSysLoop`）を検査する。破れたら輪がある。
+  `stepLoop` はシステム側の遷移（タイマーを含む）を人の操作より先に行う優先スケジューラのまま
+  （輪はシステム側の遷移だけで回る。配送中に人が割り込む順序でしか入れない輪は見ない）
   `--duplicates` ではメッセージが inbox に残り続け、配送がいつまでも可能なので静止状態が無い。
   静止検査は必ず通ってしまうため、liveness は検査せず「未検査」と報告する
 - 制約: 既定（instances 未指定 = 1）では各集約 1 インスタンスなので、「申込 N 件のうち 1 件」のような
@@ -1198,6 +1215,12 @@ class Gen:
         # --instant-first（stepInstant）: 即時の配送・発火も人の操作より先に済ませる（状態は減るが競合は見ない）
         inst = [n for n in live_sys if n not in self.timer_acts]
         later = [n for n in g["sys"] if n in self.timer_acts]
+        # 人でない actor の自発操作は、出してから配送されるまでを人の操作より先に済ませる（S3-#10: 月を開く
+        # 定時バッチの配送が、注文 1 件の処理の後ろに回る経路を反例にしない）
+        auto_msgs = {self.meta[n].get("msg") for n in g["auto_live"]}
+        first = g["auto_live"] + [n for n in g["sys"] if self.meta[n].get("kind") in ("deliver", "reject")
+                                  and self.meta[n].get("msg") in auto_msgs]
+        rest_live = [n for n in g["sys"] if n not in first] + g["env"]
         unchanged = ", ".join(f"{v}' = {v}" for v in self.vars)
 
         def head(module: str, extra_vars: list[str], extra_init: list[str]) -> list[str]:
@@ -1214,7 +1237,7 @@ class Gen:
             sys_en = qor([f"en_{n}" for n in live_sys])
             inst_en = qor([f"en_{n}" for n in inst])
             env_en = qor([f"en_{n}" for n in g["env"]])
-            auto_en = qor([f"en_{n}" for n in g["auto_live"]])
+            auto_en = qor([f"en_{n}" for n in first])
             return h + [f"  val sysEnabled = {sys_en}", f"  val instEnabled = {inst_en}", f"  val autoEnabled = {auto_en}",
                         f"  val envEnabled = {env_en}"]
 
@@ -1242,12 +1265,12 @@ class Gen:
         def anyof(acts: list[str]) -> str:
             return "any { " + ", ".join(acts) + " }" if acts else none
 
-        # liveness 用（既定）: 人でない actor の自発操作 → なければ配送・発火・タイマー・人の操作を順不同で →
+        # liveness 用（既定）: 人でない actor の自発操作とその配送 → なければ配送・発火・タイマー・人の操作を順不同で →
         # どれもなければ停止
         out += [
             "  action stepLive = any {",
-            f"    all {{ autoEnabled, {anyof(g['auto_live'])} }},",
-            f"    all {{ not(autoEnabled), {anyof(g['sys'] + g['env'])} }},",
+            f"    all {{ autoEnabled, {anyof(first)} }},",
+            f"    all {{ not(autoEnabled), {anyof(rest_live)} }},",
             f"    {stutter}",
             "  }",
             "",
@@ -1734,6 +1757,8 @@ def diagnose(gen: Gen) -> list[str]:
         "    - 不変条件に関係しない集約・自動処理・操作を外した写し（scratchpad）で検査する",
         "    - 機械的な処理をする人でない actor のシナリオは、POLICY に寄せる（POLICY と同じ CMD なら自動で寄せる）",
         "    - --timeout を延ばす（深さ 1 手ごとに状態数は数倍に増えるので、延ばしても数手しか深くならないことが多い）",
+        "    - liveness だけが打ち切りなら --instant-first（即時の配送を人の操作より先に済ませて状態を減らす。"
+        "配送中に人の操作が割り込む競合は見なくなる）",
     ]
     if multi:
         lines.append("    - instances を 1 に戻す、または件数を要らない集約から外す（取り合いを見たい集約だけ 2 件にする）")
@@ -1761,7 +1786,7 @@ def live_schedule_note(gen: Gen, instant_first: bool) -> str:
         note = ("ℹ liveness の順序: 配送・自動処理の発火・タイマーの満了・人の操作は順不同（配送の前に人の操作が"
                 "割り込む競合も、期限より先に人が動く経路も探索する）")
         if gen.groups["auto_live"]:
-            note += "。人でない actor の自発操作は、受け付けられるようになったら人の操作より先に起きる前提"
+            note += "。人でない actor の自発操作は、受け付けられるようになったら配送まで含めて人の操作より先に起きる前提"
         return note
     head = "ℹ liveness の順序（--instant-first）: 即時の自動処理（POLICY の発火・配送）"
     if gen.groups["auto_live"]:

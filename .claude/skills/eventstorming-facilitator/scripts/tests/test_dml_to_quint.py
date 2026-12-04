@@ -1267,8 +1267,9 @@ class SemanticsTlcTest(unittest.TestCase):
 
     def test_scheduler_is_assumed_to_run_eventually_in_liveness(self):
         # S3-#10: 定時バッチ（Scheduler）が「誰もやらない」経路が liveness の反例になっていた
-        r, _ = self.tlc(period_model("Scheduler"), "allQuiescent", "stepLive")
-        self.assertEqual(r.status, "ok")
+        for step in ("stepLive", "stepInstant"):  # 既定の順序でも、定時バッチは配送まで人の操作より先
+            with self.subTest(step):
+                self.assertEqual(self.tlc(period_model("Scheduler"), "allQuiescent", step)[0].status, "ok")
         r, gen = self.tlc(period_model("Accountant"), "allQuiescent", "stepLive")  # 人なら待たない
         self.assertEqual(r.status, "violation")
         text = "\n".join(report_quiet(r, gen))
