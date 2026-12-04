@@ -277,6 +277,7 @@ narratives:
     prose: "案内から30日経っても書類が届かなければ1回目の督促、さらに30日で2回目の督促を出す。2回目の督促から30日経っても届かなければ「書類未着保留」にして置いておく（自動。担当者の電話は保留の後でもよい）。打ち切りはしない（時効があるため勝手に閉じられない）。保留中でも書類が届けば確認に戻る。重い不備で差し戻したときは返送期限が14日になり、届かなければ同じように督促する。"
     entry: 支払担当者が必要書類を案内する
     via:
+      HoldWhenStillMissing: ClaimHeldForMissingDocuments
       支払担当者が書類を確認する: DocumentsReturnedForCorrection
   - id: alt-payment-extension
     kind: alt
@@ -297,6 +298,7 @@ narratives:
     entry: 支払担当者が必要書類を案内する
     prose: 書類が足りないまま時が過ぎると、時効完成の6か月前と3か月前に契約者へ案内を出し、それでも請求がそろわなければ時効の完成で請求を閉じる。時効で閉じた後に届いた書類は受け付けない。起算日（Q1）と案内の実態（Q3）は未確認。
     via:
+      HoldWhenStillMissing: ClaimHeldForMissingDocuments
       支払担当者が書類を確認する: DocumentsStillMissing
   - id: alt-denial
     kind: alt

@@ -958,7 +958,9 @@ def bc_vocabulary_collision(model: dict) -> list[Finding]:
     - 同じ BC の中の同名異義は error（1 つの BC の中で同じ言葉が 2 つの意味を持つのは UL の破れ）
     - BC をまたぐ食い違いは warn（BC ごとに言葉の意味が違うのは DDD では正しいことが多い。
       意図的なら contexts[].note や up/dn の rel（ACL / Conformist など）に書いておく）
-    - external: true の BC（自社で変えられない相手の言葉）は対象外
+    - external: true の BC（自社で変えられない相手の言葉）は、BC をまたぐ食い違いとして warn に含める
+      （「締めた」が自社と会計パッケージで違う意味、のような気づきを失わないため）。外部 BC の中の食い違いは
+      自社で直せないので出さない
 
     `references/checks/bc-vocabulary-consistency.md` の観点 1・2 のうち完全一致で判定できる部分の降格。
     表記ゆれ（近縁語）や意図的な Conformist / ACL の判断は引き続き LLM の責務。
@@ -972,8 +974,6 @@ def bc_vocabulary_collision(model: dict) -> list[Finding]:
     by_label: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for _i, ctx, lang in _iter_ctx_lang(model):
         cname = ctx.get("name") or ""
-        if cname in external:
-            continue
         for cat in CATEGORIES:
             cat_dict = lang.get(cat) or {}
             if not isinstance(cat_dict, dict):
@@ -992,7 +992,9 @@ def bc_vocabulary_collision(model: dict) -> list[Finding]:
         per_ctx: dict[str, set[str]] = {}
         for c, en in occurrences:
             per_ctx.setdefault(c, set()).add(en)
-        same_bc = sorted(c for c, e in per_ctx.items() if len(e) >= 2)
+        same_bc = sorted(c for c, e in per_ctx.items() if len(e) >= 2 and c not in external)
+        if len(per_ctx) < 2 and not same_bc:
+            continue  # 外部 BC の中だけの食い違い（自社で直せない）
         owners = [f"{c}.{en}" for c, en in occurrences]
         if same_bc:
             findings.append(Finding(

@@ -552,7 +552,7 @@ def coverage(model: dict, **_) -> Any:
     def _ctx_expected(c: dict) -> list[str]:
         if c.get("external") is True:
             # 外部 BC（自社で変えられない相手）は集約・語彙を持たなくてよい
-            return [f for f in ("description",) if not c.get(f)]
+            return [] if (c.get("description") or c.get("note")) else ["description|note"]
         return [f for f in ("description", "lang", "aggs") if not c.get(f)]
 
     def _agg_expected(a: dict) -> list[str]:

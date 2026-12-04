@@ -1052,7 +1052,7 @@ class Gen:
             assigns.update(self.emit([p["evt"]], pend_base=pend))
             sends = f"（{p['evt']}）"
         who = name if k is None else f"{name}（{m.pol_corr[i]}#{k}）"
-        what = f"タイマー {who}（{timer.get('after') or '時間'}）が満了" if timer is not None else f"自動処理 {who} が発火"
+        what = f"タイマー {who}（{timer.get('after') or '時間'}）が満了" if timer is not None else f"自動処理 {sp(who)}が発火"
         self.action(f"fire_{ident(name)}{suffix}", guards, assigns, desc=what + sends,
                     meta={"kind": "fire", "policy": name, "msg": inbox})
         if again and msg:
@@ -1484,12 +1484,12 @@ def reject_reasons(msg: Msg | None, state: dict[str, str], gen: Gen, which: int 
         froms = uniq(f for f, _ in trs)
         alts = [(m.svar(agg, tgt[1]), froms)] if tgt[1] is not None else [(v, froms) for v in m.svars(agg)]
         if not holds_any(state, alts):
-            who = m.var_label(alts[0][0]) if len(alts) == 1 else f"どの {agg} も"
+            who = agg if agg not in m.multi else m.var_label(alts[0][0]) if len(alts) == 1 else f"どの {agg} も"
             out.append(f"{who} が {' / '.join(froms)} でない（いま {now(alts)}）")
     for c in msg.reqs:
         alts = gen.alts(c, tgt)
         if not holds_any(state, alts):
-            who = c["agg"] if len(alts) == 1 and c["agg"] not in m.multi else \
+            who = c["agg"] if c["agg"] not in m.multi else \
                 m.var_label(alts[0][0]) if len(alts) == 1 else f"どの {c['agg']} も"
             out.append(f"前提 requires: {who} が {' / '.join(alts[0][1])} でない（いま {now(alts)}）")
     if not out:
@@ -1646,10 +1646,14 @@ def diagnose(gen: Gen) -> list[str]:
     autos = [m.scenarios[i].get("name") for i in m.issue_cond if m.sc_kind[i] == "auto"]
     combos = 1
     dims = []
+    multi = []
     for name, agg in m.stateful.items():
         n = len(set(agg["states"]) | {m.initial(agg)})
-        combos *= n
-        dims.append(f"{name} {n}")
+        k = m.inst[name]
+        combos *= n ** k
+        dims.append(f"{name} {n}" + (f"^{k}" if k > 1 else ""))
+        if k > 1:
+            multi.append((name, n, k))
     split = [msg.label for msg in m.msgs if msg.index]
     lines = [
         "  状態を膨らませている要因（目安）:",
@@ -1659,6 +1663,8 @@ def diagnose(gen: Gen) -> list[str]:
         f"    自動処理 POLICY: {len(m.policies)} 個（うちタイマー {len(m.timers)} 個）、配送されるメッセージ: {len(m.msgs)} 種"
         + (f"（出し手の前提で分けたもの {len(split)} 種）" if split else ""),
         f"    集約の状態の組み合わせ: {' × '.join(dims) or '—'} = {combos:,} 通り",
+        *[f"    同時に扱う件数（instances）: {name} {k} 件 — 状態の組み合わせが {n} → {n ** k:,} 通り（{n ** k // n:,} 倍）、"
+          f"{name} に向くメッセージ・件を引き継ぐ自動処理の札も {k} 倍" for name, n, k in multi],
         f"    覚える EVT（next の発行条件）: {len(m.tracked_evts)} 個（最大 {2 ** len(m.tracked_evts):,} 通り）",
         "    これに配送待ち（inbox）・発火待ち（pend）の組み合わせが掛かる",
         "  減らす手がかり:",
@@ -1667,6 +1673,8 @@ def diagnose(gen: Gen) -> list[str]:
         "    - 機械的な処理をする人でない actor のシナリオは、POLICY に寄せる（POLICY と同じ CMD なら自動で寄せる）",
         "    - --timeout を延ばす（深さ 1 手ごとに状態数は数倍に増えるので、延ばしても数手しか深くならないことが多い）",
     ]
+    if multi:
+        lines.append("    - instances を 1 に戻す、または件数を要らない集約から外す（取り合いを見たい集約だけ 2 件にする）")
     return lines
 
 
@@ -1829,6 +1837,10 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
 def _finish(gen: Gen, results: dict[str, dict], state: dict, rc: int) -> int:
     """不変条件ごとの合否一覧を出し、要約を gen.check_summary に残す。"""
     rows = list(results.values())
+    if gen.m.multi:  # 多重の集約があるときは、各不変条件が何件で検査されたかを detail に残す
+        for r in rows:
+            scope = "件数: " + "・".join(f"{a} {gen.m.inst.get(a, 1)}" for a in gen.inv_aggs.get(r["name"], []))
+            r["detail"] = "。".join(x for x in (r["detail"], scope) if x)
     counts: dict[str, int] = defaultdict(int)
     for r in rows:
         counts[r["result"]] += 1
@@ -1860,6 +1872,8 @@ def _finish(gen: Gen, results: dict[str, dict], state: dict, rc: int) -> int:
         "checked_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
         "overall": overall, "summary": summary, "invariants": rows,
     }
+    if gen.m.multi:
+        gen.check_summary["instances"] = {a: gen.m.inst[a] for a in sorted(gen.m.multi)}
     return rc
 
 

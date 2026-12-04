@@ -90,12 +90,18 @@ class VocabularyCollisionTest(unittest.TestCase):
         self.assertEqual([x.severity for x in f], ["warn"])
         self.assertIn("異名同義", f[0].message)
 
-    def test_external_bc_ignored(self):
+    def test_external_bc_cross_is_warn_inside_is_silent(self):
+        # 自社と外部で同じ言葉が違う意味 → warn（気づきを残す）
         m = {"contexts": [
             {"name": "sales", "lang": {"evts": {"MonthClosed": "締め"}}},
             {"name": "gl", "external": True, "lang": {"evts": {"PeriodClosed": "締め"}}},
         ]}
-        self.assertEqual(C.bc_vocabulary_collision(m), [])
+        self.assertEqual([f.severity for f in C.bc_vocabulary_collision(m)], ["warn"])
+        # 外部 BC の中だけの食い違い → 自社で直せないので出さない
+        m2 = {"contexts": [
+            {"name": "gl", "external": True, "lang": {"evts": {"PeriodClosed": "締め", "DayClosed": "締め"}}},
+        ]}
+        self.assertEqual(C.bc_vocabulary_collision(m2), [])
 
 
 class ContextRelationSymmetryTest(unittest.TestCase):
