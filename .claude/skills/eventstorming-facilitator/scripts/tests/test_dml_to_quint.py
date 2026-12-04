@@ -383,6 +383,16 @@ class BrokenModelWarningTest(unittest.TestCase):
         self.assertWarns("b01_trigger_never_emitted", "ShipOnPaid", "OrderPayed", "発火しない")
         self.assertWarns("b12_all_mode_missing_event", "ShipOnPaid", "Ghost", "発火しない")
 
+    def test_policy_command_that_exists_nowhere(self):
+        # CMD の綴り違い: 黙って通すと、本来の CMD（Ship）が利用者操作になって偽の反例が出る
+        self.assertWarns("b03_policy_cmd_typo", "ShipOnPaid", "Stock.Shipp", "scenarios[] にも")
+
+    def test_safety_that_can_never_be_violated(self):
+        self.assertWarns("b15_inv_same_agg_twice", "NoShipWithoutPay", "Order", "決して破れません")
+        m = build_pattern("a00_base")  # 同じ集約でも状態が重なれば成り立ちうる
+        m["invariants"][0]["never"] = [{"agg": "Order", "in": ["PAID", "PLACED"]}, {"agg": "Order", "in": ["PLACED"]}]
+        self.assertEqual(build(m)[1].m.warnings, [])
+
     def test_duplicate_policy_names_become_separate_policies(self):
         # 同名だと Quint の定義が衝突して「TLC の実行に失敗」になっていた
         q, gen = build(build_pattern("b07_dup_policy_name"))

@@ -38,6 +38,8 @@
     遷移の via を出す scenario / policy が無い（綴り違い）        … その遷移は起きない
     scenario / policy の agg が aggregates[] に無い               … どの集約の状態も動かさない
     scenario / policy に agg が無い                               … 同じ CMD の遷移の持ち主（1 つに決まれば）で補う
+    POLICY が送る CMD が scenarios[] にも遷移にも無く、evt も無い … 何も起こさない（CMD の綴り違い）
+    safety が同じ集約に重ならない状態を同時に求める               … 決して破れない
     POLICY の起点の EVT を誰も出さない                            … 発火しない
     requires / invariants の状態名が states に無い                … その条件は成り立たない
     同名の集約・同名の POLICY、検査の条件に出る集約に生成（from: NONE）が無い
@@ -273,6 +275,27 @@ class Model:
             loose = [c for a, c in self.msgs if a == agg and (a, c) not in self._trs]
             hint = f"。{agg} の CMD {' / '.join(loose)} は遷移が無く、状態を変えずに EVT だけ発生する扱い" if loose else ""
             self.warn(f"{agg}: 遷移の via: {via} を出す scenario / policy がありません（この遷移は起きない{hint}）")
+        # POLICY が出す CMD が、scenario にも遷移にも無い（CMD の綴り違いの典型）。本来の CMD のシナリオは
+        # 「どの POLICY も出さない操作」になり、利用者がいつでも出せる扱いに変わる
+        for key in self._pol:
+            agg, cmd = key
+            # POLICY 自身が evt を持つ（シナリオを省いた自動処理）なら EVT は起きるので、正当な書き方
+            silent = not any(p.get("evt") for p in self._pol[key])
+            if agg in self.stateful and key not in self._sc and not self._trs.get(key) and silent:
+                names = ", ".join(self.pol_names[i] for i, p in enumerate(self.policies) if p.get("cmd") and self.key(p) == key)
+                self.warn(f"POLICY {names}: 送る CMD {self.msg(key)} が scenarios[] にも {agg} の transitions にもありません"
+                          "（何も起こさない。CMD の綴り違いなら、本来の CMD は利用者がいつでも出せる扱いになる）")
+        # 同じ集約に、重ならない状態を同時に求める safety は決して破れない
+        for inv in self.invariants:
+            seen: dict[str, set[str]] = {}
+            for c in inv.get("never") or []:
+                if not isinstance(c, dict):
+                    continue
+                states = set(c.get("in") or [])
+                if c.get("agg") in seen and not (seen[c["agg"]] & states):
+                    self.warn(f"不変条件 {inv.get('name')}: 集約 {c['agg']} に重ならない状態を同時に求めているので、"
+                              "決して破れません（1 つの集約は同時に 1 つの状態。別の集約の条件と組にする）")
+                seen[c.get("agg")] = seen.get(c.get("agg"), states) & states
         emitted = {e for sc in self.scenarios for e in scenario_evts(sc)} | {p["evt"] for p in self.policies if p.get("evt")}
         for i, p in enumerate(self.policies):
             for e in policy_triggers(p)[0]:
