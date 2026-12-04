@@ -138,7 +138,7 @@ def b16_liveness_when_initial(m): "liveness の when が初期状態"; m["invari
 @pat
 def b17_race_cancel_after_reserve(m): "取消と引当の競合（取消済みなのに引当済み）"; m["invariants"].append({"name":"NoReserveForCancelled","kind":"safety","never":[{"agg":"Order","in":["CANCELLED"]},{"agg":"Stock","in":["RESERVED"]}]})
 @pat
-def b18_ident_collision(m): "記号違いだけの名前（Order-A / Order_A）が同じ識別子になる"; \
+def b18_ident_collision(m): "記号違いだけの名前（Stock_.MakeX / Stock._MakeX）"; \
     m["aggregates"].append({"name":"Stock_","ctx":"o","states":["X"],"transitions":[{"from":"NONE","to":"X","via":"MakeX"}]}); \
     m["scenarios"].append({"name":"X を作る","ctx":"o","actor":"U","agg":"Stock_","cmd":"MakeX","evt":"XMade"}); \
     m["scenarios"].append({"name":"X を作る2","ctx":"o","actor":"U","agg":"Stock","cmd":"_MakeX","evt":"XMade2"})

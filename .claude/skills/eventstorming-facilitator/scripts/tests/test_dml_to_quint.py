@@ -829,5 +829,89 @@ class QuintIntegrationTest(unittest.TestCase):
             self.assertEqual(r.status, "violation", r.log[-2000:])  # Lap TWO に到達できる
 
 
+@unittest.skipUnless(os.environ.get("QUINT_BIN") and os.environ.get("QUINT_TLC"),
+                     "QUINT_BIN / QUINT_TLC 未設定のため、壊れたモデルの TLC 結合テストは省略")
+class BrokenModelTlcTest(unittest.TestCase):
+    """壊れたモデルを実際に TLC にかけ、黙って「違反なし」にならないことを確かめる。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.quint = [os.environ["QUINT_BIN"]]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def prepare(self, name: str):
+        q, gen = build(build_pattern(name))
+        f = Path(self.tmp.name) / f"{name}.qnt"
+        f.write_text(q, encoding="utf-8")
+        return f, gen
+
+    def tlc(self, name: str, inv: str = "allInvariants", step: str = "step"):
+        f, gen = self.prepare(name)
+        r = run_tlc(self.quint, f, inv, step, 120)
+        self.assertNotEqual(r.status, "error", r.log[-1500:])
+        return r, gen
+
+    def loop(self, name: str) -> tuple[int, str]:
+        f, gen = self.prepare(name)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = check_loop(self.quint, f, gen, 120)
+        return rc, buf.getvalue()
+
+    def test_sound_model(self):
+        self.assertEqual(self.tlc("a00_base")[0].status, "ok")
+        r, _ = self.tlc("a00_base", "allQuiescent", "stepLive")  # 在庫が未登録だと引当が拒否され、出荷に届かない
+        self.assertEqual(r.status, "violation")
+        rc, out = self.loop("a00_base")
+        self.assertEqual(rc, 0, out)
+
+    def test_policy_without_agg_no_longer_gives_a_false_counterexample(self):
+        # 直す前は Stock.Ship が「いつでも出せる利用者操作」になり、支払い前の出荷が反例として出ていた
+        self.assertEqual(self.tlc("b04_policy_no_agg")[0].status, "ok")
+
+    def test_race_between_aggregates_is_found(self):
+        r, gen = self.tlc("b17_race_cancel_after_reserve")
+        self.assertEqual(r.status, "violation")
+        self.assertIn("NoReserveForCancelled", report_safety(r, gen)[0])
+
+    def test_endless_policy_cycle_is_found(self):
+        rc, out = self.loop("b05_policy_cycle")
+        self.assertEqual(rc, EXIT_INCOMPLETE, out)
+        self.assertIn("止まらない自動処理: あり", out)
+        self.assertRegex(out, r"自動処理 P[io]ngOn\w+ が発火")  # 輪の手順が読める
+
+    def test_endless_policy_cycle_that_hides_a_liveness_violation(self):
+        # 起点の EVT が起きないので出荷は決して起きない（b01 と同じ壊れ方）のに、別の自動処理が
+        # 回り続けて静止しないため、静止検査は通ってしまう。輪の検査がそれを知らせる
+        r, _ = self.tlc("b06_policy_cycle_hides_liveness", "allQuiescent", "stepLive")
+        self.assertEqual(r.status, "ok")
+        rc, out = self.loop("b06_policy_cycle_hides_liveness")
+        self.assertEqual(rc, EXIT_INCOMPLETE, out)
+        self.assertIn("Tick", out)
+
+    def test_models_that_used_to_fail_to_compile(self):
+        for name in ("b07_dup_policy_name", "c01_empty", "c02_no_scenarios", "c05_terminal_everything"):
+            with self.subTest(name):
+                self.tlc(name)  # error にならない
+
+    def test_unreachable_condition_makes_the_whole_check_incomplete(self):
+        f, gen = self.prepare("a01_from_typo")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = check(self.quint, f, gen, 120, 60, True)
+        self.assertEqual(rc, EXIT_INCOMPLETE, buf.getvalue())
+        self.assertIn("空振り: PaidEventuallyShipped", buf.getvalue())
+
+    def test_two_checks_can_run_at_the_same_time(self):
+        # 直す前は Apalache のポート 8822 を奪い合い、片方が「TLC の実行に失敗」になっていた
+        from concurrent.futures import ThreadPoolExecutor
+        f, _ = self.prepare("a00_base")
+        with ThreadPoolExecutor(3) as ex:
+            results = list(ex.map(lambda _: run_tlc(self.quint, f, "allInvariants", "step", 120), range(3)))
+        self.assertEqual([r.status for r in results], ["ok"] * 3, [r.log[-300:] for r in results if r.status != "ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
