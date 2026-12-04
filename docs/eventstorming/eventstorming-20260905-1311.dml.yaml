@@ -146,9 +146,11 @@ scenarios:
       - cond: 確定済み申込が定員に達していない
         evt: RegistrationConfirmed
         next: 主催者がミートアップの開催を確定する
+        to: CONFIRMED
       - cond: 確定済み申込が定員に達している
         evt: RegistrationWaitlisted
         next: 参加者が申込を取り消す
+        to: WAITLISTED
     qry:
       - MeetupCapacityStatus
     rules:
@@ -336,9 +338,11 @@ scenarios:
       - cond: まだ仮押さえのままである
         evt: VenueHoldReleased
         note: 会場側への連絡は不要か軽い
+        to: RELEASED
       - cond: すでに本予約になっている
         evt: VenueBookingCancelled
         note: 会場側にキャンセル連絡が必要で、キャンセル料が発生することもある
+        to: CANCELLED
     rules:
       - rule: a venue must be released whenever its meetup is cancelled
         why: 会場を握ったまま中止にすると、その枠は誰にも使われないまま消える。会場提供者との信頼にも関わる。
@@ -389,10 +393,12 @@ scenarios:
     brs:
       - cond: 取消締切まで余裕がある
         evt: RegistrationPromoted
+        to: CONFIRMED
       - cond: 取消締切が近い
         evt: PromotionOffered
         next: 参加者が繰り上げを承諾する
         note: 「近い」の境目と返事の期限の長さは確認中（Q3）
+        to: PROMOTION_OFFERED
   - name: システムが繰り上がった参加者を名簿に載せる
     ctx: check-in
     actor: System

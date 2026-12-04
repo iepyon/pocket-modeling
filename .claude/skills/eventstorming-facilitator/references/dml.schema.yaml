@@ -336,6 +336,11 @@ $defs:
       next: { type: string }                                # この分岐が発火した時に進む scenarios[].name
       terminal: { $ref: "#/$defs/contextName" }             # この分岐がフロー終端（narratives[].id 参照）
       after: { type: string }                               # タイムアウト分岐の待機時間（自然文。例「入金なく1週間」）
+      to:                                                   # この分岐で集約が移る状態（任意・モデル検査用）。transitions[].to のいずれか。
+        oneOf:                                              # 書くと dml_to_quint.py が EVT と遷移先を正確に対応づける。
+          - { $ref: "#/$defs/upperSnake" }                  # 分岐が多いのに書かないと順序で推測する（偽の反例の原因）。
+          - type: array                                     # 状態を変えない分岐は書かない（他の分岐に to があるとき、
+            items: { $ref: "#/$defs/upperSnake" }           # to の無い分岐は「状態不変で EVT だけ発生」と読む）
       note: { type: string }
     not:
       required: [next, terminal]                            # next と terminal の同時指定を禁止

@@ -799,6 +799,11 @@ questions:
     topic: 催促しても専門の担当者から答えが出ないとき、どうするか
     why: 答えが出るまでAIエージェントは止まり、提出もできない（D27・D33）。催促（D38）のあとも答えが出ないと、起案が止まったままになる
     decision_id: D41
+  - id: Q13
+    status: open
+    topic: 提出後に計画書を直しているあいだに、直す前の版への一次判定が通ったとき、その判定のまま経営会議に上げてよいか
+    why: モデル検査（dmlctl quint --check）で反例が出た。提出 → 修正依頼と一次判定が同時に進む → 修正が先に反映されて計画書が「修正中」に戻る → 古い版への一次判定が「通過」→ 起案者が経営会議に上げる、の 18 手で、不変条件 NoPlanChangeWhileUnderExecutiveReview（審議中に計画書は書き換わらない）が破れる。直し方の候補は (a) 経営会議に上げる操作に「計画書が提出済み」の前提（requires）を足す、(b) 一次判定を計画書の版に結びつけ、版が変わったら判定をやり直す
+    note: この不変条件自体も、進行役（AI）が足して本人の確認を経ていないもの（20261128 の振り返りメモ §5）。不変条件を残すかどうかも合わせて確かめる
 narratives:
   - id: happy
     kind: happy
@@ -1106,10 +1111,12 @@ scenarios:
     brs:
       - cond: すべての基準を満たす
         evt: PreliminaryJudgmentPassed
+        to: PASSED
       - cond: 基準に届かない点がある
         evt: PreliminaryJudgmentFailed
         next: 起案者が判定結果を見て経営会議に上げる
         note: 起案者は判定結果を見て、そのまま上げるほかに、直しを頼む・取り下げることも選べる（D24）
+        to: FAILED
     next: 起案者が判定結果を見て経営会議に上げる
     rules:
       - rule: Each criterion is judged as either met or not met; the plan passes only if every criterion is met
@@ -1141,15 +1148,19 @@ scenarios:
     brs:
       - cond: 議長が、進めてよいと決めた
         evt: PlanApproved
+        to: APPROVED
       - cond: 議長が、条件を満たせば進めてよいと決めた
         evt: PlanConditionallyApproved
         next: 担当の承認者が条件を満たしたか確かめる
+        to: CONDITIONALLY_APPROVED
       - cond: 議長が、直して出し直すよう求めた
         evt: PlanReturned
         next: AIエージェントが指摘を受けて計画書を直す
+        to: RETURNED
       - cond: 議長が、進めないと決めた
         evt: PlanRejected
         terminal: alt-rejected
+        to: REJECTED
     rules:
       - rule: Only the chair makes the final decision; members' opinions are heard but not binding
         why: 経営会議で話し合うが、決めるのは議長（社長など）ひとり。全員一致や多数決ではない（D31）

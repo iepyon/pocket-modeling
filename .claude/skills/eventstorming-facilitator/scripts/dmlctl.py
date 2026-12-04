@@ -65,9 +65,10 @@ DML ファイルへの **唯一の I/O 経路** になる。
     dmlctl build <file> [--all]
         HTML を再生成する（eventstorming_build.py のラッパー）。
 
-    dmlctl quint <file> [--out F] [--duplicates] [--run] [--verify]
+    dmlctl quint <file> [--out F] [--duplicates] [--check] [--run] [--verify]
         集約・POLICY 連鎖を Quint の状態遷移系に変換し、invariants[] を検査する
-        （dml_to_quint.py のラッパー。--run は quint CLI が必要）。
+        （dml_to_quint.py のラッパー。--check / --run / --verify は quint CLI が必要）。
+        --check（標準）は TLC で網羅検査し、反例を手順に要約、各条件の到達も確かめる。
 
 ## view / check 一覧
 
@@ -1068,13 +1069,13 @@ def cmd_quint(args) -> int:
         cmd += ["--out", args.out]
     if args.duplicates:
         cmd.append("--duplicates")
-    if args.run:
-        cmd.append("--run")
-    if args.verify:
-        cmd.append("--verify")
+    for flag in ("check", "run", "verify", "no_reach"):
+        if getattr(args, flag):
+            cmd.append("--" + flag.replace("_", "-"))
     # 既定値は dml_to_quint.py だけが持つ。指定されたフラグだけ転送する
     for flag, value in (("--max-steps", args.max_steps), ("--max-samples", args.max_samples),
-                        ("--verify-steps", args.verify_steps)):
+                        ("--verify-steps", args.verify_steps), ("--timeout", args.timeout),
+                        ("--reach-timeout", args.reach_timeout), ("--backend", args.backend)):
         if value is not None:
             cmd.append(f"{flag}={value}")
     return subprocess.run(cmd, check=False).returncode
@@ -1252,7 +1253,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_quint.add_argument("file")
     p_quint.add_argument("--out", help="出力 .qnt（省略時 dist/verify/<name>.qnt）")
     p_quint.add_argument("--duplicates", action="store_true", help="メッセージの重複配信を許す")
-    p_quint.add_argument("--run", action="store_true", help="quint run で safety / liveness を検査する")
+    p_quint.add_argument("--check", action="store_true",
+                         help="TLC で safety / liveness を網羅検査し、到達確認もする（標準。打ち切り時は網羅できた手数を報告）")
+    p_quint.add_argument("--timeout", type=int, help="--check の TLC 1 回の上限秒（既定は dml_to_quint.py）")
+    p_quint.add_argument("--reach-timeout", type=int, help="--check の到達確認 1 条件の上限秒（既定は dml_to_quint.py）")
+    p_quint.add_argument("--no-reach", action="store_true", help="--check で到達確認を省く")
+    p_quint.add_argument("--run", action="store_true", help="quint run（ランダム検査・保証ではない）で safety / liveness を検査する")
+    p_quint.add_argument("--backend", help="--run の評価器 auto|rust|typescript（値の検証と既定は dml_to_quint.py）")
     p_quint.add_argument("--verify", action="store_true", help="quint verify（Apalache）で検査する（遅い）")
     p_quint.add_argument("--max-steps", type=int)
     p_quint.add_argument("--max-samples", type=int)

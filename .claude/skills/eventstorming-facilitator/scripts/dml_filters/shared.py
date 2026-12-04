@@ -22,13 +22,19 @@ def to_list(v: Any) -> list[str]:
     return [v] if v else []
 
 
+def scenario_branches(sc: dict) -> list[tuple[str, list[str]]]:
+    """scenario の brs を [(evt, brs[].to のリスト)] で（出現順・evt の重複なし・先勝ち）。"""
+    out: dict[str, list[str]] = {}
+    for br in sc.get("brs") or []:
+        if isinstance(br, dict) and br.get("evt") and br["evt"] not in out:
+            out[br["evt"]] = to_list(br.get("to"))
+    return list(out.items())
+
+
 def scenario_evts(sc: dict) -> list[str]:
     """scenario の evt と brs[].evt（出現順・重複なし）。"""
     out = [sc["evt"]] if sc.get("evt") else []
-    for br in sc.get("brs") or []:
-        if isinstance(br, dict) and br.get("evt") and br["evt"] not in out:
-            out.append(br["evt"])
-    return out
+    return out + [e for e, _ in scenario_branches(sc) if e not in out]
 
 
 def policy_triggers(pol: dict) -> tuple[list[str], str]:

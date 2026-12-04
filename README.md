@@ -84,6 +84,8 @@ Claude Code のセッション開始時には SessionStart フック（`.claude/
 npm i -g @informalsystems/quint
 ```
 
+標準の検査（`--check`）は TLC を使う。TLC は Quint が初回に取得する Apalache の配布物に入っているので、別に入れるものは無い（Java 21 以上が要る）。
+
 4. 動作確認:
 
 ```sh
@@ -145,8 +147,8 @@ python3 $SKILL/dmlctl.py check <file> --check=<name>             # 個別観点
 # 新規 DML 作成（テンプレートから session 入りの空 DML を生成）
 python3 $SKILL/dmlctl.py init <file> --session-id=<id> --domain=<name> [--goal=...]
 
-# 【試験的】集約またぎの不変条件検査（DML の invariants[] を Quint に変換。quint CLI 必須）
-python3 $SKILL/dmlctl.py quint <file> --run
+# 【試験的】集約またぎの不変条件検査（DML の invariants[] を Quint に変換し TLC で網羅検査。quint CLI 必須）
+python3 $SKILL/dmlctl.py quint <file> --check
 
 # 検証 / ビルド（dmlctl の書き込み系は自動実行。手動は補助用途）
 python3 $SKILL/validate_dml.py <file>.dml.yaml
@@ -159,21 +161,68 @@ python3 $SKILL/eventstorming_build.py --watch                    # 監視モー�
 
 - **構文 validity** — `validate_dml.py` が JSON Schema で機械検証。Schema 通過は必要条件であって十分条件ではない
 - **意味 validity** — 参照の実在・因果整合・モデル品質は `references/checks/*.md` の 6 観点を LLM（Agent tool）で 1 つずつチェックする。詳細は `references/quality-check.md`
+- （`invariants[]` があるとき）**集約をまたぐ決まり** — 上の 2 段は「決まりが実際に効いているか」を見ないので、`dmlctl quint <file> --check` でモデル検査する（[後述](#試験的-quint-による集約またぎのモデル検査)）
 
 ## 試験的: Quint による集約またぎのモデル検査
 
-> **ステータス: スパイク（試験導入）。** 仕様・DML の書き方・出力は予告なく変わりうる。結果は参考情報として扱い、違反が出なかったことを「正しい」証明とみなさない。
+> **ステータス: 試験導入。** DML の書き方・出力は変わりうる。「違反なし」の意味は[結果の読み方](#結果の読み方)のとおりで、モデルの外の現実まで正しいとは言わない。
 
-構文検証と LLM の意味チェックでは拾いにくい「**集約をまたぐ性質**」を、DML から [Quint](https://github.com/informalsystems/quint) の状態遷移系を機械生成して検査する。POLICY 連鎖の非同期性・メッセージ拒否・配送順の揺れを含めて、「開催完了したのに会場が仮押さえのまま」のような組み合わせが起こりうるかを探す。
+### 何が見つかるか
 
-**DML に書くもの**（いずれも任意）:
+業務の決まりが、**複数の担当・自動処理が同時に動いても本当に守られるか**を、起こりうるすべての順番を機械に試させて確かめる。破れる順番があれば「誰が何をして、何が届いて、どう壊れるか」の手順で示す。
 
-- `invariants[]` — 検査したい性質
-  - `kind: safety` … `never` に並べた状態の組が同時に成り立ってはいけない
-  - `kind: liveness` … `when` が成り立ったら、いずれ `eventually` が成り立つ
-- `scenarios[].requires` / `policies[].requires` — 他集約の状態への実行前提（`{agg, in: [状態]}` の配列）。配送の条件として検査に反映される（自然文の `errs` / `rules` は読めない）
+構文検証と LLM の意味チェックは「書き方が正しいか」「筋が通っているか」を見るが、「決まりが実際に効いているか」は見ない。人が頭で流れを追うときは「提出 → 判定 → 上程」の順にしか考えないが、実際の業務では連絡は順番どおりに届くとは限らない。その入れ替わりで初めて起きる穴を、この検査が拾う。
+
+### 実例: 古い版の判定のまま経営会議へ
+
+事業計画書のモデル（`eventstorming-20261128-0900`）には「経営会議で審議している間は、計画書は書き換わらない」という決まりがある。構造チェックはエラー 0 件、ランダム検査を 6000 通り回しても「問題なし」だった。`--check` は 14 秒でこう返した:
+
+```text
+❌ safety: 反例あり（18 手、14 秒）
+  破れた不変条件: NoPlanChangeWhileUnderExecutiveReview
+   …
+  10. Proposer が「起案者が中身を確かめて提出する」（BusinessPlan.SubmitPlan）を出す
+  11. BusinessPlan.SubmitPlan を配送 → BusinessPlan: REVISED → SUBMITTED（PlanSubmitted）
+  12. BusinessPlan.RevisePlan を配送 → BusinessPlan: SUBMITTED → REVISED（PlanRevised）
+  13. ReviewAgent が「AIエージェントが一次判定する」（PreliminaryJudgment.JudgePlanPreliminarily）を出す
+   …
+  16. PreliminaryJudgment.JudgePlanPreliminarily を配送 → PreliminaryJudgment: NONE → PASSED（PreliminaryJudgmentPassed）
+  17. Proposer が「起案者が判定結果を見て経営会議に上げる」（ApprovalCase.EscalateToExecutiveMeeting）を出す
+  18. ApprovalCase.EscalateToExecutiveMeeting を配送 → ApprovalCase: NONE → ESCALATED（PlanEscalated）
+✅ liveness（静止検査）: 網羅して違反なし（10 秒、31,300 状態）
+```
+
+提出の直後に AI エージェントの「直し」が先に届いて計画書が修正中に戻り、その間に**直す前の版**への一次判定が通って、起案者が経営会議に上げてしまう。直し方（上程の前提に「計画書が提出済み」を足す／判定を版にひもづける）は業務の判断なので、AI は直さず未確認事項 Q13 として DML に残している。
+
+### 仕組み
+
+DML を、機械が全手を読めるボードゲーム（[Quint](https://github.com/informalsystems/quint) の状態遷移系）に翻訳して、TLC（明示状態のモデル検査器）で全手を読む。
+
+| 業務の言葉（DML） | ゲームでの役割 |
+|---|---|
+| 集約（計画書・判定・承認案件） | **駒**。「下書き」「提出済み」「審議中」などの状態（`states` / `transitions`）を持つ |
+| 人や AI の操作（シナリオの CMD） | **依頼の手紙を出す** |
+| 依頼の処理 | **手紙が届く**。いつ届くかは決まっておらず、出した順に届くとも限らない |
+| 自動処理（POLICY） | 「〜が起きたら手紙を出す」**係**。きっかけの出来事が起きるたびに動く |
+| 受け付けられない依頼 | 届いても**突き返される**（状態が合わない、前提 `requires` を満たさない） |
+| 決まり（`invariants[]`） | 「この駒の組み合わせは絶対ダメ」「こうなったら、いずれこうなる」 |
+
+TLC は将棋の全手読みと同じく、1 手先をすべて → 2 手先をすべて …と広げる。そのため見つかる反例は最短の手順で、途中で打ち切っても「N 手までは全部読んだ」と言える。ランダム検査（`--run`）はサイコロで何千局か指すだけなので、稀な順番を見逃す。
+
+### DML に書くもの
+
+どれも任意。どの決まりをどこに書くかは `references/ddd-playbook.md` §3「決まりの書き分け」が正典。
+
+| キー | 書くもの |
+|---|---|
+| `invariants[]`（`kind: safety`） | 同時に成り立ってはいけない状態の組（`never`） |
+| `invariants[]`（`kind: liveness`） | `when` が成り立ったら、いずれ `eventually` が成り立つ。**自動処理が最後まで運ぶ性質にだけ**書く（人の操作を待つ性質は必ず違反になる） |
+| `scenarios[].requires` / `policies[].requires` | その操作を受け付ける**他の集約の状態**（`{agg, in: [状態]}`）。満たさない依頼は突き返される |
+| `scenarios[].brs[].to` | 分岐ごとの行き先の状態。1 つの操作に行き先が 2 つ以上あるとき（承認／条件付き承認／差し戻し／却下など）に書く。書かないと並び順で推測し（警告が出る）、外れると偽の反例が出る |
+| `transitions[]` の `from: NONE` | 集約の生成。検査に出てくる集約は生成を書く（書かないと「まだ無い」を区別できず、偽の反例が出る） |
 
 ```yaml
+# 抜粋（scenarios の ctx / actor などは省略）
 invariants:
   - name: HeldMeetupHasBookedVenue
     kind: safety
@@ -181,26 +230,84 @@ invariants:
       - { agg: Meetup,       in: [HELD] }
       - { agg: VenueBooking, in: [NONE, TENTATIVE, RELEASED, CANCELLED, EXPIRED] }
     note: 開催完了したミートアップの会場は本予約のままであること
+
+scenarios:
+  - name: 起案者が判定結果を見て経営会議に上げる
+    cmd: EscalateToExecutiveMeeting
+    requires:
+      - { agg: BusinessPlan, in: [SUBMITTED] }   # 提出済みの計画書だけ上げられる
+  - name: 経営会議が最終判断する
+    cmd: DecideOnPlan
+    brs:
+      - { cond: 議長が、進めてよいと決めた, evt: PlanApproved, to: APPROVED }
+      - { cond: 議長が、条件を満たせば進めてよいと決めた, evt: PlanConditionallyApproved, to: CONDITIONALLY_APPROVED }
 ```
 
-**実行**:
+（`requires` の例は Q13 の直し方 (a) を書いた場合。いまのモデルには入っていない）
+
+### 使い方
+
+`quint` CLI が要る（[セットアップ](#セットアップ) 3）。
 
 ```sh
+python3 $SKILL/dmlctl.py quint <file> --check    # 標準。TLC で網羅検査 → 反例の要約 → 到達確認
 python3 $SKILL/dmlctl.py quint <file>            # .qnt を出力するだけ（既定 dist/verify/<name>.qnt）
-python3 $SKILL/dmlctl.py quint <file> --run      # ランダムシミュレーションで検査（通常はこれ）
+python3 $SKILL/dmlctl.py quint <file> --run      # ランダム検査（補助。保証ではない）
 python3 $SKILL/dmlctl.py quint <file> --verify   # Apalache による有界の網羅検査（遅い。9 ステップで約 2 分）
 ```
 
-`--duplicates` でメッセージの重複配信を許す。`--max-steps` / `--max-samples`（既定 6000）/ `--verify-steps` で探索量を調整する。
+`--check` がすること:
 
-**既知の制約**:
+1. **safety と liveness を TLC で網羅検査する**。状態が多くて `--timeout`（既定 120 秒）で終わらなければ打ち切り、探索し終えた深さを報告する
+2. **反例を手順に直す**。破れた不変条件の名前と、「誰が何を出し、何が配送されて、どの集約の状態がどう変わったか」
+3. **到達確認**。不変条件に出てくる各状態にそもそも届くかを確かめる（`--reach-timeout` 既定 30 秒／条件、`--no-reach` で省略）。届かなければ「空振り」と警告する
 
-- 各集約 1 インスタンスの抽象化。「申込 N 件のうち 1 件」のような多重度は表せない
-- EVT と遷移先の対応づけは過大近似（対応づけられないときは全分岐の EVT を許す）ため、偽の反例が出ることがある
-- `--run` はランダム検査なので稀な経路を見逃しうる
-- liveness は Apalache の temporal 検査が規模的に実用外のため、「システム側の遷移が尽きた静止状態で `when` なら `eventually`」という safety に落として検査する（配送が次の利用者操作より先に起きる前提。競合は safety 側で見る）
+ファシリテーションでは、フェーズ 7 の品質チェックの 3 段目として回す（`references/quality-check.md` §標準フロー 3）。
 
-変換モデルの詳細は `scripts/dml_to_quint.py` 冒頭のコメントを参照。
+そのほかのオプション: `--run` の評価器は `--backend=auto`（既定。Rust 評価器を取得できない環境では TypeScript 評価器に切り替える）。`--duplicates` でメッセージの重複配信を許す。`--max-steps` / `--max-samples`（既定 6000）/ `--verify-steps` で探索量を調整する。
+
+### 結果の読み方
+
+| 文言 | 意味 |
+|---|---|
+| 網羅して違反なし | すべての状態を調べ終えた。**このモデルの範囲では**保証 |
+| N 手まで網羅して違反なし | 打ち切り。N 手までのすべての順番では破れないが、それより長い順番は未確認 |
+| 反例あり | 破れる順番がある（下の「偽の反例」に注意） |
+| ランダム検査で違反なし | `--run` の結果。**何も保証しない** |
+| 到達できない（網羅）→ 空振り | その決まりは一度も試されていない。状態名の誤りか、遷移（生成の `from: NONE` を含む）の書き漏れを疑う |
+
+**反例が出たら**: まず `⚠ 変換:` の警告を見る。分岐の行き先を推測した箇所が反例に絡むなら `brs[].to` を書いて再検査する（偽の反例の典型）。残った反例は業務上ありうるかを確かめ、直し方が決まるまでは `questions[]` に残す。
+
+### できないこと
+
+検査するのは「どの集約がどの状態にあるか」の組み合わせと、その移り変わりの順番だけ。数や時刻は持たない。
+
+*検査しない決まり*（`rules[]` の文章のまま残る。構造チェックも意味チェックも「効いているか」は見ない）
+
+| 決まり | 検査しない理由 | 回避策 |
+|---|---|---|
+| 回数（「差し戻しは 5 回まで」） | DML に数を書く欄が無い（文章は読まない）。数を持たせると状態が掛け算で増える（0〜5 回なら約 6 倍） | 今は無し。上限つきの数を持たせる拡張は可能だが、状態の増加と引き換え |
+| 金額・数量（「1 億円以上は取締役会」） | 値の範囲が無限で、全状態を数え上げる TLC では扱えない | 「通常案件／高額案件」のような**区分を状態として**モデルに書く（変換器の変更は不要） |
+| 期限・時間（「期限の 3 日前に催促」「A は B より先に締め切る」） | 時刻は連続値で数え上げられない | 「期限が来た」を**いつ起きてもよい出来事**（期限切れの POLICY）として書けば検査できる（条件付き承認の期限切れはこの方式で検査済み）。期限どうしの前後関係・長さは検査できない |
+| 属性・権限（「提出できるのは起案者だけ」） | 属性・アクターを状態に持たない | 権限で結果が分かれるなら、分岐（`brs`）や別のシナリオとして書く |
+
+*抽象化による限界*
+
+- 各集約 1 インスタンス。「申込 N 件のうち 1 件」「相談が 3 件並ぶ」のような多重度は表せない
+- 自動処理（POLICY）はトリガーの EVT が起きるたびに発火する（差し戻し → 再上程のような 2 周目にも発火する）。ただし発火前に同じ EVT が重ねて起きると発火は 1 回にまとまる。複数 EVT がすべて揃うと発火する POLICY（`trgs` の mode: all）は、前回の発火より後に全 EVT がまた揃えば再び発火する
+- 分岐（`brs`）が遷移先より少なく対応づけられないときは、どの遷移先でもどの分岐 EVT も起きうる扱い（過大近似・警告）になり、偽の反例が出ることがある。`brs[].to` で明示すると防げる
+- 確かめるのはモデルの中の世界だけ。モデルに書いていない業務上の事情は保証しない
+
+*検査器による限界*
+
+- `--check` は状態をすべて数えるので、集約・自動処理が多いモデルでは終わらない（ミートアップのモデルで 75 秒・約 430 万状態、26 手まで）。打ち切ったときは「N 手までのすべての経路で違反なし」までしか言えない
+- `--run` はランダム検査なので稀な経路を見逃しうる（事業計画書のモデルでは 6000 通りで見逃した反例を、TLC が 14 秒で見つけた）
+- liveness は Apalache の temporal 検査が規模的に実用外のため、「システム側の遷移が尽きた静止状態で `when` なら `eventually`」という safety に落として検査する（配送が次の利用者操作より先に起きる前提。競合は safety 側で見る）。そのため、次の一手が人の操作である性質は必ず違反になる
+
+### 参考
+
+- 採用しなかった方式（Lean／Veil による証明、集約の複数インスタンス化、公平性つきの liveness）とその理由、検査器の比較 → `docs/skill-improvements/20261204-quint-reinvestigation.md`
+- 変換モデルの詳細（駒・手紙・係の正確な定義、分岐と行き先の対応づけの規則） → `scripts/dml_to_quint.py` 冒頭のコメント
 
 ## もっと知る
 
