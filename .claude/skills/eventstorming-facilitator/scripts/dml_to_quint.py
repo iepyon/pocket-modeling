@@ -1451,7 +1451,7 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
             res = run_tlc(quint, qnt, inv, step, timeout)
             print(verdict(lab, res))
             if res.status == "ok":
-                mark(remaining, "ok", f"網羅して違反なし（{res.distinct:,} 状態）" if res.distinct else "網羅して違反なし")
+                mark(remaining, "ok", f"{res.distinct:,} 状態・{res.elapsed:.0f} 秒" if res.distinct else "")
                 return True
             if res.status == "timeout":
                 state["timeouts"] += 1
@@ -1497,7 +1497,7 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
                 state["incomplete"].append("止まらない自動処理がある、または未確認")
                 for r in results.values():
                     if r["kind"] == "liveness" and r["result"] == "ok":
-                        r["detail"] += "。ただし止まらない自動処理の経路は確かめていない"
+                        r["detail"] = "。".join(x for x in (r["detail"], "ただし止まらない自動処理の経路は確かめていない") if x)
         else:
             mark([n for n, *_ in gen.liveness], "unchecked", "--duplicates では liveness を検査しない")
             state["incomplete"].append("liveness 未検査")
@@ -1525,7 +1525,7 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
                 state["rc"] = state["rc"] or EXIT_INCOMPLETE
                 state["incomplete"].append(f"到達の未確認: {shown}")
                 for u in users:
-                    results[u]["detail"] += f"。条件「{shown}」への到達は未確認"
+                    results[u]["detail"] = "。".join(x for x in (results[u]["detail"], f"条件「{shown}」への到達は未確認") if x)
             else:
                 print(f"  ⚠ {shown}: TLC の実行に失敗")
                 state["error"] = True
