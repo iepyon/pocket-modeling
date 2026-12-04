@@ -52,12 +52,31 @@
 session:
   id: eventstorming-20261204-1500
   domain: 市立図書館の貸出・予約・延滞
-  status: Phase 1 (スコープ確認中)
+  status: Phase 1 完了（スコープ確認）
   started_at: '2026-12-04T15:00:00+09:00'
   html_link: ../../dist/eventstorming/eventstorming-20261204-1500.html
-  goal: 予約が重なったときの順番と取り置き期限の扱いを整理する（取り置き中の取消で本が棚に残る・期限切れ直後の「今から行く」電話・「連絡から7日」の数え方の揺れ）。督促・相互貸借は次点
+  goal: 窓口の運用ルール（予約の順番・取り置き期限の数え方と扱い）を整理して職員の間でそろえる。図書館システムはパッケージ製品で自館では直せないため、運用側で解く。新任職員への説明にも使う。システム更新の要望は副次。督促・相互貸借は次点
+  phase: '1'
 questions:
   - id: Q1
     topic: 取り置き期限「連絡から7日」の数え方（連絡当日を含むか・休館日を数えるか・連絡手段で起点が変わるか）
     why: 職員によって数え方が違い、期限切れの判断が揺れているため
     status: open
+decisions:
+  - id: D1
+    topic: 整理した結果の使い道（モデリングの主目的）
+    chosen: align-desk-rules
+    decided_by: user
+    affects:
+      - session.goal
+    options:
+      - name: align-desk-rules
+        label: 窓口の運用ルールを見直して職員の間でそろえる
+        adopted: true
+        why: 図書館システムはパッケージ製品で自館では直せず、すぐ変えられるのは運用のほう。特に取り置き期限の数え方が職員ごとにばらばら
+      - name: system-requirements
+        label: システム入れ替え・改修の要望にまとめる
+        why_not: 次の更新時期が分からないので今回はついで扱い
+      - name: onboarding-material
+        label: 新任職員への説明・引き継ぎ
+        why_not: 主目的ではないが、まとめたものを副次的に使う
