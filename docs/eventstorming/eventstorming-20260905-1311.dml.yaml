@@ -96,6 +96,7 @@ scenarios:
       - cond: 候補日にその会場が空いている
         evt: VenueHeld
         next: 主催者が募集を公開する
+        to: TENTATIVE
       - cond: 候補日と枠が重なる押さえがすでに存在する
         evt: VenueHoldRejected
         terminal: alt-venue-unavailable
@@ -220,6 +221,7 @@ scenarios:
       - cond: 確定済み申込が最少催行人数に達している
         evt: MeetupConfirmed
         next: システムが会場を本予約に切り替える
+        to: CONFIRMED
       - cond: 募集締切を過ぎても最少催行人数に届かない
         evt: MinimumAttendeesNotMet
         next: 主催者がミートアップを中止する
@@ -356,6 +358,7 @@ scenarios:
       - cond: 仮押さえが生きていて会場側が本予約を受け付ける
         evt: VenueBookingConfirmed
         next: 主催者が当日の受付を開始する
+        to: BOOKED
       - cond: 仮押さえが失効している、または会場側に断られた
         evt: VenueBookingRejected
         next: 主催者がミートアップを中止する

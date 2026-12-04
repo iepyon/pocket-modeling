@@ -28,6 +28,9 @@
     反例あり                    … 違反する経路が実在する（ただし変換の過大近似による偽反例はありうる）
     ランダム検査で違反なし      … --run。保証ではない
 
+終了コード: 0 = 違反なし（網羅）/ 1 = 反例あり / 2 = 実行の失敗 / 3 = 違反は見つからないが網羅できていない
+（--check の打ち切り・到達確認の未確認）。1 と 3 が重なれば 1。
+
 ## 変換モデル（過大近似・各集約 1 インスタンス）
 
 - 状態: 集約ごとに変数 `st_<Agg>`。初期値は `NONE` から出る遷移があれば `NONE`、なければ states[0]
@@ -49,7 +52,10 @@
      遷移先が 2 つ以上なら推測なので警告する
   3. brs が遷移先より少ないときは、どの遷移先でもどの分岐 EVT も起きうる扱い（過大近似・警告）
 - requires: scenarios / policies の `requires`（他集約の状態への実行前提）は配送の条件になる。
-  満たされないときのメッセージは拒否される（状態不変・EVT なし）。自然文の `errs` / `rules` は読めない
+  満たされないときのメッセージは拒否される（状態不変・EVT なし）。自然文の `errs` / `rules` は読めない。
+  メッセージは (集約, CMD) で 1 種類なので、同じ CMD を複数の scenario / policy が出していて前提が
+  食い違うときは、すべての出し手に共通する前提だけを条件にして警告する（過大近似。片方の前提を
+  もう片方にもかけると、条件が強くなって違反を見逃すため）
 - liveness の検査（quiescence 検査）: Apalache は fairness 演算子に未対応で temporal 検査も
   この規模では終わらないため、別の遷移 `stepLive` の上で「システム側の遷移が尽きた（静止）状態で
   when が成り立つなら eventually も成り立つ」を safety として検査する（`quiet_<Name>` / `allQuiescent`）。
@@ -59,7 +65,12 @@
   ケースを違反として検出するため
   仮定: 「メッセージは次の利用者操作より前に配送される」。つまり競合（配送中に別の操作が割り込む）は
   liveness 検査では消えるので、競合は safety 側（`step`）で検査する
+  `--duplicates` ではメッセージが inbox に残り続け、配送がいつまでも可能なので静止状態が無い。
+  静止検査は必ず通ってしまうため、liveness は検査せず「未検査」と報告する
 - 制約: 1 インスタンス抽象のため、「申込 N 件のうち 1 件」のような多重度は表せない
+- 制約: inbox は集合なので、同じ `Agg.Cmd` のメッセージは同時に 1 通しか配送待ちにならない。配送前に
+  同じ CMD がもう 1 度送られても 1 通にまとまり（利用者操作は配送待ちのあいだ出せない）、「2 通目が
+  状態の変わったあとに届く」競合は検査されない。重ねて届く場合は `--duplicates` の safety で見る
 """
 
 from __future__ import annotations
@@ -91,6 +102,7 @@ DEFAULT_MAX_SAMPLES = 6000  # 稀な経路（受付開始後の中止など）�
 DEFAULT_VERIFY_STEPS = 12
 DEFAULT_TIMEOUT = 120  # --check の safety / liveness 各 1 回の TLC の上限（秒）
 DEFAULT_REACH_TIMEOUT = 30  # 到達確認 1 条件あたりの上限（秒）
+EXIT_INCOMPLETE = 3  # 違反は見つからないが網羅できていない（打ち切り・到達の未確認）
 BACKENDS = ("auto", "rust", "typescript")  # --run の評価器
 
 Key = tuple[Any, str]  # (agg 名 or None, cmd 名)
@@ -219,9 +231,11 @@ class Model:
         evts = [e for e, _ in brs]
         if len(evts) >= len(targets):  # 2. 出現順で 1 対 1
             pairs = dict(zip(targets, evts))
-            if len(targets) > 1:
+            if len(evts) > 1 and targets:  # 分岐が 1 つだけなら推測の余地がない
                 shown = "、".join(f"{t}→{e}" for t, e in pairs.items())
-                self.warn(f"{label}: 分岐と遷移先を出現順で対応づけました（{shown}）。違うなら brs[].to で明示")
+                rest = evts[len(targets):]
+                noop = f"、状態不変: {', '.join(rest)}" if rest else ""
+                self.warn(f"{label}: 分岐と遷移先を出現順で対応づけました（{shown}{noop}）。違うなら brs[].to で明示")
             return {(k, ti): [single + [pairs[to]]] for k, ti, to in slots}, [single + [e] for e in evts[len(targets):]]
         # 3. 対応づけられない → 過大近似
         self.warn(
@@ -235,10 +249,27 @@ class Model:
             self.warnings.append(msg)
 
     def requires(self, key: Key) -> list[dict]:
-        """(agg, cmd) の scenarios / policies に書かれた requires（重複は除く）。"""
+        """(agg, cmd) の配送の前提。出し手（scenarios / policies）すべてに共通する requires だけを返す。
+
+        メッセージは出し手を区別しないので、片方にしか無い前提をかけると違反を見逃す。食い違いは警告する。
+        """
+        per_src = [[c for c in src.get("requires") or [] if isinstance(c, dict)]
+                   for src in chain(self._sc.get(key, []), self._pol.get(key, []))]
         out: list[dict] = []
-        for src in chain(self._sc.get(key, []), self._pol.get(key, [])):
-            out += [c for c in src.get("requires") or [] if isinstance(c, dict) and c not in out]
+        dropped = False
+        for reqs in per_src:
+            for c in reqs:
+                if c in out:
+                    continue
+                if all(c in other for other in per_src):
+                    out.append(c)
+                else:
+                    dropped = True
+        if dropped:
+            self.warn(
+                f"{self.msg(key)}: 出し手（scenario / policy）によって requires が違うため、共通する前提だけを"
+                "配送の条件にしました（偽の反例の原因）。同じ前提を両方に書くか、CMD を分けてください"
+            )
         return out
 
     def issue_conditions(self) -> dict[int, str]:
@@ -502,8 +533,12 @@ class TlcResult:
 
     @property
     def explored_steps(self) -> int | None:
-        """打ち切りまでに探索し終えた手数（TLC の深さは初期状態を 1 と数える）。"""
-        return self.depth - 1 if self.depth and self.depth > 1 else None
+        """打ち切りまでに探索し終えたと言える手数（控えめに見積もる）。
+
+        Progress(N) の N は「いま生成している最も深い段」で、その段は生成の途中（-1）。段は初期状態を
+        1 と数える（-1）。さらに複数ワーカーでは 1 つ手前の段の展開が終わっていないことがある（-1）。
+        """
+        return self.depth - 3 if self.depth and self.depth > 3 else None
 
     @property
     def trace_steps(self) -> int | None:
@@ -692,10 +727,21 @@ def verdict(label: str, res: TlcResult) -> str:
     return f"⚠ {label}: TLC の実行に失敗"
 
 
+def liveness_checkable(gen: Gen) -> bool:
+    """liveness（静止検査）を回せるか。--duplicates では静止状態が無く必ず通るので、回さずに断る。"""
+    if not gen.liveness:
+        return False
+    if gen.m.duplicates:
+        print("⚠ liveness: 未検査（--duplicates ではメッセージが残り続けて静止状態が無く、静止検査は必ず通るため。"
+              "liveness は --duplicates なしで検査してください）")
+        return False
+    return True
+
+
 def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: int, do_reach: bool) -> int:
     rc = 0
     jobs = [("safety", "allInvariants", "step", report_safety)]
-    if gen.liveness:
+    if liveness_checkable(gen):
         jobs.append(("liveness（静止検査）", "allQuiescent", "stepLive", report_quiet))
     seen: list[dict[str, str]] = []  # 反例に出てきた状態（到達確認を TLC なしで済ませるのに使う）
     for label, inv, step, reporter in jobs:
@@ -706,6 +752,8 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
             rc = 1
             seen += [st for _, st in res.trace]
             print("\n".join(reporter(res, gen)))
+        elif res.status == "timeout":
+            rc = rc or EXIT_INCOMPLETE
         elif res.status == "error":
             # Java・Apalache の取得・型検査の失敗は、続く検査でも同じく失敗するのでここで止める
             print("\n".join(res.log.strip().splitlines()[-15:]), file=sys.stderr)
@@ -728,9 +776,10 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
             elif res.status == "timeout":
                 within = f"{res.explored_steps} 手までには届かない" if res.explored_steps else "判定なし"
                 print(f"  ? {shown}: 未確認（打ち切り。{within}）")
+                rc = rc or EXIT_INCOMPLETE
             else:
                 print(f"  ⚠ {shown}: TLC の実行に失敗")
-                rc = rc or 2
+                rc = 2 if rc in (0, EXIT_INCOMPLETE) else rc
         if idle:
             print("⚠ 空振りの不変条件があります。条件に届かないので、違反なしでも何も確かめていません:"
                   f" {', '.join(dict.fromkeys(idle))}")
@@ -800,7 +849,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         rc = check(quint, out, gen, args.timeout, args.reach_timeout, not args.no_reach)
     jobs = [("safety（step 上の allInvariants）", "allInvariants", "step")]
-    if gen.liveness:
+    if (args.run or args.verify) and liveness_checkable(gen):
         jobs.append(("liveness（stepLive 上の allQuiescent）", "allQuiescent", "stepLive"))
     backend = args.backend
     for label, inv_name, step in jobs:

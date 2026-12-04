@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import signal
 import subprocess
@@ -20,7 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from dml_filters.checks import invariant_refs  # noqa: E402
 from dml_to_quint import (  # noqa: E402
-    MODULE, build, find_quint, generate, parse_tlc, report_safety, run_sim, run_tlc, verdict,
+    EXIT_INCOMPLETE, MODULE, build, check, find_quint, generate, main, parse_tlc, report_safety, run_sim, run_tlc,
+    verdict,
 )
 
 
@@ -146,6 +149,27 @@ class RequiresTest(unittest.TestCase):
         self.assertIn("reject_Stock_Reserve", q)
         self.assertRegex(q, r"or \{ and \{ st_Stock != \"FREE\" \}, not\(and \{ \(st_Order == \"PLACED\"\) \}\) \}")
 
+    def test_requires_only_on_one_sender_is_not_applied_to_the_other(self):
+        # 指摘: scenario にだけある前提を policy が出すメッセージの配送にもかけていた（条件が強くなり、違反を見逃す）
+        m = self.with_requires()
+        del m["policies"][0]["requires"]
+        q, gen = build(m)
+        self.assertNotIn('(st_Order == "PLACED")', q)
+        self.assertNotIn("not(and {", q)  # 前提による拒否も無い
+        self.assertTrue(any("Stock.Reserve" in w and "requires が違う" in w for w in gen.m.warnings))
+
+    def test_requires_common_part_is_kept_when_senders_differ(self):
+        m = self.with_requires()
+        m["scenarios"][2]["requires"].append({"agg": "Stock", "in": ["FREE"]})  # 片方にだけある前提
+        q, gen = build(m)
+        self.assertIn('(st_Order == "PLACED")', q)  # 共通の前提は残る
+        self.assertNotIn('not(and { (st_Order == "PLACED"), (st_Stock == "FREE") })', q)
+        self.assertEqual(len([w for w in gen.m.warnings if "requires が違う" in w]), 1)
+
+    def test_same_requires_on_every_sender_does_not_warn(self):
+        _, gen = build(self.with_requires())
+        self.assertEqual(gen.m.warnings, [])
+
     def test_requires_refs_are_checked(self):
         m = self.with_requires()
         m["scenarios"][2]["requires"] = [{"agg": "Ghost", "in": ["X"]}]
@@ -198,6 +222,24 @@ class BranchPairingTest(unittest.TestCase):
         self.assertEqual(deliver_lines(q, "Case_Decide"),
                          [("APPROVED", {"Approved"}), ("REJECTED", {"Rejected"})])
         self.assertTrue(any("出現順で対応づけました" in w for w in gen.m.warnings))
+
+    def test_single_target_with_several_branches_warns_about_the_guess(self):
+        # 指摘: 遷移先が 1 つだと、分岐が 2 つ以上あっても黙って「先頭の分岐 = 遷移」と決めていた
+        # （失敗の分岐を先に書くと、失敗の EVT が遷移の側に割り当たる）
+        m = decide_model([{"evt": "DecisionFailed"}, {"evt": "Approved"}])
+        m["aggregates"][-1]["transitions"][1]["to"] = "APPROVED"
+        q, gen = build(m)
+        self.assertEqual(deliver_lines(q, "Case_Decide"), [("APPROVED", {"DecisionFailed"})])
+        w = [w for w in gen.m.warnings if "Case.Decide" in w]
+        self.assertEqual(len(w), 1)
+        self.assertIn("APPROVED→DecisionFailed", w[0])
+        self.assertIn("状態不変: Approved", w[0])
+
+    def test_single_target_with_single_branch_does_not_warn(self):
+        m = decide_model([{"evt": "Approved"}])
+        m["aggregates"][-1]["transitions"][1]["to"] = "APPROVED"
+        _, gen = build(m)
+        self.assertEqual(gen.m.warnings, [])
 
     def test_explicit_to_wins_over_order(self):
         brs = [{"evt": "Rejected", "to": "REJECTED"}, {"evt": "Approved", "to": "APPROVED"}]
@@ -282,6 +324,17 @@ class ParseTlcTest(unittest.TestCase):
         part = "Progress(26) at x: 5 states generated, 4,314,589 distinct states found, 9 states left"
         r = parse_tlc(part, True, 75.0)
         self.assertEqual((r.status, r.depth, r.distinct), ("timeout", 26, 4314589))
+
+    def test_timeout_claims_fewer_steps_than_the_progress_depth(self):
+        # 指摘: Progress(N) の N は生成途中の段（初期状態が 1 段目）なのに、N-1 手まで網羅と報告していた
+        part = "Progress(27) at x: 5 states generated, 4,514,633 distinct states found, 1,588,535 states left on queue."
+        r = parse_tlc(part, True, 75.0)
+        self.assertEqual(r.explored_steps, 24)
+        self.assertIn("24 手までのすべての経路で違反なし", verdict("safety", r))
+        for shallow in (1, 2, 3):  # 言い切れる手数が無いときは数字を出さない
+            r = parse_tlc(f"Progress({shallow}) at x: 1 states generated, 1 distinct states found", True, 1.0)
+            self.assertIsNone(r.explored_steps)
+            self.assertIn("判定なし", verdict("safety", r))
 
     def test_report_names_broken_invariant(self):
         invs = [{"name": "NoCancelledReserved", "kind": "safety",
@@ -378,6 +431,72 @@ class ProcessHandlingTest(unittest.TestCase):
         self.assertEqual(len(pids), 2)
         self.assertFalse(any(alive(pid) for pid in pids))
 
+    LIVE = [{"name": "L", "kind": "liveness", "when": {"agg": "Order", "in": ["PLACED"]},
+             "eventually": {"agg": "Stock", "in": ["RESERVED"]}}]
+    DONE = 'echo "Model checking completed. No error has been found."\n'
+
+    def run_check(self, body: str, duplicates: bool = False, invariants=None, **kw) -> tuple[int, str, list[str]]:
+        log = self.d / "calls"
+        exe = fake_quint(self.d, f'echo "$@" >> {log}\n' + body)
+        _, gen = build(model(invariants=self.LIVE if invariants is None else invariants), duplicates)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = check([str(exe)], self.qnt, gen, kw.get("timeout", 30), kw.get("reach_timeout", 30), True)
+        return rc, buf.getvalue(), log.read_text().splitlines() if log.exists() else []
+
+    def test_check_runs_liveness_normally(self):
+        rc, out, calls = self.run_check(self.DONE)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len([c for c in calls if "--step=stepLive" in c]), 1)
+        self.assertIn("liveness（静止検査）: 網羅して違反なし", out)
+
+    def test_check_does_not_claim_liveness_with_duplicates(self):
+        # 指摘: --duplicates では配送がいつまでも可能で静止状態が無く、静止検査は必ず通る。
+        # それを「網羅して違反なし」と報告していた
+        rc, out, calls = self.run_check(self.DONE, duplicates=True)
+        self.assertEqual([c for c in calls if "stepLive" in c or "allQuiescent" in c], [])
+        self.assertIn("liveness: 未検査", out)
+        self.assertNotIn("liveness（静止検査）: 網羅して違反なし", out)
+        self.assertTrue(any("--invariant=allInvariants" in c for c in calls))  # safety は検査する
+
+    def test_duplicates_without_liveness_says_nothing_about_it(self):
+        safety = [{"name": "S", "kind": "safety", "never": [{"agg": "Order", "in": ["CANCELLED"]}]}]
+        _, out, _ = self.run_check(self.DONE, duplicates=True, invariants=safety)
+        self.assertNotIn("未検査", out)
+
+    def test_check_timeout_is_not_reported_as_clean(self):
+        # 指摘: 打ち切りでも終了コード 0 で、呼び出し側から「網羅して違反なし」と区別できなかった
+        rc, out, _ = self.run_check(PROGRESS + "exec sleep 30\n", timeout=0.3, reach_timeout=0.3)
+        self.assertEqual(rc, EXIT_INCOMPLETE)
+        self.assertIn("打ち切り", out)
+        self.assertNotIn("網羅して違反なし", out)
+
+    def test_check_unconfirmed_reach_is_not_reported_as_clean(self):
+        body = '[[ "$*" == *unreach_* ]] && exec sleep 30\n' + self.DONE
+        rc, out, _ = self.run_check(body, reach_timeout=0.3)
+        self.assertEqual(rc, EXIT_INCOMPLETE)
+        self.assertIn("未確認", out)
+
+    def test_check_violation_wins_over_incomplete(self):
+        body = ('[[ "$*" == *stepLive* ]] && exec sleep 30\n'
+                'echo "Error: Invariant q_inv is violated."\n')
+        rc, _, _ = self.run_check(body, timeout=0.3, reach_timeout=0.3)
+        self.assertEqual(rc, 1)
+
+    def test_main_run_skips_liveness_with_duplicates(self):
+        import yaml
+        src = self.d / "m.dml.yaml"
+        src.write_text(yaml.safe_dump(model(invariants=self.LIVE), allow_unicode=True), encoding="utf-8")
+        log = self.d / "calls"
+        exe = fake_quint(self.d, f'echo "$@" >> {log}\necho "[ok] No violation found"\n')
+        os.environ["QUINT_BIN"] = str(exe)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main([str(src), "--out", str(self.qnt), "--run", "--backend=typescript", "--duplicates"])
+        self.assertEqual(rc, 0)
+        self.assertEqual([c for c in log.read_text().splitlines() if "stepLive" in c], [])
+        self.assertIn("liveness: 未検査", buf.getvalue())
+
     def test_unparsed_trace_reports_unknown_steps(self):
         r = parse_tlc("Error: Invariant q_inv is violated.\n(書式の変わった出力)\n", False, 1.0)
         self.assertEqual((r.status, r.trace), ("violation", []))
@@ -448,6 +567,28 @@ class QuintIntegrationTest(unittest.TestCase):
             self.assertIn("破れた不変条件: B", report_safety(r, gen)[0])
             r = run_tlc(quint, f, "unreach_1", "step", 120)  # Stock RESERVED に届く
             self.assertEqual(r.status, "violation")
+
+    @unittest.skipUnless(os.environ.get("QUINT_TLC"), "QUINT_TLC 未設定のため TLC 結合テストは省略（Apalache の取得が要る）")
+    def test_tlc_liveness_violation_is_found_and_duplicates_would_hide_it(self):
+        # 自動処理の起点が起きないので、注文が PLACED でも在庫は引き当たらない → 静止検査で反例
+        m = model(invariants=[{"name": "L", "kind": "liveness", "when": {"agg": "Order", "in": ["PLACED"]},
+                               "eventually": {"agg": "Stock", "in": ["RESERVED"]}}])
+        m["policies"][0]["trg"] = "NeverHappens"
+        quint = [os.environ["QUINT_BIN"]]
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "m.qnt"
+            q, gen = build(m)
+            f.write_text(q, encoding="utf-8")
+            self.assertEqual(run_tlc(quint, f, "allQuiescent", "stepLive", 120).status, "violation")
+            # --duplicates のモデルでは同じ性質が必ず通る（だから check はこの検査を回さない）
+            q, gen = build(m, duplicates=True)
+            f.write_text(q, encoding="utf-8")
+            self.assertEqual(run_tlc(quint, f, "allQuiescent", "stepLive", 120).status, "ok")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                check(quint, f, gen, 120, 30, False)
+            self.assertIn("liveness: 未検査", buf.getvalue())
+            self.assertNotIn("liveness（静止検査）:", buf.getvalue())
 
     @unittest.skipUnless(os.environ.get("QUINT_TLC"), "QUINT_TLC 未設定のため TLC 結合テストは省略（Apalache の取得が要る）")
     def test_policy_fires_again_on_second_lap(self):
