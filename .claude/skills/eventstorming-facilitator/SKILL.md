@@ -13,14 +13,15 @@ AI は **`scripts/dmlctl.py` 経由でしか** DML を読み書きできない�
 
 - **値はインラインで渡す** — `--value`/`--item` は YAML としてパースされる（スカラー・配列・dict すべて可）。一時ファイルを `Write` で作るのはアンチパターン。例外は、長文 prose 1 個だけを渡す `set --value-file`（**生テキスト扱い。配列・dict に使うと全体が 1 文字列になり schema 違反**）と、大型構造の `add --item-file`。**`**強調**`・`- 箇条` で始まる散文（`contexts[].description`・`narratives[].prose` など）や、`: ` `#` を含む長文は `--value` だと YAML として誤読される**ので、最初から `set --value-file` で渡す
 - **書く前に `hint`、初カテゴリは `--dry-run`** — `dmlctl hint --path=<a.b.c>`（ファイル引数不要）で期待型・enum・必須キーとコピペ可能な例が schema から出る。そのセッションで**初めて書く要素カテゴリ**は `hint` → `--dry-run`（書かずに schema 検証だけ実行）を通してから本書き込みする。**dry-run が失敗したら本書き込みに進まない**よう `&&` でつなぐ: `d add <f> --to=aggregates --item='…' --dry-run && d add <f> --to=aggregates --item='…'`。型ミスの往復はこれでゼロにできる
-- **ネストは狙った枝だけ書く** — `set --path='contexts[name=billing].lang.states'` のように `key[selKey=selVal]` でリスト要素に降りられる。`update --merge-yaml` は**再帰マージ**（nested を壊さず葉だけ置換）。dict 全体を置換したいときだけ `update --set-key`
+- **ネストは狙った枝だけ書く** — `set --path='contexts[name=billing].lang.states'` のように `key[selKey=selVal]` でリスト要素に降りられる。`update --merge-yaml` は**再帰マージ**（nested を壊さず葉だけ置換）。ただし**リストは丸ごと置き換わる**（要素の追記にはならない。dmlctl も警告する）。リストに 1 件足すなら `add --to=<path>`。dict 全体を置換したいときだけ `update --set-key`。キーを消すときは `update --unset-key=<k>`（`--value=null` は null を書くだけでキーは残る）
+- **配列や dict をまとめて渡す** — `add --item-file=<file>` に YAML のリストを渡すと各要素を順に追加する。配列・dict を `set` で丸ごと書くなら `set --path=<p> --value="$(cat <file>)"`（`--value-file` は生テキスト扱いなので配列・dict には使わない）
 - **複数コマンドの連鎖はシェル関数で** — `d() { python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py "$@"; }` を定義して `d set …` と呼ぶ（`D="python3 …"; $D set` は zsh で exit 127）。`--no-postprocess` を連ね最後だけ postprocess すると速い。**最後の 1 回は必ず postprocess 付きで書くか `d check <f> --all` を回す**（postprocess は schema 検証・ビルドに加えて `language_coverage` を警告として出す。全部 `--no-postprocess` で済ませると、ラベル抜けや schema 違反に気づけない）
 
 **頻出の落とし穴**（基本則は「単数を表すキー＝文字列／複数を表すキー＝配列」。例外や詳細は `hint` が教える）:
 
 | 項目 | 正 |
 |---|---|
-| `session.phase` | `dmlctl advance <file>` を使う（enum `'1'..'7'` の文字列。数値 `3` は type 違反） |
+| `session.phase` | **直近に完了したフェーズ**（いま進めているフェーズではない。`init` 直後は未設定）。`dmlctl advance <file>` を使う（enum `'1' '2' '3' '4' '4.5' '4.6' '5' '6' '7'` の文字列。数値 `3` は type 違反） |
 | `queries[].users`＝文字列 / `sources`＝配列 | 非対称に注意。`scenarios[].pol` は**配列のみ**、`brs[].pol` と `transition.to` は単数/複数両方可の oneOf |
 | 値内の ` : ` 等 YAML メタ文字 | クォートする（素のまま書くと mapping 誤解釈で parse error） |
 | `transitions[]` は `via` 必須／AGG・EVENT・POLICY 名は PascalCase | 同名 state は BC ごとに `lang.states` でラベル差別化 |
@@ -104,8 +105,9 @@ PostToolUse hook が `scripts/eventstorming_build.py` を起動して `dist/even
 - **`[?]` を残す** — 迷い・矛盾・未確認はすべてマーク。推測で埋めない。選択肢が見えてきたら `decisions[]` に昇格
 - **決まった瞬間に `decisions[]` へ記録** — **そのターンで選択肢を 2 つ以上提示し、1 つに決まった（ユーザーが選んだ／「おまかせ」で AI が選んだ）なら、同じターンのうちに `dmlctl add --to=decisions` する**。フェーズ 6 まで持ち越さない。理由：決めた直後は `why`/`why_not` を業務の言葉で書けるが、数フェーズ後には「なぜその案を捨てたか」が失われ、`chosen` だけが残った履歴になる。記録する内容は `id`（D1, D2, … の通し番号）／`topic`（決めた論点）／`chosen`／`options[]`（**採用案に `adopted: true` と `why`、不採用案に `why_not`**）／`affects`。未確認の前提の上に置いた暫定決定は `note` にその旨と再検討条件を書き、対応する `questions[]` を open のまま残す。決着済みの `[?]` ホットスポットも同様に昇格させる
 - **`？` シグナル（段階対応）** — ユーザーが `？` を送ったら**同一論点で連続する回数**に応じて対応を変える。①1 回目: 判断の軸を 2〜3 点提示（押しつけない） ②2 回目: 角度を変えて噛み砕く（比喩・対比・小さな表。`references/term-glossary.md` §噛み砕きパターン）か、仮候補を 1 つ添えて反応を見る ③3 回目: **エスカレーション** — **ユーザーが有識者にそのまま口に出せる具体的な質問文を 1 つ渡し**（業務の言葉で・DDD 用語を使わず・Yes/No か二択を引き出す粒度。「確認してください」という抽象指示で終わらせない）、論点を `questions[]` に open で記録し（`note` 冒頭に `[有識者相談推奨]`＋質問文）、仮置きのリコメンドで進めるかをユーザーに確認する。詳細な出力テンプレと記録コマンドは `references/chat-output-format.md` §`？` シグナルの段階対応。**カウントは論点が解決するか別の論点に移ったらリセット**（セッション通算ではない）
-- **「おまかせ」シグナル** — 合理的なデフォルトを判断理由1行付きで選んで進める。記録する決定には `decided_by: ai-default` を付ける
-- **自動で最後まで進める指示**（「ここからは自動で」「〇〇な客の目線で選んで最後まで」）— AI が本人の代わりに選び続けるモード。次を守る: (1) Artifact の `answers` には**書かない**（偽の回答を作らない） (2) その間に記録する決定には **`decided_by: ai-persona`**（顧客像に沿って選んだ）を付け、`note` に誰の目線で選んだかを 1 行書く (3) 数字・期限など業務の前提を左右する値は AI が決めず、`questions[]` に open で残す (4) 終わったら、パネル（無ければチャット）に「AI が選んだ決定を確認してください」という質問を 1 本出し、`actions[]` に「AI が選んだ決定の本人確認」を足す。本人未確認の決定は `dmlctl view <file> --view=ai-decided` で一覧できる。本人が確認したら `decided_by: user` に直す
+- **「おまかせ」シグナル** — 合理的なデフォルトを判断理由1行付きで選んで進める。記録する決定には `decided_by: ai-default` を付ける（自動実行モードの最中に本人が「おまかせ」と言った論点も `ai-default`）
+- **AI が仮置きした値には印を付ける（どのモードでも）** — 期限・日数・回数・金額など、本人が言っていない数字を AI が仮に書いたら、その要素（`brs[]` / `policies[].timer` / シナリオ / POLICY / 集約 / 不変条件 / BC）に `decided_by: ai-assumed` を付け、`questions[]` に確認を open で残す。本人が答えたら値を直して `decided_by` を外す。印の付いたものは `dmlctl view <file> --view=ai-decided` に並ぶ
+- **自動で最後まで進める指示**（「ここからは自動で」「〇〇な客の目線で選んで最後まで」）— AI が本人の代わりに選び続けるモード。次を守る: (1) Artifact の `answers` には**書かない**（偽の回答を作らない） (2) その間に記録する決定には **`decided_by: ai-persona`**（顧客像に沿って選んだ）を付け、`note` に誰の目線で選んだかを 1 行書く (3) 数字・期限など業務の前提を左右する値は AI が決めず、`questions[]` に open で残す（仮置きが要るなら `ai-assumed`） (4) **業務の事実（今どうしているか・誰が何をするか・頻度・現行システムの動き）は必ず本人（またはペルソナ）に聞く。AI が選んでよいのは、聞いた事実の上での書き方と選択肢だけ**。決定の `why` には、本人が言った事実と AI の判断だけを書き、AI が補った事実を混ぜない（補うなら「（AI の推測）」と明記し、`questions[]` に確認を残す） (5) 決定ログ以外で AI が 1 案で決めたモデリングの選択（集約の分け方・境界の切り方・不変条件の選定・自動処理の追加）にも、その要素に `decided_by: ai-persona` を付ける (6) 終わったら、パネル（無ければチャット）に「AI が選んだ決定を確認してください」という質問を 1 本出し、`actions[]` に「AI が選んだ決定の本人確認」を足す。本人未確認の決定は `dmlctl view <file> --view=ai-decided` で一覧できる。本人が確認したら `decided_by: user` に直す
 - **選ばなかった案の `why_not`** — 回答者が理由を言わずに選んだとき、選ばなかった案の `why_not` は**省略してよい**。「回答者は選ばなかった（理由は未確認）」のような定型文や、AI が推測した理由を量産しない（同じ文言の `why_not` が並ぶと意味チェックが指摘する）。理由を聞く価値がある論点だけ、次の質問で聞く
 - **ポイント解説原則** — DDD／EventStorming の専門用語（EVT / CMD / POLICY / AGG / BC / SAME-TX / EVENTUAL-TX / ACL など）が**初出のとき**は、`references/term-glossary.md` を引いて **2 行構成**（1 行目: 他の専門用語に依存しない日常の業務語で 1 文言い切り／2 行目: 今回のドメインから「⚪️が起きたら△△する」形の具体例）で添える。**1 ターンに 1〜2 用語まで**（3 つ以上は問いがぼやけるので絞る）。既出は繰り返さない。NG/OK の例文と噛み砕きパターン（比喩・対比・小さな表での再説明）は `term-glossary.md` §ポイント解説の書き方・§噛み砕きパターンを参照。意思決定の議論では `why`/`why_not` を**業務文脈の言葉**で引き出し、抽象用語（「責務違反」「DDD 的に正しい」等）だけで終わらせない
 - **毎ターン末尾** に `> 迷ったら \`？\` を送ってください`
@@ -209,9 +211,11 @@ scenarios:
 ```
 
 - **scenarios[].next**: 文字列 = 全フロー共通の次／dict = `narratives[].id` ごとの次。省略 = フロー終端
-- **scenarios[].brs[].terminal**: `<narratives[].id>` を指定すると「この brs 分岐が発火したらそのフローはここで終わる」と宣言
+- **scenarios[].brs[].terminal**: `<narratives[].id>` を指定すると「**この分岐をたどった場合、指定したフローはここで終わる**」と宣言。**失敗の分岐（在庫不足など）に `terminal: happy` を書かない** — ハッピーパスがその分岐をたどって途中で終わる（`happy_path_truncated` が検出）。失敗の分岐を描く代替フローの id を書くか、何も書かない
+- **narratives[].via**（v10）: 分岐のあるシナリオで、そのフローがどの分岐をたどるかを `{シナリオ名: 分岐の evt}` で指定する。書かないと先頭の分岐をたどるので、**代替フローには必ず書く**（書かないと代替フローの図がハッピーパスと同じ道になる。`alt_narrative_without_via` が警告）。例と詳細: playbook §12
 - 同一 `ctx` の連続ステップはビルダー側で **1 レーンに併合**され、`ctx` 変化やポリシー遷移は非同期矢印で描画
-- POLICY が `trgs`（複数トリガー join）を持てば **BPMN シンクバー（Σ N）** で表現、`bulk: true` であれば **fanout（× N）** で描画
+- POLICY が `trgs` を持てば、`mode: all` は **BPMN シンクバー（Σ N）**、`mode: any` は **OR の合流**で表現、`bulk: true` であれば **fanout（× N）** で描画
+- 期限（`brs[].after` / `policies[].within` / `policies[].timer`）は ⏱ で、`requires` は「前提」バッジで、`timer.repeat` は繰り返しの印で描かれる
 - 図の HTML 表現詳細は `scripts/RENDER_SPEC.md` §5（ビルド改修時のみ）
 
 ---
@@ -228,15 +232,16 @@ DML は **`docs/eventstorming/<session>.dml.yaml`** 1 ファイルに **YAML 直
 - **キー順 `name → ctx → actor → qry → cmd → evt|brs → agg → rules → errs → pol`** を推奨
 - **`cmd/evt/agg/trg/emits/qry` の値は英語識別子**。日本語補足は `rules[].why` / `errs[].when` / `note` へ
 - **`errs` は `cond` + `err`（ErrorType）+ 任意 `when`**、**`rules` は `rule`（英語の不変条件）+ 任意の `why`**
-- **`contexts[]` の `up`/`dn` は推奨**（schema 上は optional だが、依存方向を明示すると BC マップが立体化する）。**依存なしは空リスト `[]`** を書いて「考慮済み」と示す。`rel` を併記すれば CML リレーション語彙が HTML §6 に描画される。BC 名は `lowercase-with-hyphen`（詳細: playbook §9）
+- **`contexts[]` の `up`/`dn` は推奨**（schema 上は optional だが、依存方向を明示すると BC マップが立体化する）。**依存なしは空リスト `[]`** を書いて「考慮済み」と示す。`rel` を併記すれば、関係の種類（ACL・Conformist など 8 種）がコンテキストマップの矢印に描画される。自社で変えられない外部システムは `external: true`（集約・語彙・サブドメイン分類は不要。破線枠で描かれる）。BC 名は `lowercase-with-hyphen`（詳細: playbook §9）
 - **節目イベントは `scenarios[].pivotal: true`** で宣言（1 モデルに 2〜4 個が目安。詳細: playbook §5）。タイムラインを大きく区切り BC 境界候補の手がかりになる EVT の発火元 scenario に付ける。HTML §3 で ⭐ バッジ＋強調枠で描画
 - **サブドメイン分類は `domains[].subs[]` ＋ `contexts[].sub`**（詳細: playbook §10）。`type` は `CORE_SUBDOMAIN` / `SUPPORTING_SUBDOMAIN` / `GENERIC_SUBDOMAIN`。未分類・CORE 不在・全件 CORE は `subdomain_classification` チェックが検出
 - **`policies` は EVENTUAL-TX 専用**。SAME-TX 分岐は発行元 scenario の `brs` で書く（詳細: playbook §6）
+- **POLICY のガード（いつ起動してよいか）は POLICY 自身の `rules[]`**、機械検査に効かせる条件は同じ POLICY の `requires`。時間で起きる POLICY は `timer`（`after` / `cancel_on` / `repeat`）。**POLICY の CMD に `System` など人でない actor のシナリオを置かない**（モデル検査が「いつでも出せる操作」と読んで偽の反例を出す。人が手で出す経路があるときだけ、人の actor でシナリオを置く。詳細: playbook §6）
 - **副作用専用 POLICY**（通知・メール送信など）は `cmd` 省略可（`trg`/`qry`/`bulk`/`evt` のみ）
 - **POLICY の `cmd` が AGG を変更するなら `agg` を併記する**（scenarios と対称化）。dangling_cmd チェックは `policies[].cmd` も declared として扱う
 - **`qry` は判断材料のみ**（コマンド実装内部のデータは含めない）
 - **`scenarios[].next` / `brs[].terminal` の参照は `dmlctl check --check=flow_chain_resolution` で検証**（typo・存在しない narrative ID を検出）
-- **`decisions[]` は「採用/不採用理由つきの選択肢ログ」**（詳細: playbook §11）。`chosen` は `options[].name` のいずれかと一致し、**採用 option には `adopted: true` を対で付ける**（`chosen` だけで `adopted` を落とすと `decision_chosen_adopted` チェックが弾く）。各 option に `why`（採用なら）または `why_not`（不採用なら）を書く
+- **`decisions[]` は「採用/不採用理由つきの選択肢ログ」**（詳細: playbook §11）。`chosen` は `options[].name` のいずれかと一致させる（`adopted` は任意。`chosen` から導出される。書くなら `chosen` と食い違わせない）。採用案に `why`、不採用案に `why_not`（理由が分からなければ省略してよい）
 
 ---
 
@@ -250,9 +255,10 @@ DML は **`docs/eventstorming/<session>.dml.yaml`** 1 ファイルに **YAML 直
 - **`decisions[]` はフェーズを問わず随時 add する**: フェーズ 1〜5 の途中で決まった選択（イベントを畳む／分ける、境界の引き方、精算の形など）はその場で記録する。フェーズ 6 は棚卸し専用。
 - **`aggregates[]`/`policies[]` を足したら lang にも同時登録**: 所属 BC の `contexts[].lang.aggs`／`lang.pols` にも英→日ラベルを同時登録する（`contexts[].aggs` の軽量名簿とは別物）。集約の `states` も `lang.states` に同時登録する（`CANCELLED` のような状態名は BC をまたいで重なりやすく、`cross_bc_state_name_collision` が警告する。ラベルで区別できる）。漏れは `dmlctl check --check=language_coverage` が検出する。
 - **集約の `events[]` はシナリオから補える**: シナリオの `evt` が集約の `events[]` に無いと `scenario_agg_consistency` が指摘する。手で数えず `dmlctl derive-agg-events <file> --agg=<Name> [--dry-run]` で不足分を足す（`params` は空で入るので、フェーズ 5 で埋める）。
-- **POLICY が起動する CMD へ `next` でつなぐのは、前のシナリオがその POLICY の `trg` を発行するときだけ**: ビルダーは「前の evt → POLICY → `next` のシナリオ」と描くので、`trg` を発行しないシナリオから直結すると「〜が起きたら〜する」という起動条件が図から消える。間に `trg` を発行するシナリオを挟むか、人が起動する経路なら `actor` の違うシナリオに分ける。POLICY とシナリオで同じ CMD を書くなら `evt` / `agg` を揃える（`next_bypasses_policy` / `policy_scenario_overlap` が警告。詳細: playbook §6）。
+- **POLICY が起動する CMD へ `next` でつなぐのは、前のシナリオがその POLICY の `trg` を発行するときだけ**: ビルダーは「前の evt → POLICY → `next` のシナリオ」と描くので、`trg` を発行しないシナリオから直結すると「〜が起きたら〜する」という起動条件が図から消える。間に `trg` を発行するシナリオを挟むか、人が起動する経路なら人の `actor` でシナリオを分ける（行き先が人の actor なら `next_bypasses_policy` は警告しない）。POLICY のガードは POLICY の `rules[]` に書き、POLICY の CMD に人でない actor のシナリオは置かない。人の経路のシナリオを置くなら `evt` / `agg` を POLICY と揃える（`policy_scenario_overlap` が警告。詳細: playbook §6）。
+- **時間が絡む業務は、期限を散文に流さない**: 「〜日以内」「〜までに届かなければ」「毎週〜曜」が出たら、起点の出来事・待つ時間・やめる出来事・繰り返すかを聞き、`policies[].timer` に書く（`within` は最大の遅れ、`timer.after` は最低の待ち。聞き方は session-guide「時間・期限の聞き出し」、書き方は playbook §6）。「どの待ち状態からでも〜で閉じる」は `transitions[].from` に配列を書く。
 
-- **フェーズ 5 で、複数の集約にまたがる決まりは検査できる形でも書く**: 「答え待ちの相談があるあいだは提出できない」のように**他の集約の状態**が出てくる決まりは、`rules` の自然文だけだと何も検査されない。前提なら実行するシナリオ／ポリシーの `requires`（`{agg, in: [状態]}`）、「同時に成り立ってはいけない状態の組」なら `invariants[]`（`kind: safety` の `never`）にも書く。1 つの集約の中の決まりは `transitions`、属性・回数・権限は `rules`（検査されない）に書く。1 つの CMD に分岐が 2 つ以上あるシナリオでは、`brs[].to` で状態を変える分岐の遷移先も書く（書かないとモデル検査が出現順で推測し、外れると偽の反例が出る）。これらに出てくる集約は、生成を `from: NONE` の遷移で書く。詳細: playbook §3「決まりの書き分け」・§8「transitions[] の初期化規約」。
+- **フェーズ 5 で、複数の集約にまたがる決まりは検査できる形でも書く**: 「答え待ちの相談があるあいだは提出できない」のように**他の集約の状態**が出てくる決まりは、`rules` の自然文だけだと何も検査されない。前提なら実行するシナリオ／ポリシーの `requires`（`{agg, in: [状態]}`）、「同時に成り立ってはいけない状態の組」なら `invariants[]`（`kind: safety` の `never`）にも書く。1 つの集約の中の決まりは `transitions`、属性・回数・権限は `rules`（検査されない）に書く。1 つの CMD に分岐が 2 つ以上あるシナリオでは、`brs[].to` で状態を変える分岐の遷移先も書く（書かないとモデル検査が出現順で推測し、外れると偽の反例が出る）。分岐ごとに選ばれる条件が他の集約の状態で決まるなら、`brs[].requires` に書く（モデル検査は前提を満たす分岐だけを選ぶ）。これらに出てくる集約は、生成を `from: NONE` の遷移で書く（モデルの範囲外で生まれる集約は、代わりに `aggregates[].initial` に初期状態を書く）。詳細: playbook §3「決まりの書き分け」・§8「transitions[] の初期化規約」。
 
 **書き出し後の品質チェック（必須）**: 詳細は `references/quality-check.md`。
 
@@ -393,7 +399,7 @@ Markdown 風の散文として書く。bullet (`- foo`) と `**強調**` は HTM
    通知で起きて未反映が 0 件なら（処理済みの回答に対する遅れた通知）、チャットにも何も書かずにターンを終える
 2. **先に質問の列を補充する**（回答者は待たずに次へ進んでいるので、列を空にしないことが最優先）。反映済みで全員が答えた質問は列から外し、深掘りがあれば先頭に、足りなければ独立した質問を後ろに足す
 3. 回答を解釈して DML を dmlctl で更新（build + validate は自動）。`hint: true` の回答は ①会話プロトコルの `？` シグナルとして扱い、DML は変えずに `hint` を付けた質問を新しい qid で列の先頭に出し直す
-4. `eventstorming_build.py <dml> --artifact` → 同じファイルパスで `Artifact` 再公開（開いている画面のモデル部分が更新される。質問エリアの入力途中の内容は保たれる）
+4. `eventstorming_build.py <dml> --artifact` → 同じファイルパスで `Artifact` 再公開（dmlctl の書き込みは、`<session>-artifact.html` が既にあれば自動でそれも作り直し「Artifact を再公開してください」と出す。**その表示が出たら、そのターンのうちに再公開する**）（開いている画面のモデル部分が更新される。質問エリアの入力途中の内容は保たれる）
 5. 反映した qid を `grill/progress.reflected` に `summary` つきで書く（ヒント要求の qid も、応答したら書く）。`at` は**反映した時刻**（回答の `at` 以降）にする。2 と 5 は `batch` で 1 回にまとめてよい
 6. **コメントへの返信は、確認の質問を出したとき（食い違い・選び直しの影響が大きいとき）だけ**。通常の反映は反映エリアの `summary` で伝わるので返信しない（毎回返すとスレッドが「返信待ち」の印で埋まるだけで、読み手の役に立たない）
 7. **ターンを終える前に、必ず 1 の `grill_pending.py` をもう一度回す**。exit 1 なら 1 に戻る（パネルは連続回答の通知を 1 回にまとめるので、後から届いた分は通知されないことがある。ここを抜かすと、パネルが「反映中」のまま回り続ける）
@@ -402,7 +408,7 @@ Markdown 風の散文として書く。bullet (`- foo`) と `**強調**` は HTM
 **選び直された回答を反映するとき**（パネルの「これまでの回答」から選び直すと、反映済みの qid に新しい回答が `rev`（版）と `prev`（前の回答）つきで届く）:
 
 1. 該当する `decisions[]` を探す（`affects[]` と `options` のラベルが手がかり）
-2. 採用案が変わるなら `chosen` と `adopted` を付け替える。前の採用案には `why_not` に「回答の選び直しで不採用（前→後）」と書く。**decision を消さない**（理由の履歴が残らなくなる）
+2. 採用案が変わるなら `chosen` と `adopted` を付け替える。選び直しの履歴は decision の `note` に「選び直し: 前 → 後（日付）」と書く（`why_not` に定型文を書かない。理由を言われたときだけ `why_not` に書く）。**decision を消さない**（理由の履歴が残らなくなる）
 3. 前の回答から派生したシナリオ・ルール・ポリシー・ラベルを `dmlctl refs` で洗い出して直す
 4. 後続の決定が前の回答に依存していたら、**黙って書き換えず、確認の質問を列の先頭に出す**（「食い違ったら」の規則と同じ）。シナリオを複数消すなど変更が大きいときは、先に `summary` に「この選び直しで変わるもの」を書き、確認を取ってから反映する
 5. `grill/progress.reflected[qid]` を `{"at": <反映時刻>, "summary": "選び直しを反映: 〇〇 → △△"}` で上書きする（差分を `summary` に残すのが、反映を取り消したくなったときの最低限の手がかり）

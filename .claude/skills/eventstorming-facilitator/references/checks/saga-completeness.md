@@ -68,11 +68,15 @@ policies を読み、各フローの **Saga が完結しているか** を評価
 
 ## POLICY のガード条件はどこに書くか（正典は playbook §6）
 
-policy schema には `rules[]` が無いため、「この POLICY を skip すべき業務条件」は
-**policy の `note` に簡潔に書きつつ、policy が起動する CMD を実行する SCENARIO の `rules[]` /
-`errs[]` にガードを書く**。このルールと `bulk:true` 暴発リスクの典型例
+POLICY のガード（起動してよい／起動しない業務条件）は **POLICY 自身の `rules[]`**（自然文）に書き、
+機械検査に効かせる条件は同じ POLICY の `requires` にも書く（v10）。`bulk:true` 暴発リスクの典型例
 （`NotifyParticipantsOnEventCancelled` → `PromoteOnCancelled` 連鎖）・YAML の書き方は
-**[`../ddd-playbook.md`](../ddd-playbook.md) §6 ポリシー**が正典。
+**[`../ddd-playbook.md`](../ddd-playbook.md) §6 ポリシー**が正典。旧来の書き方（起動される SCENARIO の
+`rules[]` にガード）が残っていても指摘しないが、その SCENARIO の actor が System など人でないなら
+「POLICY の `rules[]` へ移す」を提案する。
+
+時間で起きる POLICY（`timer`）は、`cancel_on`（止める出来事）が業務上漏れていないか、`repeat: true` に
+止まる条件（`cancel_on` か `requires`）があるかを確認する。
 
 LLM レビューでは「`bulk:true` policy が連鎖させる evt が、他 policy の trg と一致する」ケースで
-ガード rule/errs の有無を必ず確認する。
+ガード（POLICY の `rules` / `requires`）の有無を必ず確認する。
