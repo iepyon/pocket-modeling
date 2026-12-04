@@ -65,14 +65,17 @@ class GenerateTest(unittest.TestCase):
         self.assertIn('inbox.union(Set("Stock.Reserve"))', q)
         self.assertNotIn('fired.contains("ReserveOnPlaced")', q)  # 1 回きりの発火ではない
 
-    def test_all_mode_policy_fires_once_when_all_events_seen(self):
+    def test_all_mode_policy_fires_when_every_event_token_is_pending(self):
         m = model()
         m["policies"].append({"name": "ReserveWhenBoth", "ctx": "s", "agg": "Stock", "cmd": "Reserve",
                               "trgs": {"evts": ["OrderPlaced", "StockOpened"], "mode": "all"}})
         q = generate(m)
-        self.assertIn('(emitted.contains("OrderPlaced") and emitted.contains("StockOpened"))', q)
-        self.assertIn('not(fired.contains("ReserveWhenBoth"))', q)
-        self.assertNotIn('Set("ReserveOnPlaced", "ReserveWhenBoth")', q)  # all は pend に入れない
+        # EVT ごとの札を pend に入れ、すべて揃ったら発火して札を取り除く（2 周目にも発火する）
+        self.assertIn('pend.union(Set("ReserveOnPlaced", "ReserveWhenBoth@OrderPlaced"))', q)
+        self.assertIn('pend.union(Set("ReserveWhenBoth@StockOpened"))', q)
+        self.assertIn('pend.contains("ReserveWhenBoth@OrderPlaced"), pend.contains("ReserveWhenBoth@StockOpened")', q)
+        self.assertIn('pend.exclude(Set("ReserveWhenBoth@OrderPlaced", "ReserveWhenBoth@StockOpened"))', q)
+        self.assertNotIn("fired", q)
 
     def test_any_mode_policy_uses_pend_for_each_event(self):
         m = model()
@@ -348,7 +351,7 @@ class ProcessHandlingTest(unittest.TestCase):
         pidfile = self.d / "grandchild"
         exe = fake_quint(self.d, PROGRESS + f'setsid sleep 30 & echo $! > {pidfile}\nexec sleep 30\n')
         try:
-            r = run_tlc([str(exe)], self.qnt, "inv", "step", timeout=1, grace=0.3)
+            r = run_tlc([str(exe)], self.qnt, "inv", "step", timeout=0.3, grace=0.3)
             self.assertEqual((r.status, r.depth), ("timeout", 5))  # 途中までの出力から深さを読む
         finally:
             if pidfile.exists():
@@ -363,12 +366,12 @@ class ProcessHandlingTest(unittest.TestCase):
             raise KeyboardInterrupt
 
         old = signal.signal(signal.SIGALRM, interrupt)
-        signal.alarm(1)
+        signal.setitimer(signal.ITIMER_REAL, 0.3)
         try:
             with self.assertRaises(KeyboardInterrupt):
                 run_tlc([str(exe)], self.qnt, "inv", "step", timeout=30, grace=2)
         finally:
-            signal.alarm(0)
+            signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, old)
         time.sleep(0.2)
         pids = [int(x) for x in pidfile.read_text().split()]
@@ -384,7 +387,7 @@ class ProcessHandlingTest(unittest.TestCase):
     def run_sim_with(self, body: str) -> tuple[int, list[str]]:
         log = self.d / "calls"
         exe = fake_quint(self.d, f'echo "$@" >> {log}\n' + body)
-        rc = run_sim([str(exe)], self.qnt, "inv", "step", [], "auto")
+        rc, self.used = run_sim([str(exe)], self.qnt, "inv", "step", [], "auto")
         return rc, log.read_text().splitlines()
 
     def test_run_sim_falls_back_only_when_fetch_fails(self):
@@ -392,6 +395,7 @@ class ProcessHandlingTest(unittest.TestCase):
                                       'echo "[ok] No violation found"\n')
         self.assertEqual(rc, 0)
         self.assertEqual([c.split()[-1] for c in calls], ["--backend=rust", "--backend=typescript"])
+        self.assertEqual(self.used, "typescript")  # 次の検査は最初から TypeScript で走らせる
 
     def test_run_sim_keeps_rust_violation_mentioning_evaluator(self):
         # 指摘: 出力に "evaluator" を含むだけの本物の違反まで捨てて TypeScript でやり直していた
