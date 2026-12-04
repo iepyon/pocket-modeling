@@ -52,8 +52,8 @@
 session:
   id: claims-20261204
   domain: 自動車保険の保険金請求
-  phase: '6'
-  status: Phase 6 完了
+  phase: '7'
+  status: Phase 7 完了（構造・意味チェック・モデル検査済み）
   started_at: 2026-12-04T10:10
   html_link: ../../dist/eventstorming/claims-20261204.html
   goal: 自動車保険（車両・対物の物損）の保険金請求について、事故受付から支払いまでの流れと、書類の提出期限・督促・法定の支払期限（請求完了から30日、照会時の延長）・時効の扱いをモデルにし、請求管理システム入れ替えの要件の土台にする。支払期限の超過（遅延利息）をなくすことが最優先
@@ -352,6 +352,7 @@ contexts:
     sub: claim-reception
     aggs:
       - Accident
+    description: "**境界の理由**: 事故受付センターは支払部門と別組織で24時間受ける。ここでの「受付」は事故の連絡を受けた日。\n\n- 含むもの: 事故の受付\n"
   - name: claim-handling
     label_ja: 請求対応
     lang:
@@ -375,6 +376,7 @@ contexts:
         StartPaymentDeadline: 支払期限の計時を始める
         ResolvePaymentDeadline: 支払期限の見張りを終える
         SettleClaim: 請求を支払済みにする
+        AccrueLateInterest: 遅延利息を計上する
       evts:
         HandlerAssigned: 担当者が割り当てられた
         DocumentRequestSent: 必要書類が案内された
@@ -394,6 +396,7 @@ contexts:
         PaymentDeadlineStarted: 支払期限の計時が始まった
         PaymentDeadlineResolved: 支払期限の見張りが終わった
         ClaimSettled: 請求が支払済みになった
+        LateInterestAccrued: 遅延利息が計上された
       pols:
         StartDocumentTimerOnRequest: 案内したら提出期限を見張る
         StartDocumentTimerOnReturn: 差し戻したら返送期限を見張る
@@ -409,11 +412,12 @@ contexts:
         ResolvePaymentDeadlineOnDecision: 支払うか支払わないと決めたら見張りを終える
         SettleClaimOnPaid: 振り込んだら請求を支払済みにする
         HoldOnThirdOverdue: 督促2回の後も期限が切れたら保留にする
+        AccrueLateInterestOnDeadlineExceeded: 期限を過ぎたら遅延利息を計上する
       aggs:
         Claim: 保険金請求
         PaymentDeadline: 支払期限
       states:
-        REGISTERED: 担当割当済み
+        ASSIGNED: 担当割当済み
         AWAITING_DOCUMENTS: 書類待ち
         DOCUMENTS_RETURNED: 差し戻し中
         REMINDED_ONCE: 督促1回済み
@@ -467,6 +471,7 @@ contexts:
     sub: loss-adjustment
     aggs:
       - Assessment
+    description: "**境界の理由**: アジャスターが修理工場と向き合う仕事で、協定は工場ごと・追加ありと請求とは別の単位で動く。\n\n- 含むもの: 損害の確認、修理金額の協定、警察・鑑定への照会\n"
   - name: payment
     label_ja: 支払
     lang:
@@ -480,7 +485,6 @@ contexts:
         ExecutePayment: 保険金を振り込む
         DenyClaim: 支払わないと決める
         ApproveHighValuePayment: 高額の支払いを承認する
-        AccrueLateInterest: 遅延利息を上乗せする
         CancelPayment: 支払いを止める
       evts:
         PaymentDetermined: 支払額が確定した
@@ -488,10 +492,8 @@ contexts:
         PaymentApproved: 支払いが承認された
         InsurancePaid: 保険金が支払われた
         ClaimDenied: 支払わないと決まった
-        LateInterestAccrued: 遅延利息が上乗せされた
         PaymentCancelled: 支払いが止められた
       pols:
-        AccrueLateInterestOnDeadlineExceeded: 期限を過ぎたら遅延利息を上乗せする
         PromptPaymentWhenReady: 書類と協定がそろったら支払額の確定を促す
         ExecutePaymentOnApproved: 承認されたら振り込む
         CancelPaymentOnDenial: 支払わないと決まったら支払いを止める
@@ -512,6 +514,7 @@ contexts:
     sub: disbursement
     aggs:
       - Payment
+    description: "**境界の理由**: 支払額の確定・承認・振込バッチ（月水金）・遅延利息の上乗せ。振込の締めが支払期限に効く。\n\n- 含むもの: 支払額の確定、課長承認、振込、支払いの取消、遅延利息\n"
 scenarios:
   - name: 受付担当が事故を受け付ける
     ctx: claim-intake
@@ -671,7 +674,7 @@ scenarios:
       - cond: 支払も延長もされずに期限を過ぎた
         after: 請求完了日から30日
         evt: PaymentDeadlineExceeded
-        next: システムが遅延利息を上乗せする
+        next: システムが遅延利息を計上する
         to: EXCEEDED
     agg: PaymentDeadline
     note: タイマー。延長されたら延長後の期限で見張り直す
@@ -695,6 +698,8 @@ scenarios:
     rules:
       - rule: Payment can be determined only after the claim is completed and the repair cost is agreed
         why: D5
+      - rule: Accrued late interest on the payment deadline is added to the payment amount
+        why: D7。期限超過が確定前に起きても漏らさない
   - name: 支払担当者が支払いを承認する
     ctx: payment
     actor: ClaimHandler
@@ -762,16 +767,17 @@ scenarios:
     evt: PaymentApproved
     next: システムが保険金を振り込む
     agg: Payment
-  - name: システムが遅延利息を上乗せする
-    ctx: payment
+  - name: システムが遅延利息を計上する
+    ctx: claim-handling
     actor: System
     cmd: AccrueLateInterest
     evt: LateInterestAccrued
-    agg: Payment
+    agg: PaymentDeadline
     requires:
       - agg: PaymentDeadline
         in:
           - EXCEEDED
+    note: 利息は支払額の確定前に期限を過ぎることもあるので支払ではなく支払期限に積む。支払額の確定時に上乗せする（意味チェックの指摘で移動）
   - name: システムが時効で請求を閉じる
     ctx: claim-handling
     actor: System
@@ -865,12 +871,12 @@ policies:
     within: 当日中
     note: 副作用のみ。担当者と課長の両方に知らせる
   - name: AccrueLateInterestOnDeadlineExceeded
-    ctx: payment
+    ctx: claim-handling
     trg: PaymentDeadlineExceeded
     cmd: AccrueLateInterest
     evt: LateInterestAccrued
     within: 超過の翌営業日
-    agg: Payment
+    agg: PaymentDeadline
     requires:
       - agg: PaymentDeadline
         in:
@@ -1012,7 +1018,7 @@ aggregates:
       - 督促は2回まで。2回目の督促の期限も切れたら自動で保留にする（D6・選び直し）
       - 保留中でも打ち切らない。閉じるのは時効の完成だけ（D2）
     states:
-      - REGISTERED
+      - ASSIGNED
       - AWAITING_DOCUMENTS
       - DOCUMENTS_RETURNED
       - REMINDED_ONCE
@@ -1024,9 +1030,9 @@ aggregates:
       - CLOSED_BY_LIMITATION
     transitions:
       - from: NONE
-        to: REGISTERED
+        to: ASSIGNED
         via: AssignHandler
-      - from: REGISTERED
+      - from: ASSIGNED
         to: AWAITING_DOCUMENTS
         via: SendDocumentRequest
       - from: AWAITING_DOCUMENTS
@@ -1201,6 +1207,14 @@ aggregates:
           - name: dueDate
             type: date
       - name: PaymentDeadlineResolved
+      - name: LateInterestAccrued
+        params:
+          - name: claimId
+            type: ClaimId
+          - name: overdueDays
+            type: int
+          - name: lateInterest
+            type: Money
     attrs:
       - name: claimId
         type: ClaimId
@@ -1263,7 +1277,8 @@ aggregates:
     background: 500万円を超える支払いは課長承認。遅延利息は今は手計算で誤りがある
     constraints:
       - 支払額の確定は書類がそろい修理金額が協定済みのときだけ（D5）
-      - 支払期限を過ぎていれば遅延利息を上乗せして払う（D7）
+      - 支払期限に計上された遅延利息を支払額に上乗せして払う（D7）
+      - 振込バッチに乗る前なら支払いを止められる（D14）
     states:
       - DETERMINED
       - APPROVAL_PENDING
@@ -1308,14 +1323,6 @@ aggregates:
             type: Money
           - name: paidAt
             type: date
-      - name: LateInterestAccrued
-        params:
-          - name: paymentId
-            type: PaymentId
-          - name: overdueDays
-            type: int
-          - name: lateInterest
-            type: Money
       - name: PaymentCancelled
     attrs:
       - name: paymentId
@@ -1370,7 +1377,7 @@ invariants:
           - PAID
       - agg: Claim
         in:
-          - REGISTERED
+          - ASSIGNED
           - AWAITING_DOCUMENTS
           - DOCUMENTS_RETURNED
           - REMINDED_ONCE
