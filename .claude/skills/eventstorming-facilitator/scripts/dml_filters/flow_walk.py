@@ -37,6 +37,20 @@ def pick_active_branch(sc: dict, flow_id: str, via: dict | None = None) -> dict 
     return brs[0] if isinstance(brs[0], dict) else None
 
 
+def via_rejection(sc: dict, via: dict | None) -> dict | None:
+    """`narratives[].via` がこのシナリオに errs[].err（断られる理由）を指定していれば、その err を返す。
+
+    「この流れでは、この操作は断られる」を描くための書き方（S1 T37: 受付済みの患者の取消は断る）。
+    フローはその操作で終わる（EVT を出さない）。"""
+    if not isinstance(via, dict) or sc.get("name") not in via:
+        return None
+    want = via[sc["name"]]
+    for e in sc.get("errs") or []:
+        if isinstance(e, dict) and e.get("err") == want:
+            return e
+    return None
+
+
 def index_policies_by_trg(model: dict) -> dict[str, list[dict]]:
     """evt 名 → その evt をトリガー（trg / trgs.evts）とする policy のリスト。"""
     idx: dict[str, list[dict]] = {}

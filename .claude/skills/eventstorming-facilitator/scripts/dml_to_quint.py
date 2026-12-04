@@ -1193,8 +1193,9 @@ class Gen:
         g = self.groups
         step_acts = g["sys"] + g["env"] + g["auto_step"]
         live_sys = g["sys"] + g["auto_live"]
-        # liveness の優先順位: 即時の自動処理（POLICY の発火・配送）と人でない actor の自発操作は人の操作より
-        # 先に行う。タイマーの満了は「いつか必ず・時刻は不明」なので人の操作と順不同（人が期限より先に動ける）
+        # liveness の順序（既定 stepLive）: 人でない actor の自発操作だけを先に行い、配送・POLICY の発火・
+        # タイマーの満了・人の操作は順不同（配送の前に人が割り込む競合・期限より先に人が動く経路も探索する）。
+        # --instant-first（stepInstant）: 即時の配送・発火も人の操作より先に済ませる（状態は減るが競合は見ない）
         inst = [n for n in live_sys if n not in self.timer_acts]
         later = [n for n in g["sys"] if n in self.timer_acts]
         unchanged = ", ".join(f"{v}' = {v}" for v in self.vars)
@@ -1213,7 +1214,9 @@ class Gen:
             sys_en = qor([f"en_{n}" for n in live_sys])
             inst_en = qor([f"en_{n}" for n in inst])
             env_en = qor([f"en_{n}" for n in g["env"]])
-            return h + [f"  val sysEnabled = {sys_en}", f"  val instEnabled = {inst_en}", f"  val envEnabled = {env_en}"]
+            auto_en = qor([f"en_{n}" for n in g["auto_live"]])
+            return h + [f"  val sysEnabled = {sys_en}", f"  val instEnabled = {inst_en}", f"  val autoEnabled = {auto_en}",
+                        f"  val envEnabled = {env_en}"]
 
         def scheduler(name: str, sys_extra: str = "", other_extra: str = "") -> list[str]:
             """優先スケジューラ（システム遷移 → 利用者操作 → 停止）。extra は各枝に足す代入。"""
@@ -1233,24 +1236,32 @@ class Gen:
         out = ["// 自動生成: scripts/dml_to_quint.py（手で編集しない）", *head(MODULE, [], [])]
         # アクションが 1 つも無いモデルでも変数を代入する（Quint は代入の無い遷移を受け付けない）
         out += ["  action step = any {", *self.items(step_acts or [f"all {{ {unchanged} }}"]), "  }", ""]
-        # liveness 用（既定）: 即時の自動処理 → なければ人の操作とタイマー満了を順不同で → どれもなければ停止。
-        # 人がタイマーより先に動く経路（期限内の取り消し・受け取り）も探索する
         none = f"all {{ false, {unchanged} }}"
-        inst_any = "any { " + ", ".join(inst) + " }" if inst else none
-        rest = later + g["env"]
-        rest_any = "any { " + ", ".join(rest) + " }" if rest else none
+        stutter = f"all {{ not(sysEnabled), not(envEnabled), {unchanged} }}"
+
+        def anyof(acts: list[str]) -> str:
+            return "any { " + ", ".join(acts) + " }" if acts else none
+
+        # liveness 用（既定）: 人でない actor の自発操作 → なければ配送・発火・タイマー・人の操作を順不同で →
+        # どれもなければ停止
         out += [
             "  action stepLive = any {",
-            f"    all {{ instEnabled, {inst_any} }},",
-            f"    all {{ not(instEnabled), {rest_any} }},",
-            f"    all {{ not(sysEnabled), not(envEnabled), {unchanged} }}",
+            f"    all {{ autoEnabled, {anyof(g['auto_live'])} }},",
+            f"    all {{ not(autoEnabled), {anyof(g['sys'] + g['env'])} }},",
+            f"    {stutter}",
             "  }",
             "",
         ]
-        # liveness 用（--races）: 優先順位なし。配送中に人の操作が割り込む競合も探索する
-        every = live_sys + g["env"]
-        out += ["  action stepRace = any {", *self.items(every + [f"all {{ not(sysEnabled), not(envEnabled), {unchanged} }}"]),
-                "  }", ""]
+        # liveness 用（--instant-first）: 即時の自動処理と人でない actor の自発操作 → なければ人の操作と
+        # タイマー満了を順不同で → どれもなければ停止
+        out += [
+            "  action stepInstant = any {",
+            f"    all {{ instEnabled, {anyof(inst)} }},",
+            f"    all {{ not(instEnabled), {anyof(later + g['env'])} }},",
+            f"    {stutter}",
+            "  }",
+            "",
+        ]
 
         safeties, quiets = [], []
         reach: dict[tuple[str, tuple[str, ...]], list[str]] = {}
@@ -1740,23 +1751,26 @@ def liveness_checkable(gen: Gen) -> bool:
     return True
 
 
-def live_step(races: bool) -> str:
-    return "stepRace" if races else "stepLive"
+def live_step(instant_first: bool) -> str:
+    return "stepInstant" if instant_first else "stepLive"
 
 
-def live_schedule_note(gen: Gen, races: bool) -> str:
+def live_schedule_note(gen: Gen, instant_first: bool) -> str:
     """liveness（静止検査）が探索する順序の前提を 1 行で（何を見ていないかを読み違えないため）。"""
-    if races:
-        return ("ℹ liveness の順序（--races）: 配送・自動処理・タイマー満了・人の操作をすべて順不同に探索する"
-                "（配送の前に人の操作が割り込む競合も含む。状態数は safety 並みに増える）")
-    head = "ℹ liveness の順序: 即時の自動処理（POLICY の発火・配送）"
+    if not instant_first:
+        note = ("ℹ liveness の順序: 配送・自動処理の発火・タイマーの満了・人の操作は順不同（配送の前に人の操作が"
+                "割り込む競合も、期限より先に人が動く経路も探索する）")
+        if gen.groups["auto_live"]:
+            note += "。人でない actor の自発操作は、受け付けられるようになったら人の操作より先に起きる前提"
+        return note
+    head = "ℹ liveness の順序（--instant-first）: 即時の自動処理（POLICY の発火・配送）"
     if gen.groups["auto_live"]:
         head += "と人でない actor の自発操作"
     head += "は次の人の操作より先に済む前提"
     if gen.m.timers:
-        head += "。タイマーの満了は時刻が分からないので人の操作と順不同（人が期限より先に動く経路も探索する）"
+        head += "。タイマーの満了は人の操作と順不同"
     return head + ("。即時の配送が済む前に人の操作が割り込む競合（例: 自動処理が状態を進める前の取り消し）は"
-                   "この検査では見ていない — 見るには --races")
+                   "この検査では見ていない — 見るには --instant-first を外す")
 
 
 def check_loop(quint: list[str], qnt: Path, gen: Gen, timeout: int) -> int:
@@ -1792,7 +1806,7 @@ RESULT_TEXT = {"ok": "網羅して違反なし", "violated": "反例あり", "bo
 
 
 def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: int, do_reach: bool,
-          first: bool = False, races: bool = False) -> int:
+          first: bool = False, instant_first: bool = False) -> int:
     """TLC で網羅検査し、不変条件ごとの合否を gen.check_summary に残す（main が JSON に書く）。"""
     results: dict[str, dict] = {}
     for name, _ in gen.safety:
@@ -1800,7 +1814,7 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
     for name, *_ in gen.liveness:
         results[name] = {"name": name, "kind": "liveness", "result": "unchecked", "detail": ""}
     state = {"rc": 0, "error": False, "incomplete": [], "timeouts": 0}
-    gen.live_order = "races" if races else "instant-first"
+    gen.live_order = "instant-first" if instant_first else "interleaved"
     seen: list[dict[str, str]] = []  # 反例に出てきた状態（到達確認を TLC なしで済ませるのに使う）
 
     def mark(names, result: str, detail: str) -> None:
@@ -1851,8 +1865,8 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
         return _finish(gen, results, state, 2)
     if gen.liveness:
         if liveness_checkable(gen):
-            print(live_schedule_note(gen, races), flush=True)
-            if not run_group("liveness（静止検査）", [n for n, *_ in gen.liveness], live_step(races), "allQuiescent",
+            print(live_schedule_note(gen, instant_first), flush=True)
+            if not run_group("liveness（静止検査）", [n for n, *_ in gen.liveness], live_step(instant_first), "allQuiescent",
                              report_quiet, broken_liveness):
                 return _finish(gen, results, state, 2)
             code = check_loop(quint, qnt, gen, timeout)
@@ -1944,8 +1958,8 @@ def _finish(gen: Gen, results: dict[str, dict], state: dict, rc: int) -> int:
         "checked_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
         "overall": overall, "summary": summary, "invariants": rows,
     }
-    if gen.liveness:  # liveness が探索した順序（instant-first: 即時の配送は人の操作より先 / races: 順不同）
-        gen.check_summary["liveness_order"] = getattr(gen, "live_order", "instant-first")
+    if gen.liveness:  # liveness が探索した順序（interleaved: 配送と人の操作は順不同 / instant-first: 配送が先）
+        gen.check_summary["liveness_order"] = getattr(gen, "live_order", "interleaved")
     if gen.m.multi:
         gen.check_summary["instances"] = {a: gen.m.inst[a] for a in sorted(gen.m.multi)}
     return rc
@@ -1996,8 +2010,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-reach", action="store_true", help="--check で到達確認を省く")
     ap.add_argument("--first", action="store_true",
                     help="--check で最初の反例で止める（既定は、破れた不変条件を除いて残りも検査し、合否一覧を出す）")
-    ap.add_argument("--races", action="store_true",
-                    help="liveness で、即時の配送より先に人の操作が割り込む順序も探索する（遅くなる）")
+    ap.add_argument("--instant-first", action="store_true",
+                    help="liveness で、即時の配送・自動処理を人の操作より先に済ませる（状態は減るが、配送と人の操作の競合を見ない）")
     ap.add_argument("--json", help="--check の結果の要約の書き出し先（省略時 <.qnt と同じフォルダ>/<name>.check.json）")
     ap.add_argument("--run", action="store_true", help="quint run（ランダム検査）で safety / liveness を検査する")
     ap.add_argument("--backend", choices=BACKENDS, default="auto", help="--run の評価器")
@@ -2042,11 +2056,11 @@ def main(argv: list[str] | None = None) -> int:
     rc = 0
     if args.check:
         rc = check(quint, out, gen, args.timeout, args.reach_timeout, not args.no_reach, first=args.first,
-                   races=args.races)
+                   instant_first=args.instant_first)
         write_summary(json_path, gen.check_summary)
     jobs = [("safety（step 上の allInvariants）", "allInvariants", "step")]
     if (args.run or args.verify) and liveness_checkable(gen):
-        step = live_step(args.races)
+        step = live_step(args.instant_first)
         jobs.append((f"liveness（{step} 上の allQuiescent）", "allQuiescent", step))
     backend = args.backend
     for label, inv_name, step in jobs:

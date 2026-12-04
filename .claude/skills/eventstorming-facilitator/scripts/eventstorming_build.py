@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from dml_filters.checks import language_coverage
-from dml_filters.flow_walk import index_policies_by_trg, narrative_via, pick_active_branch
+from dml_filters.flow_walk import index_policies_by_trg, narrative_via, pick_active_branch, via_rejection
 from dml_filters.shared import external_contexts, from_states, policies_exclusive, to_list
 
 try:
@@ -55,6 +55,7 @@ KIND_LABEL = {
     "policy": "Policy",
     "readmodel": "Read Model",
     "gateway": "分岐 X",
+    "rejected": "断られる",
 }
 # アクター名が `System` のシナリオでは actor 付箋を省略して図のノイズを減らす
 # （ポリシー駆動の連鎖は前段のポリシー付箋で文脈が伝わるため）。
@@ -84,6 +85,9 @@ class Note:
     # 付箋の下に並べる小さな印（期限 ⏱・前提・取り消し・繰り返し など）。
     # 要素は (種類, 表示文字列, title 属性)。種類は CSS クラス `nb-<種類>` になる。
     badges: list = field(default_factory=list)
+    # POLICY の付箋で、結果の EVT も引き継ぎ先のシナリオも無い（通知だけ・副作用だけ）。
+    # EVT のみビューで、印を次の無関係な EVT ではなく、きっかけの EVT に付けるために使う
+    no_result: bool = False
 
 
 @dataclass
@@ -302,6 +306,8 @@ def state_label(agg: str | None, state: str, glossary_index: dict[str, str]) -> 
         qualified = glossary_index.get(f"{agg}.{state}")
         if qualified:
             return qualified
+    if state == "NONE" and state not in glossary_index:
+        return "まだ無い"  # transitions[].from の「生成前」の擬似状態（S1: 「来院が NONE のとき」）
     return glossary_index.get(state, state)
 
 
@@ -695,6 +701,8 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                 runs = [x["name"] for x in scenarios_by_cmd.get(pol.get("cmd"), [])] if pol.get("cmd") else []
                 drawn = {k: v for k, v in pol.items() if k != "evt"} if runs else pol
                 pol_notes = _policy_steps_to_notes(drawn, glossary_index, pivotal_evts=pivotal_evts)
+                if not runs and not pol.get("evt"):
+                    pol_notes[0].no_result = True
                 if gateway is not None:
                     pol_notes.insert(0, gateway)
                 pol_ctx = pol.get("ctx", "")
@@ -749,6 +757,25 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                 )
                 break
 
+            rej = via_rejection(sc, via)
+            if rej is not None:
+                # via が errs[].err を指す: この流れではこの操作が断られて終わる（S1 T37）
+                notes = [n for n in _scenario_steps_to_notes(sc, glossary_index, active_br=None,
+                                                             pivotal_evts=pivotal_evts) if n.kind != "event"]
+                rnote = Note(kind="rejected", label=localize(rej.get("err", ""), glossary_index))
+                why = str(rej.get("cond") or "")
+                rnote.badges.append(("err", f"✕ {why}" if why else "✕ 断られる",
+                                     "narratives[].via が errs[].err を指す: この流れではこの操作は断られる"
+                                     + (f"（{rej.get('when')}）" if rej.get("when") else "")))
+                notes.append(rnote)
+                ctx = sc.get("ctx", "")
+                if flow.lanes and ctx == ctx_box[0]:
+                    flow.lanes[-1].notes.extend(notes)
+                else:
+                    _mark_prev_async(flow)
+                    _append_lane(flow, ctx, notes)
+                ctx_box[0] = ctx
+                break
             active_br, how = _choose_branch(sc, flow_id, via)
             n_brs = len([b for b in (sc.get("brs") or []) if isinstance(b, dict)])
             if how == "via-miss":
@@ -1295,8 +1322,19 @@ def _events_only_steps(flow: Flow) -> list[tuple[str, Note, bool, bool]]:
             gap_async = True
             if prev_lane.joins_into_next:
                 gap_join = prev_lane.join_mode or "all"
-        for note in lane.notes:
-            if note.kind != "event":
+        for idx, note in enumerate(lane.notes):
+            if note.kind == "policy" and note.no_result:
+                # 結果の EVT を出さない POLICY（通知だけ・タイマーの通知など）の印は、次の無関係な EVT ではなく
+                # きっかけの EVT（直前）に「↳ POLICY 名: 印」として付ける（S1: リマインドの ⏱ が受付のカードに付いた）
+                own = [b for b in note.badges if b[0].split()[0] in _CARRY_BADGE_KINDS]
+                if steps and own:
+                    side = [(b[0], f"↳ {note.label}: {b[1]}", b[2]) for b in own]
+                    bc, last, ga, gj = steps[-1]
+                    steps[-1] = (bc, replace(last, badges=_merge_badges(last.badges, side)), ga, gj)
+                elif own:
+                    pending.extend(own)
+                continue
+            if note.kind not in ("event", "rejected"):
                 if note.kind == "gateway":
                     pending.append(("gw", "X 前提で分岐", note.label))
                 pending.extend(
@@ -2772,7 +2810,11 @@ def render_invariants(
         if kind == "safety":
             conds = [c for c in (_cond_text(x, glossary_index) for x in inv.get("never") or []) if c]
             kind_html = '<span class="inv-kind is-safety">安全性（safety）</span>'
-            stmt = (" かつ ".join(f"「{esc(c)}」" for c in conds)
+            # 同じ条件を 2 回以上書くのは「別々の 2 件が同時に」（aggregates[].instances）。S1 の OnePromotionPerSlot
+            counted: dict[str, int] = {}
+            for c in conds:
+                counted[c] = counted.get(c, 0) + 1
+            stmt = (" かつ ".join(f"「{esc(c)}」" + (f"が {n} 件同時に" if n > 1 else "") for c, n in counted.items())
                     + ' — <strong>この組み合わせが同時に成り立ってはならない</strong>')
         elif kind == "liveness":
             w = _cond_text(inv.get("when"), glossary_index)

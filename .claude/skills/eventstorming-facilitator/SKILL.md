@@ -212,7 +212,7 @@ scenarios:
 
 - **scenarios[].next**: 文字列 = 全フロー共通の次／dict = `narratives[].id` ごとの次。省略 = フロー終端
 - **scenarios[].brs[].terminal**: `<narratives[].id>` を指定すると「**この分岐をたどった場合、指定したフローはここで終わる**」と宣言。**失敗の分岐（在庫不足など）に `terminal: happy` を書かない** — ハッピーパスがその分岐をたどって途中で終わる（`happy_path_truncated` が検出）。失敗の分岐を描く代替フローの id を書くか、何も書かない
-- **narratives[].via**（v10）: 分岐のあるシナリオで、そのフローがどの分岐をたどるかを `{シナリオ名: 分岐の evt}` で指定する。書かないと先頭の分岐をたどるので、**代替フローには必ず書く**（書かないと代替フローの図がハッピーパスと同じ道になる。`alt_narrative_without_via` が警告）。例と詳細: playbook §12
+- **narratives[].via**（v10）: 分岐のあるシナリオで、そのフローがどの分岐をたどるかを `{シナリオ名: 分岐の evt}` で指定する。書かないと先頭の分岐をたどるので、**代替フローには必ず書く**（書かないと代替フローの図がハッピーパスと同じ道になる。`alt_narrative_without_via` が警告）。**操作が断られる流れ**（例: 受付済みの患者の取消は断る）は、値にそのシナリオの `errs[].err` を書く（図はそこで「断られる」で終わる）。例と詳細: playbook §12
 - 同一 `ctx` の連続ステップはビルダー側で **1 レーンに併合**され、`ctx` 変化やポリシー遷移は非同期矢印で描画
 - POLICY が `trgs` を持てば、`mode: all` は **BPMN シンクバー（Σ N）**、`mode: any` は **OR の合流**で表現、`bulk: true` であれば **fanout（× N）** で描画
 - 期限（`brs[].after` / `policies[].within` / `policies[].timer`）は ⏱ で、`requires` は「前提」バッジで、`timer.repeat` は繰り返しの印で描かれる

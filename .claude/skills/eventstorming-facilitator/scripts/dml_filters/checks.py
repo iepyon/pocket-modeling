@@ -390,12 +390,15 @@ def flow_chain_resolution(model: dict) -> list[Finding]:
                     ))
                     continue
                 br_evts = [b.get("evt") for b in sc.get("brs") or [] if isinstance(b, dict)]
+                err_names = [e.get("err") for e in sc.get("errs") or [] if isinstance(e, dict)]
+                if evt in err_names:
+                    continue  # 「この流れでは断られる」（errs[].err を指す via）
                 if evt not in br_evts:
                     findings.append(Finding(
                         kind="flow_chain_resolution",
                         path=f"narratives[{i}].via",
                         message=(
-                            f"narrative '{nid}' の via '{sname}: {evt}' — '{evt}' はそのシナリオの brs[].evt にありません"
+                            f"narrative '{nid}' の via '{sname}: {evt}' — '{evt}' はそのシナリオの brs[].evt にも errs[].err にもありません"
                             f"（分岐の evt: {', '.join(filter(None, br_evts)) or 'なし'}）"
                         ),
                         slice={"narrative": nid, "scenario": sname, "evt": evt, "branch_evts": br_evts},

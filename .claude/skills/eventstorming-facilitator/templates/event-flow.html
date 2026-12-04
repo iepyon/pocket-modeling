@@ -813,6 +813,13 @@
     }
     .note.gateway .kind { color: #263238; }
     .legend .note-mini.gateway-mini { background: #FFFFFF; border-color: #263238; color: #263238; }
+    /* narratives[].via が errs[].err を指す: この流れでは操作が断られて終わる */
+    .note.rejected {
+      background: #FFEBEE; border: 2px dashed #C62828; color: #B71C1C; overflow-wrap: anywhere;
+      border-radius: 4px; box-shadow: none;
+    }
+    .note.rejected .kind { color: #C62828; }
+    .nb-err     { background: #FFEBEE; color: #B71C1C; border-color: #E57373; }
     /* trgs.mode: any / or = OR 合流（Σ の全部そろったらではない） */
     .sync-bar.or-merge::before { background: repeating-linear-gradient(180deg, #6D4C41 0 8px, transparent 8px 12px); width: 4px; }
     .sync-bar.or-merge.down::after { border-top-color: #6D4C41; }

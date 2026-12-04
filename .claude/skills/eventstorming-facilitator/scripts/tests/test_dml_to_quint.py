@@ -1190,26 +1190,26 @@ def shelve_race_model():
 
 
 class LiveScheduleTest(unittest.TestCase):
-    def test_timer_expiry_is_not_prioritised_over_human_operations(self):
+    def test_deliveries_and_timers_are_not_prioritised_over_human_operations(self):
         q, gen = build(hold_model())
-        live = q.split("action stepLive = any {")[1].split("\n  }")[0]
-        first, second = live.splitlines()[1], live.splitlines()[2]
-        self.assertIn("instEnabled", first)
-        self.assertNotIn("fire_ExpireOnDeadline", first)  # タイマーは優先の枝に無い
-        self.assertIn("fire_PullOnExpiry", first)  # 即時の POLICY は優先のまま
-        self.assertIn("fire_ExpireOnDeadline", second)  # 人の操作と同じ枝（順不同）
-        self.assertIn("issue_1_CancelHold", second)
-        self.assertIn("val sysEnabled = ", q)
+        live = q.split("action stepLive = any {")[1].split("\n  }")[0].splitlines()
+        self.assertIn("autoEnabled", live[1])  # 人でない actor の自発操作だけが先
+        for act in ("fire_ExpireOnDeadline", "fire_PullOnExpiry", "deliver_Book_PullBook_0_0", "issue_1_CancelHold"):
+            self.assertIn(act, live[2])  # 配送・発火・タイマー・人の操作は同じ枝（順不同）
         self.assertIn("en_fire_ExpireOnDeadline", q.split("val sysEnabled = ")[1].split("\n")[0])  # 静止の判定には入る
-        self.assertIn("action stepRace = any {", q)
+        inst = q.split("action stepInstant = any {")[1].split("\n  }")[0].splitlines()
+        self.assertIn("instEnabled", inst[1])
+        self.assertNotIn("fire_ExpireOnDeadline", inst[1])  # --instant-first でもタイマーは優先しない
+        self.assertIn("fire_PullOnExpiry", inst[1])
+        self.assertIn("fire_ExpireOnDeadline", inst[2])
 
     def test_schedule_note(self):
         from dml_to_quint import live_schedule_note
         _, gen = build(hold_model())
-        note = live_schedule_note(gen, False)
-        self.assertIn("タイマーの満了は時刻が分からないので人の操作と順不同", note)
-        self.assertIn("--races", note)
-        self.assertIn("すべて順不同", live_schedule_note(gen, True))
+        self.assertIn("配送の前に人の操作が割り込む競合も", live_schedule_note(gen, False))
+        note = live_schedule_note(gen, True)
+        self.assertIn("タイマーの満了は人の操作と順不同", note)
+        self.assertIn("この検査では見ていない", note)
 
 
 @unittest.skipUnless(os.environ.get("QUINT_BIN") and os.environ.get("QUINT_TLC"),
@@ -1278,24 +1278,42 @@ class SemanticsTlcTest(unittest.TestCase):
     def test_human_can_act_before_a_timer_expires_in_liveness(self):
         # S4-F13: タイマーの満了が人の操作より必ず先に起き、「期限内に取り消す」経路が探索されず、
         # 取り消しで下ろす POLICY を消しても「網羅して違反なし」のままだった
-        self.assertEqual(self.tlc(hold_model(), "allQuiescent", "stepLive")[0].status, "ok")
-        r, gen = self.tlc(hold_model(pull_on_cancel=False), "allQuiescent", "stepLive")
-        self.assertEqual(r.status, "violation")
-        text = "\n".join(report_quiet(r, gen))
-        self.assertIn("EndedHoldLeavesShelf", text)
-        self.assertIn("利用者が取り置きを取り消す", text)
-        self.assertNotIn("ExpireOnDeadline", text)  # 満了より先に取り消している
+        for step in ("stepLive", "stepInstant"):
+            with self.subTest(step):
+                self.assertEqual(self.tlc(hold_model(), "allQuiescent", step)[0].status, "ok")
+                r, gen = self.tlc(hold_model(pull_on_cancel=False), "allQuiescent", step)
+                self.assertEqual(r.status, "violation")
+                text = "\n".join(report_quiet(r, gen))
+                self.assertIn("EndedHoldLeavesShelf", text)
+                self.assertIn("利用者が取り置きを取り消す", text)
+                self.assertNotIn("ExpireOnDeadline", text)  # 満了より先に取り消している
 
-    def test_race_between_delivery_and_human_needs_races(self):
-        # S4-F11: 既定の静止検査は即時の配送を人の操作より先に済ませるので、棚に置く前の取り消しは見ない。
-        # --races（stepRace）ならその競合が反例になる
-        self.assertEqual(self.tlc(shelve_race_model(), "allQuiescent", "stepLive")[0].status, "ok")
-        r, gen = self.tlc(shelve_race_model(), "allQuiescent", "stepRace")
+    def test_race_between_delivery_and_human_is_found(self):
+        # S4-F11: 配送が必ず人の操作より先だと、棚に置く前の取り消しが探索されなかった。
+        # 既定（stepLive）はその競合を反例にする。--instant-first（stepInstant）は見ない
+        r, gen = self.tlc(shelve_race_model(), "allQuiescent", "stepLive")
         self.assertEqual(r.status, "violation")
         text = "\n".join(report_quiet(r, gen))
         self.assertIn("CancelledHoldLeavesShelf", text)
         self.assertIn("Book が ON_HOLD_SHELF でない", text)  # 取り消しで下ろす自動処理が早すぎて拒否された
-        self.assertEqual(self.tlc(hold_model(), "allQuiescent", "stepRace")[0].status, "ok")
+        self.assertEqual(self.tlc(shelve_race_model(), "allQuiescent", "stepInstant")[0].status, "ok")
+
+    def test_s1_close_while_promotion_in_flight_is_found(self):
+        # S1: 休診で閉じる（人の操作）が繰り上げの配送中に割り込み、HELD / ASSIGNING の枠を閉じて
+        # 繰り上げた患者が宙に浮く。配送を優先する順序では 1,613 状態で「違反なし」になっていた
+        import yaml
+        src = Path(__file__).resolve().parents[5] / "docs/eventstorming/eventstorming-20261204-1000.dml.yaml"
+        if not src.exists():
+            self.skipTest("S1 の DML が無い")
+        m = yaml.safe_load(src.read_text(encoding="utf-8"))
+        slot = next(a for a in m["aggregates"] if a["name"] == "Slot")
+        close = next(t for t in slot["transitions"] if t["via"] == "CloseSlotsForAbsence")
+        self.assertEqual(self.tlc(m, "allQuiescent", "stepLive")[0].status, "ok")  # D10 の守り（OPEN / BOOKED だけ）
+        close["from"] = ["OPEN", "BOOKED", "HELD"]  # 守りを外した旧版
+        r, gen = self.tlc(m, "allQuiescent", "stepLive")
+        self.assertEqual(r.status, "violation")
+        self.assertIn("休診", "\n".join(report_quiet(r, gen)))
+        self.assertEqual(self.tlc(m, "allQuiescent", "stepInstant")[0].status, "ok")  # 配送優先では隠れる
 
     def test_check_reports_the_liveness_order(self):
         q, gen = build(hold_model(pull_on_cancel=False))
@@ -1306,7 +1324,7 @@ class SemanticsTlcTest(unittest.TestCase):
             rc = check(self.quint, f, gen, 120, 60, False)
         self.assertEqual(rc, 1, buf.getvalue())
         self.assertIn("ℹ liveness の順序", buf.getvalue())
-        self.assertEqual(gen.check_summary["liveness_order"], "instant-first")
+        self.assertEqual(gen.check_summary["liveness_order"], "interleaved")
 
     def test_each_invariant_gets_its_own_result_and_json(self):
         m = build_pattern("b17_race_cancel_after_reserve")

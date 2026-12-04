@@ -476,7 +476,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 - **`scenarios[].next`** が dict のとき、キーは `narratives[].id` の集合のサブセット。
 - **`scenarios[].brs[].next`** — branch ごとに連鎖を変える時に書く。**`sc.next` より優先**。
 - **`scenarios[].brs[].terminal`** 値は `narratives[].id` のいずれか。意味は「**この分岐をたどった場合、指定したフローはここで終わる**」。`brs[].next` と同時指定は禁止（schema の not 制約）。**`terminal: happy` を失敗の分岐（在庫不足など）に書かない**: ハッピーパスがその分岐をたどってしまい、本線が途中で終わる（構造チェック `happy_path_truncated` が検出）。失敗の分岐は、それを描く代替フローの id（`terminal: alt-out-of-stock`）にするか、何も書かない。
-- **`narratives[].via`**（v10）: フローが分岐のあるシナリオを通るとき、どの分岐をたどるかを `{シナリオ名: 分岐の evt}` で指定する。書かないと**先頭の分岐**をたどるので、代替フロー（分納・期限超過・取消の拒否など）は必ず `via` を書く。
+- **`narratives[].via`**（v10）: フローが分岐のあるシナリオを通るとき、どの分岐をたどるかを `{シナリオ名: 分岐の evt}` で指定する。書かないと**先頭の分岐**をたどるので、代替フロー（分納・期限超過・取消の拒否など）は必ず `via` を書く。値に分岐の evt ではなくそのシナリオの `errs[].err` を書くと、「この流れではこの操作が断られて終わる」を表す（図は命令の後に破線の赤い「断られる」付箋を描いて終わる。flow-causality view は `rejected` を出す）。例: `via: {患者が予約を取り消す: CancellationAfterCheckIn}`。
 
   ```yaml
   narratives:

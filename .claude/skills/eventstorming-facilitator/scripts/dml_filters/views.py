@@ -13,6 +13,7 @@ from typing import Any, Callable
 from .flow_walk import (
     index_policies_by_trg as _index_policies_by_trg,
     pick_active_branch as _pick_active_branch,
+    via_rejection,
 )
 from .shared import policies_exclusive, policy_triggers
 
@@ -259,6 +260,13 @@ def _walk(
         sc = sc_idx.get(current)
         if sc is None:
             steps.append({"step": current, "kind": "unresolved"})
+            break
+        rej = via_rejection(sc, via)
+        if rej is not None:
+            # via が errs[].err を指す: この流れでは操作が断られて終わる（EVT なし）
+            step = _scenario_step(current, sc, None)
+            step["rejected"] = {k: rej.get(k) for k in ("err", "cond", "when") if rej.get(k)}
+            steps.append(step)
             break
         active_br = _pick_active_branch(sc, flow_id, via)
         cur_evt = active_br.get("evt") if active_br else sc.get("evt")

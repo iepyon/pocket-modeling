@@ -82,6 +82,7 @@ narratives:
     entry: 受付スタッフが来院した患者を受け付ける
     via:
       受付スタッフが来院した患者を受け付ける: PatientCheckedIn
+      患者が予約を取り消す: CancellationAfterCheckIn
   - id: alt-phone
     kind: alt
     title: 代替 — 電話で予約する

@@ -185,6 +185,71 @@ class TimerCalendarTest(unittest.TestCase):
         self.assertEqual(validate_dml_text(yaml.safe_dump(m, allow_unicode=True)), [])
 
 
+class S1DisplayFixesTest(unittest.TestCase):
+    """S1 の移行で見つかった表示の問題。"""
+
+    def test_none_state_label(self):
+        self.assertEqual(eb.state_label("Visit", "NONE", {}), "まだ無い")
+        self.assertIn("まだ無い", eb.requires_text([{"agg": "Visit", "in": ["NONE"]}], {}))
+
+    def test_duplicate_never_reads_as_n_instances(self):
+        m = {"aggregates": [{"name": "Entry", "ctx": "c", "instances": 2, "states": ["PROMOTED"]}],
+             "invariants": [{"name": "One", "kind": "safety",
+                             "never": [{"agg": "Entry", "in": ["PROMOTED"]}, {"agg": "Entry", "in": ["PROMOTED"]}]}]}
+        html = build_html(m)
+        self.assertIn("が 2 件同時に", html)
+
+    def test_no_event_policy_badges_stay_on_trigger(self):
+        m = {
+            "narratives": [{"id": "happy", "kind": "happy", "entry": "予約する", "prose": "p"}],
+            "scenarios": [
+                {"name": "予約する", "ctx": "r", "actor": "Patient", "cmd": "Book", "evt": "Booked", "next": "受け付ける"},
+                {"name": "受け付ける", "ctx": "r", "actor": "Clerk", "cmd": "CheckIn", "evt": "CheckedIn"},
+            ],
+            "policies": [{"name": "Remind", "ctx": "r", "trg": "Booked", "timer": {"after": "前日"}}],
+        }
+        steps = eb._events_only_steps(flows_of(m)[0])
+        by = {n.label: [b[1] for b in n.badges] for _, n, _, _ in steps}
+        self.assertTrue(any("Remind" in t and "⏱" in t for t in by["Booked"]))
+        self.assertFalse(any("⏱" in t for t in by["CheckedIn"]))
+
+
+class ViaRejectionTest(unittest.TestCase):
+    """S1 T37: via に errs[].err を書くと「この流れでは断られて終わる」を描く。"""
+
+    def model(self) -> dict:
+        return {
+            "narratives": [
+                {"id": "happy", "kind": "happy", "entry": "受け付ける", "prose": "p"},
+                {"id": "alt", "kind": "alt", "entry": "受け付ける", "prose": "p",
+                 "via": {"取り消す": "CancelAfterCheckIn"}},
+            ],
+            "scenarios": [
+                {"name": "受け付ける", "ctx": "r", "actor": "Clerk", "cmd": "CheckIn", "evt": "CheckedIn",
+                 "next": "取り消す"},
+                {"name": "取り消す", "ctx": "r", "actor": "Patient", "cmd": "Cancel", "evt": "Cancelled",
+                 "errs": [{"cond": "受付済み", "err": "CancelAfterCheckIn"}], "next": "保留する"},
+                {"name": "保留する", "ctx": "r", "actor": "Clerk", "cmd": "Hold", "evt": "Held"},
+            ],
+        }
+
+    def test_flow_ends_with_rejection(self):
+        alt = flows_of(self.model())[1]
+        kinds = [(n.kind, n.label) for lane in alt.lanes for n in lane.notes]
+        self.assertEqual(kinds[-1], ("rejected", "CancelAfterCheckIn"))
+        self.assertNotIn(("event", "Cancelled"), kinds)
+        self.assertNotIn(("event", "Held"), kinds)
+        happy = flows_of(self.model())[0]
+        self.assertIn(("event", "Held"), [(n.kind, n.label) for lane in happy.lanes for n in lane.notes])
+
+    def test_view_and_check_accept_err(self):
+        from dml_filters.checks import flow_chain_resolution
+        from dml_filters.views import flow_causality
+        self.assertEqual(flow_chain_resolution(self.model()), [])
+        steps = flow_causality(self.model())["flows"][1]["steps"]
+        self.assertEqual(steps[-1]["rejected"]["err"], "CancelAfterCheckIn")
+
+
 class InvariantSectionTest(unittest.TestCase):
     def test_safety_and_liveness_in_japanese(self):
         html = build_html(model_with_invariants())
