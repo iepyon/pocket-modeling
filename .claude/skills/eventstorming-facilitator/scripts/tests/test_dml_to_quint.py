@@ -26,7 +26,7 @@ from broken_models import PATTERNS, build_pattern  # noqa: E402
 from dml_filters.checks import invariant_refs  # noqa: E402
 from dml_to_quint import (  # noqa: E402
     EXIT_INCOMPLETE, LOOP_MODULE, MODULE, build, check, check_loop, describe_trace, find_quint, generate, main,
-    parse_tlc, report_safety, run_sim, run_tlc, verdict, verify_cmd,
+    parse_tlc, report_quiet, report_safety, run_sim, run_tlc, verdict, verify_cmd,
 )
 
 
