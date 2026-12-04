@@ -1193,10 +1193,10 @@ class Gen:
         g = self.groups
         step_acts = g["sys"] + g["env"] + g["auto_step"]
         live_sys = g["sys"] + g["auto_live"]
-        # liveness の優先順位: 即時の自動処理（POLICY の発火・配送）だけを人の操作より先に行う。
-        # タイマーの満了と人でない actor の自発操作は「いつか必ず・時刻は不明」なので人の操作と順不同
-        inst = [n for n in g["sys"] if n not in self.timer_acts]
-        later = [n for n in g["sys"] if n in self.timer_acts] + g["auto_live"]
+        # liveness の優先順位: 即時の自動処理（POLICY の発火・配送）と人でない actor の自発操作は人の操作より
+        # 先に行う。タイマーの満了は「いつか必ず・時刻は不明」なので人の操作と順不同（人が期限より先に動ける）
+        inst = [n for n in live_sys if n not in self.timer_acts]
+        later = [n for n in g["sys"] if n in self.timer_acts]
         unchanged = ", ".join(f"{v}' = {v}" for v in self.vars)
 
         def head(module: str, extra_vars: list[str], extra_init: list[str]) -> list[str]:
@@ -1233,8 +1233,8 @@ class Gen:
         out = ["// 自動生成: scripts/dml_to_quint.py（手で編集しない）", *head(MODULE, [], [])]
         # アクションが 1 つも無いモデルでも変数を代入する（Quint は代入の無い遷移を受け付けない）
         out += ["  action step = any {", *self.items(step_acts or [f"all {{ {unchanged} }}"]), "  }", ""]
-        # liveness 用（既定）: 即時の自動処理 → なければ人の操作・タイマー満了・人でない actor の自発操作を
-        # 順不同で → どれもなければ停止。人がタイマーより先に動く経路（期限内の取り消しなど）も探索する
+        # liveness 用（既定）: 即時の自動処理 → なければ人の操作とタイマー満了を順不同で → どれもなければ停止。
+        # 人がタイマーより先に動く経路（期限内の取り消し・受け取り）も探索する
         none = f"all {{ false, {unchanged} }}"
         inst_any = "any { " + ", ".join(inst) + " }" if inst else none
         rest = later + g["env"]
@@ -1749,12 +1749,12 @@ def live_schedule_note(gen: Gen, races: bool) -> str:
     if races:
         return ("ℹ liveness の順序（--races）: 配送・自動処理・タイマー満了・人の操作をすべて順不同に探索する"
                 "（配送の前に人の操作が割り込む競合も含む。状態数は safety 並みに増える）")
-    later = "タイマーの満了" if gen.m.timers else ""
+    head = "ℹ liveness の順序: 即時の自動処理（POLICY の発火・配送）"
     if gen.groups["auto_live"]:
-        later = "・".join(x for x in (later, "人でない actor の自発操作") if x)
-    head = "ℹ liveness の順序: 即時の自動処理（POLICY の発火・配送）は次の人の操作より先に済む前提"
-    if later:
-        head += f"。{later}は時刻が分からないので人の操作と順不同（人が期限より先に動く経路も探索する）"
+        head += "と人でない actor の自発操作"
+    head += "は次の人の操作より先に済む前提"
+    if gen.m.timers:
+        head += "。タイマーの満了は時刻が分からないので人の操作と順不同（人が期限より先に動く経路も探索する）"
     return head + ("。即時の配送が済む前に人の操作が割り込む競合（例: 自動処理が状態を進める前の取り消し）は"
                    "この検査では見ていない — 見るには --races")
 

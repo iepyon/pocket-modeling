@@ -1125,6 +1125,93 @@ def period_model(opener: str = "Scheduler"):
     return m
 
 
+def hold_model(pull_on_cancel: bool = True):
+    """S4（図書館の取り置き）の縮小版。連絡済みの取り置きは 7 日のタイマーで期限切れになり棚から下ろされる。
+    利用者は期限より前に取り消せる。取り消しで下ろす POLICY が無ければ、本は棚に残る。"""
+    m = {
+        "aggregates": [
+            {"name": "Hold", "ctx": "r", "states": ["NOTIFIED", "CANCELLED", "EXPIRED"],
+             "transitions": [{"from": "NONE", "to": "NOTIFIED", "via": "NotifyHold"},
+                             {"from": "NOTIFIED", "to": "CANCELLED", "via": "CancelHold"},
+                             {"from": "NOTIFIED", "to": "EXPIRED", "via": "ExpireHold"}]},
+            {"name": "Book", "ctx": "c", "states": ["ON_HOLD_SHELF", "PULLED"], "initial": "ON_HOLD_SHELF",
+             "transitions": [{"from": "ON_HOLD_SHELF", "to": "PULLED", "via": "PullBook"}]},
+        ],
+        "scenarios": [
+            {"name": "職員が取り置きを連絡する", "ctx": "r", "actor": "Staff", "agg": "Hold", "cmd": "NotifyHold",
+             "evt": "HoldNotified"},
+            {"name": "利用者が取り置きを取り消す", "ctx": "r", "actor": "Patron", "agg": "Hold", "cmd": "CancelHold",
+             "evt": "HoldCancelled"},
+        ],
+        "policies": [
+            {"name": "ExpireOnDeadline", "ctx": "r", "trg": "HoldNotified", "agg": "Hold", "cmd": "ExpireHold",
+             "evt": "HoldExpired", "timer": {"after": "7 開館日", "cancel_on": ["HoldCancelled"]}},
+            {"name": "PullOnExpiry", "ctx": "c", "trg": "HoldExpired", "agg": "Book", "cmd": "PullBook",
+             "evt": "BookPulled"},
+        ],
+        "invariants": [{"name": "EndedHoldLeavesShelf", "kind": "liveness",
+                        "when": {"agg": "Hold", "in": ["CANCELLED", "EXPIRED"]},
+                        "eventually": {"agg": "Book", "in": ["PULLED"]}}],
+    }
+    if pull_on_cancel:
+        m["policies"].append({"name": "PullOnCancel", "ctx": "c", "trg": "HoldCancelled", "agg": "Book",
+                              "cmd": "PullBook", "evt": "BookPulled"})
+    return m
+
+
+def shelve_race_model():
+    """S4-F11 の縮小版。取り置きにすると自動処理が本を棚に置く。取り消しで下ろす自動処理は、本が棚に
+    あるときだけ効く。棚に置く前に取り消されると、あとから棚に置かれた本が残る（配送と人の操作の競合）。"""
+    return {
+        "aggregates": [
+            {"name": "Hold", "ctx": "r", "states": ["PLACED", "CANCELLED"],
+             "transitions": [{"from": "NONE", "to": "PLACED", "via": "PlaceHold"},
+                             {"from": "PLACED", "to": "CANCELLED", "via": "CancelHold"}]},
+            {"name": "Book", "ctx": "c", "states": ["CHECKED_IN", "ON_HOLD_SHELF"], "initial": "CHECKED_IN",
+             "transitions": [{"from": "CHECKED_IN", "to": "ON_HOLD_SHELF", "via": "ShelveBook"},
+                             {"from": "ON_HOLD_SHELF", "to": "CHECKED_IN", "via": "PullBook"}]},
+        ],
+        "scenarios": [
+            {"name": "職員が取り置きにする", "ctx": "r", "actor": "Staff", "agg": "Hold", "cmd": "PlaceHold",
+             "evt": "HoldPlaced"},
+            {"name": "利用者が取り置きを取り消す", "ctx": "r", "actor": "Patron", "agg": "Hold", "cmd": "CancelHold",
+             "evt": "HoldCancelled"},
+        ],
+        "policies": [
+            {"name": "ShelveOnPlaced", "ctx": "c", "trg": "HoldPlaced", "agg": "Book", "cmd": "ShelveBook",
+             "evt": "BookShelved"},
+            {"name": "PullOnCancel", "ctx": "c", "trg": "HoldCancelled", "agg": "Book", "cmd": "PullBook",
+             "evt": "BookPulled", "requires": [{"agg": "Book", "in": ["ON_HOLD_SHELF"]}]},
+        ],
+        "invariants": [{"name": "CancelledHoldLeavesShelf", "kind": "liveness",
+                        "when": {"agg": "Hold", "in": ["CANCELLED"]},
+                        "eventually": {"agg": "Book", "in": ["CHECKED_IN"]}}],
+    }
+
+
+class LiveScheduleTest(unittest.TestCase):
+    def test_timer_expiry_is_not_prioritised_over_human_operations(self):
+        q, gen = build(hold_model())
+        live = q.split("action stepLive = any {")[1].split("\n  }")[0]
+        first, second = live.splitlines()[1], live.splitlines()[2]
+        self.assertIn("instEnabled", first)
+        self.assertNotIn("fire_ExpireOnDeadline", first)  # タイマーは優先の枝に無い
+        self.assertIn("fire_PullOnExpiry", first)  # 即時の POLICY は優先のまま
+        self.assertIn("fire_ExpireOnDeadline", second)  # 人の操作と同じ枝（順不同）
+        self.assertIn("issue_1_CancelHold", second)
+        self.assertIn("val sysEnabled = ", q)
+        self.assertIn("en_fire_ExpireOnDeadline", q.split("val sysEnabled = ")[1].split("\n")[0])  # 静止の判定には入る
+        self.assertIn("action stepRace = any {", q)
+
+    def test_schedule_note(self):
+        from dml_to_quint import live_schedule_note
+        _, gen = build(hold_model())
+        note = live_schedule_note(gen, False)
+        self.assertIn("タイマーの満了は時刻が分からないので人の操作と順不同", note)
+        self.assertIn("--races", note)
+        self.assertIn("すべて順不同", live_schedule_note(gen, True))
+
+
 @unittest.skipUnless(os.environ.get("QUINT_BIN") and os.environ.get("QUINT_TLC"),
                      "QUINT_BIN / QUINT_TLC 未設定のため、変換の扱い（T1・タイマー・合否一覧）の TLC 結合テストは省略")
 class SemanticsTlcTest(unittest.TestCase):
@@ -1187,6 +1274,39 @@ class SemanticsTlcTest(unittest.TestCase):
         text = "\n".join(report_quiet(r, gen))
         self.assertIn("PlacedIsReserved", text)
         self.assertIn("を拒否 — 前提 requires: Period が OPEN でない（いま NONE）", text)  # S3-#10
+
+    def test_human_can_act_before_a_timer_expires_in_liveness(self):
+        # S4-F13: タイマーの満了が人の操作より必ず先に起き、「期限内に取り消す」経路が探索されず、
+        # 取り消しで下ろす POLICY を消しても「網羅して違反なし」のままだった
+        self.assertEqual(self.tlc(hold_model(), "allQuiescent", "stepLive")[0].status, "ok")
+        r, gen = self.tlc(hold_model(pull_on_cancel=False), "allQuiescent", "stepLive")
+        self.assertEqual(r.status, "violation")
+        text = "\n".join(report_quiet(r, gen))
+        self.assertIn("EndedHoldLeavesShelf", text)
+        self.assertIn("利用者が取り置きを取り消す", text)
+        self.assertNotIn("ExpireOnDeadline", text)  # 満了より先に取り消している
+
+    def test_race_between_delivery_and_human_needs_races(self):
+        # S4-F11: 既定の静止検査は即時の配送を人の操作より先に済ませるので、棚に置く前の取り消しは見ない。
+        # --races（stepRace）ならその競合が反例になる
+        self.assertEqual(self.tlc(shelve_race_model(), "allQuiescent", "stepLive")[0].status, "ok")
+        r, gen = self.tlc(shelve_race_model(), "allQuiescent", "stepRace")
+        self.assertEqual(r.status, "violation")
+        text = "\n".join(report_quiet(r, gen))
+        self.assertIn("CancelledHoldLeavesShelf", text)
+        self.assertIn("Book が ON_HOLD_SHELF でない", text)  # 取り消しで下ろす自動処理が早すぎて拒否された
+        self.assertEqual(self.tlc(hold_model(), "allQuiescent", "stepRace")[0].status, "ok")
+
+    def test_check_reports_the_liveness_order(self):
+        q, gen = build(hold_model(pull_on_cancel=False))
+        f = Path(self.tmp.name) / "m.qnt"
+        f.write_text(q, encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = check(self.quint, f, gen, 120, 60, False)
+        self.assertEqual(rc, 1, buf.getvalue())
+        self.assertIn("ℹ liveness の順序", buf.getvalue())
+        self.assertEqual(gen.check_summary["liveness_order"], "instant-first")
 
     def test_each_invariant_gets_its_own_result_and_json(self):
         m = build_pattern("b17_race_cancel_after_reserve")
