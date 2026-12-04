@@ -53,7 +53,7 @@ session:
   id: eventstorming-20261128-0900
   domain: 新規事業の起案（事業計画書の作成・レビュー・承認／AIエージェント前提）
   phase: '7'
-  status: 'Phase 7 完了。構造チェック エラー0（警告1: 基準を定める操作は意図的に流れの外）。意味チェック6観点の所見に対応済み。不変条件5本をQuintのランダム検査にかけ違反なし。未確認事項なし'
+  status: 'Phase 7。Q13 は D42（経営会議に上げるときに計画書が提出済みであることを前提にする）で対応。TLC のモデル検査で別の反例が出たので Q14 として確認中。liveness は網羅して違反なし'
   html_link: ../../dist/eventstorming/eventstorming-20261128-0900.html
   goal: AIエージェントが下書き・レビュー・修正・承認の一次判定まで担い、人（経営会議）は最終判断に集中する形で、新規事業の起案から承認までの流れを設計する。結果は、この流れを支える仕組み（システム・エージェント）づくりに使う
 decisions:
@@ -726,6 +726,22 @@ decisions:
       - label: 今回は決めない
         name: undecided
     topic: 催促しても専門の担当者から答えが出ないときの扱い
+  - id: D42
+    topic: 提出後に計画書を直しているあいだに、直す前の版への一次判定が通ったとき、その判定のまま経営会議に上げてよいか
+    decided_by: user
+    chosen: require-submitted-plan
+    affects:
+      - scenarios.起案者が判定結果を見て経営会議に上げる
+      - invariants.NoPlanChangeWhileUnderExecutiveReview
+    options:
+      - name: require-submitted-plan
+        label: 経営会議に上げるときに、計画書が「提出済み」であることを前提にする
+        adopted: true
+        why: 計画書が修正中に戻っていれば上げられないので、直す前の版への判定のまま経営会議に届くことがない。判定を版に結びつけるより変更が小さい
+      - name: bind-judgment-to-version
+        label: 一次判定を計画書の版に結びつけ、版が変わったら判定をやり直す
+        why_not: 判定に版を持たせる仕組みが要り、変更が大きい。上げる時点で提出済みかを見れば、同じ穴は塞がる
+    note: モデル検査（dmlctl quint --check）の反例（Q13）から決めた。この選択により、不変条件 NoPlanChangeWhileUnderExecutiveReview も残す
 questions:
   - id: Q1
     topic: AIエージェントが機会を提案したあと、人はどう関わって計画書づくりが始まるか
@@ -800,10 +816,16 @@ questions:
     why: 答えが出るまでAIエージェントは止まり、提出もできない（D27・D33）。催促（D38）のあとも答えが出ないと、起案が止まったままになる
     decision_id: D41
   - id: Q13
-    status: open
+    status: closed
     topic: 提出後に計画書を直しているあいだに、直す前の版への一次判定が通ったとき、その判定のまま経営会議に上げてよいか
     why: モデル検査（dmlctl quint --check）で反例が出た。提出 → 修正依頼と一次判定が同時に進む → 修正が先に反映されて計画書が「修正中」に戻る → 古い版への一次判定が「通過」→ 起案者が経営会議に上げる、の 18 手で、不変条件 NoPlanChangeWhileUnderExecutiveReview（審議中に計画書は書き換わらない）が破れる。直し方の候補は (a) 経営会議に上げる操作に「計画書が提出済み」の前提（requires）を足す、(b) 一次判定を計画書の版に結びつけ、版が変わったら判定をやり直す
     note: この不変条件自体も、進行役（AI）が足して本人の確認を経ていないもの（20261128 の振り返りメモ §5）。不変条件を残すかどうかも合わせて確かめる
+    decision_id: D42
+  - id: Q14
+    status: open
+    topic: 経営会議に上げたあとで、上げる前に頼んでいた計画書の修正が届いたとき、その修正を受け付けてよいか
+    why: D42（経営会議に上げるときに計画書が提出済みであることを前提にする）を入れて再検査したら、別の 18 手の反例が出た。提出済みの計画書に修正を頼む → 修正が届く前に一次判定が通って経営会議に上げる → そのあと修正が届いて計画書が「修正中」に戻り、不変条件 NoPlanChangeWhileUnderExecutiveReview（審議中に計画書は書き換わらない）が破れる。 直し方の候補は (a) 計画書を直す操作に「承認案件がまだ上げられていない、または差し戻された」の前提（requires で ApprovalCase が NONE か RETURNED）を足す、 (b) 経営会議に上げたら、届いていない修正の依頼を取り消す
+    note: 提出済みの計画書を直す遷移（SUBMITTED → REVISED）は、一次判定を見て直すときと、経営会議に差し戻されたときの両方に使われている
 narratives:
   - id: happy
     kind: happy
@@ -1140,6 +1162,10 @@ scenarios:
     note: '一次判定のあと、起案者が判定結果を見てから上げる（D21）。計画書と一緒に渡すもの: 一次判定の結果／レビューの指摘と直した履歴／AIエージェントが人に相談した記録／要約（D17）'
     next: 経営会議が最終判断する
     agg: ApprovalCase
+    requires:
+      - agg: BusinessPlan
+        in:
+          - SUBMITTED
   - name: 経営会議が最終判断する
     ctx: approval
     actor: ExecutiveMeeting
