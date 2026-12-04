@@ -52,17 +52,18 @@
 session:
   id: eventstorming-20261204-1500
   domain: 市立図書館の貸出・予約・延滞
-  status: Phase 3 完了（イベント発見）
+  status: Phase 4 完了（CMD→EVT→POLICY チェーン）
   started_at: '2026-12-04T15:00:00+09:00'
   html_link: ../../dist/eventstorming/eventstorming-20261204-1500.html
   goal: 窓口の運用ルール（予約の順番・取り置き期限の数え方と扱い）を整理して職員の間でそろえる。図書館システムはパッケージ製品で自館では直せないため、運用側で解く。新任職員への説明にも使う。システム更新の要望は副次。督促・相互貸借は次点
-  phase: '3'
+  phase: '4'
 questions:
   - id: Q1
     topic: 取り置き期限「連絡から7日」の数え方（連絡当日を含むか・休館日を数えるか・連絡手段で起点が変わるか）
     why: 職員によって数え方が違い、期限切れの判断が揺れているため
-    status: open
+    status: closed
     note: 'T4 の回答: 開館日で数える職員と暦の日で数える職員がいて、朝の見回りで「まだ大丈夫」「もう切れてる」と判断が割れる'
+    decision_id: D3
   - id: Q2
     topic: 取り置きのお知らせメールを図書館システムがいつ送っているか（確保の瞬間か・夜間の一括か）
     why: 期限の起点「連絡した日」がメールの利用者と電話の利用者でずれる可能性があるため
@@ -78,6 +79,10 @@ questions:
   - id: Q5
     topic: 予約と取り消しがどの経路（窓口・ネット・電話）から来るかの割合
     why: 取り置き中の取り消しが棚の本に伝わらない問題の対策を、どの経路に置くかを決めるため
+    status: open
+  - id: Q6
+    topic: 「連絡済み」とみなす時点（メールを出した時点か・電話がつながった時点か）と、電話がつながらなかったときの期限の起点
+    why: 期限の起点（D4）と遅れの受け取りの線引き（D5）の両方がこれで決まるため
     status: open
 decisions:
   - id: D1
@@ -113,19 +118,73 @@ decisions:
         label: 予約を残して順番の最後に戻す
       - name: keep-position
         label: 予約を残して次の確保でもう一度先頭にする
+  - id: D3
+    topic: 取り置き期限 7 日の数え方
+    chosen: open-days
+    decided_by: user
+    affects:
+      - narratives.happy
+      - narratives.alt-expired
+    options:
+      - name: open-days
+        label: 開館日だけ数える
+        adopted: true
+        why: 休館日をはさむと実際に取りに来られる日が減り、利用者からの苦情はいつもそこに集中しているため
+      - name: calendar-days
+        label: 暦の日で数える（休館日も 1 日）
+  - id: D4
+    topic: 取り置き期限の起点（何日目から数えるか）とメール・電話の扱い
+    chosen: next-open-day-is-day1
+    decided_by: ai-default
+    affects:
+      - narratives.happy
+    note: 起点の日は本人が「皆が同じに数えられればどちらでもよい」としておまかせ。メールと電話で同じ起点にするのは本人の希望。電話がつながらなかったときの起点は未決（Q6）
+    options:
+      - name: next-open-day-is-day1
+        label: 連絡した日の翌開館日を 1 日目とする（メール・電話共通）
+        adopted: true
+        why: 夕方に連絡した場合でも 1 日目が削られず、「連絡した日は数えない」と一言で説明できる（AI の判断）
+      - name: notify-day-is-day1
+        label: 連絡した日を 1 日目とする
+  - id: D5
+    topic: 期限切れの後に前の利用者から「今から取りに行く」と連絡が来たときの扱い
+    chosen: honor-until-next-notified
+    decided_by: user
+    affects:
+      - narratives.alt-expired
+    note: 「連絡済み」をメールを出した時点とするか電話がつながった時点とするかは未決（Q6）
+    options:
+      - name: honor-until-next-notified
+        label: 次の人にまだ連絡していなければ前の人に渡し、連絡済みなら断る
+        adopted: true
+        why: 線引きがはっきりしていて職員が利用者に説明しやすい
+      - name: never-after-expiry
+        label: 次の人に回した時点で前の人には渡さない
+      - name: keep-until-closing
+        label: 期限の日の閉館まで前の人の分として残し、次の人へ回すのは翌朝
 narratives:
   - id: happy
     kind: happy
     title: ハッピーパス — 返却された本が予約順の先頭の人に取り置かれ、受け取られるまで
     prose: "人気の本には、多いときで 1 冊に 200 件ほどの予約が付いている。\n別の利用者がその本をカウンターに返却し、職員が返却処理でシステムに通すと、予約が付いていれば画面に「確保」と表示される。\nその場の職員が、予約順でいちばん先の利用者の取り置きにし、名前を書いた紙を本に挟んで、カウンター裏の取り置き棚に置く。\n次に、取り置きができたことを本人へ連絡する。メールを登録している利用者には図書館システムからメールが出ている（と思われるが、出るタイミングは未確認 [?]）。メールを登録していない利用者には、職員が手で電話をかける。\n連絡した日から 7 日が取り置きの期限になる（数え方は職員によって違う [?]）。\n利用者が期限内に受け取りに来たら、職員は利用者カードで本人を確認し、取り置き棚から本を出して、通常の貸出処理をする。これで、この予約は終わる。\n"
+    entry: 利用者が本を予約する
   - id: alt-expired
     kind: alt
     title: 代替シナリオ — 取り置き期限切れで次の予約者へ回す
     prose: "朝の開館前に担当職員が取り置き棚を見回り、期限を過ぎた本に気づく（7 日を開館日で数えるか暦日で数えるかが人によって違い、判断が割れる [?]）。\n期限切れの本を棚から出してもう一度システムに通すと、次の予約者の「確保」になる。新しい紙を挟んで棚に戻し、その人にメールか電話で連絡する。\n期限切れになった人の予約は取り消す（運用ルールとして AI が仮決め。システムの実際の扱いは未確認 [?]）。\n連絡した直後に前の人から「今から取りに行く」と電話が来て揉めることがある [?]。\n"
+    entry: 職員が取り置きを利用者に連絡する
   - id: alt-self-cancel
     kind: alt
     title: 代替シナリオ — 取り置き中に本人が予約を取り消す
     prose: "取り置き中の利用者が自分で予約を取り消す（どの手段で取り消すかは未確認 [?]）。\n予約は消えるが、本は取り置き棚に残ったままになり、次の予約者に回るのが遅れることがある。\n朝の見回りなどで気づいて、本をシステムに通し直すと次の予約者の「確保」になる [?]。\n"
+    entry: 利用者が予約を取り消す
+  - id: alt-late-pickup
+    kind: alt
+    title: 代替シナリオ — 期限切れの後に前の利用者が「今から取りに行く」と申し出る
+    entry: 職員が取り置きを利用者に連絡する
+    via:
+      職員が期限切れ後の受け取りの申し出に対応する: LatePickupDeclined
+    prose: "取り置きの期限が切れ、朝の見回りで期限切れにした後に、前の利用者から「今から取りに行く」と電話が来る。\n次の予約者にまだ連絡していなければ前の利用者に渡し、連絡済みならお断りする（D5）。\nいまは職員によって対応がまちまちで、渡してしまった後で次の予約者に謝ることになり揉めている。\n"
 contexts:
   - name: reservation
     label_ja: 予約・取り置き
@@ -140,6 +199,8 @@ contexts:
         NotifyHold: 取り置きを連絡する
         ExpireHold: 取り置きを期限切れにする
         PullHeldItem: 取り置き棚から本を下ろす
+        FulfillReservation: 予約を完了する
+        HandleLatePickupRequest: 期限切れ後の受け取りの申し出に対応する
       evts:
         ReservationPlaced: 予約が受け付けられた
         ReservationCancelled: 予約が取り消された
@@ -147,6 +208,17 @@ contexts:
         HoldNotified: 取り置きが連絡された
         HoldExpired: 取り置きの期限が切れた
         HeldItemPulled: 取り置き棚から本が下ろされた
+        ReservationFulfilled: 予約が完了した
+        LatePickupAccepted: 期限切れ後の受け取りを認めた
+        LatePickupDeclined: 期限切れ後の受け取りを断った
+      pols:
+        SendHoldNoticeMail: 取り置きのお知らせメールを送る
+        FulfillReservationOnCheckout: 取り置き本の貸出で予約を完了する
+        ExpireHoldOnDeadline: 期限が来たら取り置きを期限切れにする
+    up:
+      - ctx: circulation
+        note: 返却と貸出の出来事を受けて取り置き・予約完了を進める
+    dn: []
   - name: circulation
     label_ja: 貸出・返却
     lang:
@@ -159,17 +231,22 @@ contexts:
       evts:
         ItemReturned: 本が返却された
         ItemCheckedOut: 本が貸し出された
+    up: []
+    dn:
+      - ctx: reservation
 scenarios:
   - name: 利用者が本を予約する
     ctx: reservation
     actor: Patron
     cmd: PlaceReservation
     evt: ReservationPlaced
+    next: 職員が返却された本を受け付ける
   - name: 職員が返却された本を受け付ける
     ctx: circulation
     actor: Staff
     cmd: CheckInItem
     evt: ItemReturned
+    next: 職員が返却本を予約順の先頭の利用者の取り置きにする
   - name: 職員が返却本を予約順の先頭の利用者の取り置きにする
     ctx: reservation
     actor: Staff
@@ -177,12 +254,17 @@ scenarios:
     evt: HoldPlaced
     pivotal: true
     note: 窓口ではシステムに通して「確保」と出たら、紙を挟んで取り置き棚に置くまでが 1 つの作業。言い方は「取り置き」
+    next: 職員が取り置きを利用者に連絡する
   - name: 職員が取り置きを利用者に連絡する
     ctx: reservation
     actor: Staff
     cmd: NotifyHold
     evt: HoldNotified
     note: メール登録者にはシステムがメールを送る（タイミング未確認 Q2）。登録の無い人には職員が電話
+    next:
+      happy: 職員が取り置きの本を利用者に貸し出す
+      alt-expired: 職員が朝の見回りで取り置きを期限切れにする
+      alt-late-pickup: 職員が朝の見回りで取り置きを期限切れにする
   - name: 職員が取り置きの本を利用者に貸し出す
     ctx: circulation
     actor: Staff
@@ -195,15 +277,61 @@ scenarios:
     cmd: ExpireHold
     evt: HoldExpired
     pivotal: true
+    next:
+      alt-expired: 職員が取り置き棚から本を下ろす
+      alt-late-pickup: 職員が期限切れ後の受け取りの申し出に対応する
   - name: 利用者が予約を取り消す
     ctx: reservation
     actor: Patron
     cmd: CancelReservation
     evt: ReservationCancelled
     note: 取り置き中に取り消されても棚の本には伝わらず、朝の見回りまで残る（困りごと）
+    next: 職員が取り置き棚から本を下ろす
   - name: 職員が取り置き棚から本を下ろす
     ctx: reservation
     actor: Staff
     cmd: PullHeldItem
     evt: HeldItemPulled
     note: 下ろした本はもう一度システムに通すと、次の予約者の取り置きになる
+  - name: 職員が期限切れ後の受け取りの申し出に対応する
+    ctx: reservation
+    actor: Staff
+    cmd: HandleLatePickupRequest
+    brs:
+      - cond: 次の予約者にまだ連絡していない
+        evt: LatePickupAccepted
+        next: 職員が取り置きの本を利用者に貸し出す
+      - cond: 次の予約者に連絡済み
+        evt: LatePickupDeclined
+        terminal: alt-late-pickup
+    note: D5。「連絡済み」がメール送信時点か電話がつながった時点かは未決（Q6）
+policies:
+  - name: SendHoldNoticeMail
+    ctx: reservation
+    trg: HoldPlaced
+    cmd: NotifyHold
+    evt: HoldNotified
+    rules:
+      - rule: Send only to patrons with a registered email address
+        why: メールの無い利用者には職員が電話で連絡する（人の経路のシナリオ）
+    note: 図書館システム（パッケージ）が送る。送るタイミングは未確認（Q2）
+  - name: FulfillReservationOnCheckout
+    ctx: reservation
+    trg: ItemCheckedOut
+    cmd: FulfillReservation
+    evt: ReservationFulfilled
+    rules:
+      - rule: Fulfill only the reservation whose held item was checked out to the reserving patron
+        why: 取り置き本以外の貸出で予約を終わらせない
+  - name: ExpireHoldOnDeadline
+    ctx: reservation
+    trg: HoldNotified
+    cmd: ExpireHold
+    evt: HoldExpired
+    timer:
+      after: 7 開館日（連絡した日の翌開館日を 1 日目とする）
+      cancel_on:
+        - ReservationFulfilled
+        - ReservationCancelled
+    within: 期限日の翌開館日の開館前の見回りまで
+    note: 実際に期限切れにするのは朝の見回りの職員（人の経路のシナリオ「職員が朝の見回りで取り置きを期限切れにする」）。D3/D4

@@ -274,8 +274,10 @@ narratives:
   - id: alt-document-overdue
     kind: alt
     title: 代替 — 書類が届かず督促を重ねる
-    prose: "案内から30日経っても書類が届かなければ1回目の督促、さらに30日で2回目の督促を出す。2回督促しても届かなければ「書類未着保留」にして置いておく。打ち切りはしない（時効があるため勝手に閉じられない）。時効が近づいたら案内を出すはずだが、実際は出ていないかもしれない [?]。\n"
+    prose: "案内から30日経っても書類が届かなければ1回目の督促、さらに30日で2回目の督促を出す。2回目の督促から30日経っても届かなければ「書類未着保留」にして置いておく（自動。担当者の電話は保留の後でもよい）。打ち切りはしない（時効があるため勝手に閉じられない）。保留中でも書類が届けば確認に戻る。重い不備で差し戻したときは返送期限が14日になり、届かなければ同じように督促する。"
     entry: 支払担当者が必要書類を案内する
+    via:
+      支払担当者が書類を確認する: DocumentsReturnedForCorrection
   - id: alt-payment-extension
     kind: alt
     title: 代替 — 照会が要るので支払期限を延ばす
@@ -286,11 +288,16 @@ narratives:
     title: 代替 — 支払期限を過ぎて遅延利息が付く
     entry: 支払担当者が書類を確認する
     prose: 請求完了日から30日が近づくと7日前に担当者と課長へ知らせる。支払も延長の通知もされないまま30日を過ぎると、超過した日数分の遅延利息を支払額に上乗せする（上乗せの方法はおまかせで AI が選んだ）。
+    via:
+      支払担当者が書類を確認する: ClaimCompleted
+      支払担当者が支払いを承認する: PaymentApproved
   - id: alt-limitation
     kind: alt
     title: 代替 — 書類が届かないまま時効を迎える
     entry: 支払担当者が必要書類を案内する
-    prose: 書類未着保留のまま時が過ぎると、時効完成の前に契約者へ案内を出し、それでも請求がなければ時効の完成で請求を閉じる。起算日（Q1）と案内の実態（Q3）は未確認。
+    prose: 書類が足りないまま時が過ぎると、時効完成の6か月前と3か月前に契約者へ案内を出し、それでも請求がそろわなければ時効の完成で請求を閉じる。時効で閉じた後に届いた書類は受け付けない。起算日（Q1）と案内の実態（Q3）は未確認。
+    via:
+      支払担当者が書類を確認する: DocumentsStillMissing
   - id: alt-denial
     kind: alt
     title: 代替 — 調べた結果、支払わない
@@ -526,6 +533,8 @@ scenarios:
     evt: DocumentRequestSent
     next:
       happy: アジャスターが損害を確認する
+      alt-document-overdue: 契約者が書類を提出する
+      alt-limitation: 契約者が書類を提出する
     agg: Claim
     rules:
       - rule: The document request must be sent within 3 business days of the accident registration
