@@ -29,7 +29,7 @@ from pathlib import Path
 
 from dml_filters.checks import language_coverage
 from dml_filters.flow_walk import index_policies_by_trg, narrative_via, pick_active_branch
-from dml_filters.shared import from_states, to_list
+from dml_filters.shared import external_contexts, from_states, to_list
 
 try:
     # DML を構造化して読むためのオプション依存（validate_dml.py と同じ依存）。
@@ -1427,6 +1427,7 @@ def bc_cards_from_dml(model: dict | None) -> list[dict]:
             if isinstance(sd, dict) and sd.get("name"):
                 sub_types.setdefault(str(sd["name"]), str(sd.get("type") or ""))
                 sub_visions.setdefault(str(sd["name"]), str(sd.get("vision") or ""))
+    externals = external_contexts(model)
     cards: list[dict] = []
     for ctx in contexts:
         if not isinstance(ctx, dict):
@@ -1462,7 +1463,7 @@ def bc_cards_from_dml(model: dict | None) -> list[dict]:
                 "name": slug,
                 "label_ja": label_ja,
                 "type": str(ctx.get("type") or ""),
-                "external": bool(ctx.get("external")),
+                "external": slug in externals,
                 "sub": sub,
                 "sub_type": sub_types.get(sub, ""),
                 "sub_vision": sub_visions.get(sub, ""),

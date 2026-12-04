@@ -99,7 +99,8 @@ Python から両方を 1 回の描画で書くときは `build_variants(yaml_pat
    継続は `scenarios[].next`（string=共通 / dict=フロー別）、終端は `next` 無し or
    `brs[].terminal` 一致
 2. `brs[]` があるフローでは「アクティブな brs」を 1 つ選ぶ（`_choose_branch()`）：
-   `narratives[].via[<scenario名>]` の evt と一致する分岐（v10）> `terminal == flow_id` 一致 > `terminal` 無し > 先頭。
+   `narratives[].via[<scenario名>]` の evt と一致する分岐（v10）> `terminal == flow_id` 一致 > `terminal` 無し > 先頭
+   （`flow_walk.pick_active_branch(sc, flow_id, via)` を view と共用）。
    via に書いた evt が分岐に無ければ先頭側にフォールバックし、図に注意を出す
 3. policy は `scenarios[].evt → policies[].trg` マッチで自動挿入（policy.evt から再帰追加）。
    policy ステップは常に EVENTUAL-TX 境界として前 Lane 末尾を `is_async=True` にマーク
@@ -113,9 +114,11 @@ Python から両方を 1 回の描画で書くときは `build_variants(yaml_pat
    - **排他な POLICY（分岐 X）**: 同じきっかけの POLICY どうしで `requires` が排他（同じ集約について許す状態が重ならない）なら
      `group_exclusive_policies()` が 1 グループにまとめ、`.note.gateway`（「分岐 X / 前提で分かれる」と各 POLICY の前提）を置いて
      **1 本だけ**たどる。たどる POLICY は via のキーが POLICY 名、または via の値がその POLICY の evt のもの、無ければ先頭。
-     選ばなかった POLICY の CMD を持つシナリオに `next` で着いたら、その流れはそこで止める
-   - **二重描画の解消**: POLICY が出した CMD と同じ CMD のシナリオに着いたら、EVT も同じなら付箋を描かない
-     （EVT が違えば EVT の付箋だけ）。`next` はそのままたどる（S2-#5・S3-#15）
+     選ばなかった POLICY の CMD を持つシナリオへは `next` でも進まない（引き継ぎ先があればそちらへ）
+   - **POLICY の引き継ぎ（二重描画の解消）**: flow-causality view と同じ規則。POLICY の cmd を実行するシナリオ
+     （同じ cmd）があれば、POLICY の付箋には evt を描かず、そのシナリオを引き継ぎ先にする。今のシナリオに `next` が
+     無ければ引き継ぎ先へ進む（POLICY → 命令 → EVT が 1 回だけ並ぶ）。`next` があればそちらを優先（view は引き継ぎ先を
+     sidetrack に出すが、図には描かない）。`next` が分岐 X で選ばなかった側のシナリオなら引き継ぎ先へ進む（S2-#5・S3-#15）
    - **繰り返し**: 自分の後段から同じ POLICY に戻る輪・evt を持たない POLICY の CMD がこの図で既に描いたシナリオの CMD・
      `next` が既出のシナリオに戻る、のどれかは、たどらずに直前の付箋へ `↩ 「…」に戻る（繰り返し）` の印（`nb-loop`）
    - **図の上の注意 `.flow-warning`**（`Flow.warnings`）:

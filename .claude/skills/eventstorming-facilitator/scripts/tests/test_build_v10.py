@@ -471,6 +471,39 @@ class PolicyDrawingTest(unittest.TestCase):
         self.assertIn("初期状態:", sec7)
 
 
+class PolicyHandoffMatchesViewTest(unittest.TestCase):
+    """POLICY の cmd を実行するシナリオがあれば、そのシナリオへ引き継いで EVT を 1 回だけ描く
+    （flow-causality view と同じ規則）。"""
+
+    def model(self) -> dict:
+        return {
+            "narratives": [{"id": "happy", "kind": "happy", "entry": "承認する", "prose": "p"}],
+            "scenarios": [
+                {"name": "承認する", "ctx": "pay", "actor": "Clerk", "cmd": "Approve", "evt": "Approved"},
+                {"name": "システムが振り込む", "ctx": "pay", "actor": "System", "cmd": "Pay", "evt": "Paid",
+                 "next": "通知する"},
+                {"name": "通知する", "ctx": "pay", "actor": "Clerk", "cmd": "Notify", "evt": "Notified"},
+            ],
+            "policies": [{"name": "PayOnApproved", "ctx": "pay", "trg": "Approved", "cmd": "Pay", "evt": "Paid"},
+                         {"name": "CloseOnPaid", "ctx": "pay", "trg": "Paid", "cmd": "Close", "evt": "Closed"}],
+        }
+
+    def test_handoff_and_single_evt(self):
+        flow = flows_of(self.model())[0]
+        evts = [n.label for lane in flow.lanes for n in lane.notes if n.kind == "event"]
+        self.assertEqual(evts, ["Approved", "Paid", "Closed", "Notified"])
+        kinds = [n.kind for lane in flow.lanes for n in lane.notes]
+        i = kinds.index("policy")
+        self.assertEqual(kinds[i:i + 3], ["policy", "command", "event"])  # POLICY → 命令 → EVT
+
+    def test_same_order_as_flow_causality_view(self):
+        from dml_filters.views import flow_causality
+        view = flow_causality(self.model())["flows"][0]["steps"]
+        view_evts = [st.get("evt") for st in view if st.get("evt")]
+        flow = flows_of(self.model())[0]
+        self.assertEqual([n.label for lane in flow.lanes for n in lane.notes if n.kind == "event"], view_evts)
+
+
 class BuildVariantsTest(unittest.TestCase):
     def test_writes_page_and_artifact(self):
         with tempfile.TemporaryDirectory() as d:
