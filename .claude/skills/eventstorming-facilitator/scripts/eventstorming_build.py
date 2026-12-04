@@ -358,8 +358,10 @@ def policy_time_badges(pol: dict, glossary_index: dict[str, str]) -> list[tuple[
     timer = pol.get("timer") if isinstance(pol.get("timer"), dict) else None
     if timer and timer.get("after"):
         cls = "timer assumed" if timer.get("decided_by") == "ai-assumed" else "timer"
-        badges.append((cls, f"⏱ {timer['after']} 待って起動{assumed_suffix(timer.get('decided_by'))}",
-                       "timer.after: きっかけの後、この時間だけ待ってから起動する"))
+        cal = f"（{timer['calendar']}で数える）" if timer.get("calendar") else ""
+        badges.append((cls, f"⏱ {timer['after']}{cal} 待って起動{assumed_suffix(timer.get('decided_by'))}",
+                       "timer.after: きっかけの後、この時間だけ待ってから起動する"
+                       + ("。timer.calendar: 日数を数える暦" if cal else "")))
     if pol.get("within"):
         cls = "timer assumed" if pol.get("decided_by") == "ai-assumed" else "timer"
         badges.append((cls, f"⏱ 遅くとも {pol['within']}{assumed_suffix(pol.get('decided_by'))}",

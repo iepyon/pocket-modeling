@@ -21,7 +21,16 @@ view 出力の読み方（brs 分岐対応版）:
 - `terminal` は分岐がそのフローを終端させるときのみ現れる（値は flow-id）。next 省略による
   暗黙終端も正当（scenario への terminal 宣言追加は schema 上不可能なので提案しない）
 
-補助的に、`dmlctl view --view=policies` も評価対象に追加すると POL チェーンの全貌が見える。
+- **並び順は時間の順ではない**: `steps[]` / `sidetracks[]` の並びは連鎖をたどった順で、時刻の順とは限らない。
+  timer 付きの POLICY（`cond: POLICY が起動`・`evt: null` の sidetrack を含む）は、起点の EVT の直後に並ぶが、
+  実際には `after` だけ後に起きる。`cancel_on` の出来事がメインパスで先に起きるなら、そのタイマーは起動しない
+  ＝**取り消されたタイマーは未完結（open-ended）でも抜けでもない**。sidetrack どうしの並び（A → B）も
+  列挙の順であって、A の後に B が起きるという意味ではない
+- **スコープ外の流れ**: session の domain に含まれるが narratives に無い流れ（延滞など）は、抜けとして数えない。
+  スコープ外なら decisions[] に「範囲外にした」と記録するよう提案する（info）
+
+補助的に、`python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py view docs/eventstorming/<session>.dml.yaml --view=policies`
+も評価対象に追加すると POL チェーンの全貌が見える。
 
 機械的に判定できる部分（`policy_cycle`・`policy_agg_consistency`・`transition_state_integrity` など）は、先に `dmlctl check --all` で潰してからこの観点を回す。
 
@@ -38,6 +47,15 @@ policies を読み、各フローの **Saga が完結しているか** を評価
 3. POLICY 連鎖の途中で **オーバーラップ・抜け** がない（同じ EVT で複数 POLICY が起動する場合、
    業務的に独立しているか・併発で問題ないかを検証）
 4. **補償 transactions** が定義されているか（例: タイムアウト時の与信解放）
+5. **タイマーの仕掛け直し**: ある遷移が集約を「timer が最初に仕掛けられた状態」へ戻す（例: EXPIRED → NOTIFIED の
+   「期限後の受け取りを認める」）のに、その遷移の EVT が timer POLICY の `trg` / `trgs` に無いと、新しい期限が
+   付かず、集約はその状態のまま止まる（Saga が閉じない）。戻す遷移の EVT を timer の起点に加えるか、別の timer
+   POLICY を足すよう提案する（compensation_gaps に書く）
+6. **POLICY と人のシナリオの競合**: 同じ EVT の後で、POLICY と人のシナリオ（または人の経路の同じ CMD）が
+   同じ集約に触れるなら、どちらが先かで結果が変わらないか確かめる（例: 期限切れの後、「本を棚から下ろす」POLICY と
+   「期限後の受け取りを認める」職員の操作）。両者の `requires` / `rules` が排他になっていなければ policy_overlaps に書き、
+   ガード（POLICY の `requires` に相手が起きていない状態を書く等）を提案する。同じ CMD を POLICY と人の経路の両方が
+   出すとき、両方が起きて同じ EVT が 2 回出る（タイマーが二重に始まる等）おそれも確かめる
 
 入力 (YAML):
 {{flow_causality_yaml}}
@@ -54,6 +72,9 @@ policies を読み、各フローの **Saga が完結しているか** を評価
   }
 ]
 ```
+
+判定語と error / warn / info の対応、日本語の報告（重大度＋DML のパス）で返してよい場合は
+[`../quality-check.md`](../quality-check.md) §判定語と重大度の対応。
 
 ## 期待される所見
 
@@ -76,7 +97,10 @@ POLICY のガード（起動してよい／起動しない業務条件）は **P
 「POLICY の `rules[]` へ移す」を提案する。
 
 時間で起きる POLICY（`timer`）は、`cancel_on`（止める出来事）が業務上漏れていないか、`repeat: true` に
-止まる条件（`cancel_on` か `requires`）があるかを確認する。
+止まる条件（`cancel_on` か `requires`）があるかを確認する。状態を戻す遷移でタイマーが仕掛け直されるか（観点 5）も見る。
+
+人が担う運用（職員の見回りなど）が POLICY として書かれていると、モデル検査はそれを「必ず起きる」と読む。
+現場の困りごとが「人が拾い漏らす」ことなら、人のシナリオとして書くべきかを info で指摘してよい（playbook §6）。
 
 LLM レビューでは「`bulk:true` policy が連鎖させる evt が、他 policy の trg と一致する」ケースで
 ガード（POLICY の `rules` / `requires`）の有無を必ず確認する。

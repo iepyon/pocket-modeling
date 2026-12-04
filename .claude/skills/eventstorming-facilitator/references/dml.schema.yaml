@@ -458,6 +458,7 @@ $defs:
             type: array
             items: { $ref: "#/$defs/pascalCase" }
           repeat: { type: boolean }              #   起動後も同じ条件で繰り返す（督促など）。止める条件は cancel_on / requires
+          calendar: { type: string }             #   日数を数える暦（自然文。例「開館日」「営業日」「暦日」）。起点の数え方（翌開館日を 1 日目 など）もここか note に（S4-F7）
           decided_by: { $ref: "#/$defs/decidedBy" }  # after の値が AI の仮置きなら ai-assumed
           note: { type: string }
       rules:                                     # v10・POLICY のガード（いつ起動してよいか・起動しないか。自然文）。

@@ -174,6 +174,17 @@ def model_with_invariants() -> dict:
     return m
 
 
+class TimerCalendarTest(unittest.TestCase):
+    """S4-F7: timer.calendar（開館日・営業日など、日数を数える暦）を ⏱ の印に添える。"""
+
+    def test_calendar_in_badge(self):
+        pol = {"name": "Expire", "trg": "Notified", "timer": {"after": "7日", "calendar": "開館日"}}
+        badges = eb.policy_time_badges(pol, {})
+        self.assertIn("⏱ 7日（開館日で数える） 待って起動", badges[0][1])
+        m = {"policies": [dict(pol, ctx="c", cmd="X")]}
+        self.assertEqual(validate_dml_text(yaml.safe_dump(m, allow_unicode=True)), [])
+
+
 class InvariantSectionTest(unittest.TestCase):
     def test_safety_and_liveness_in_japanese(self):
         html = build_html(model_with_invariants())
