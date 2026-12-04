@@ -52,11 +52,11 @@
 session:
   id: eventstorming-20261204-1500
   domain: 市立図書館の貸出・予約・延滞
-  status: Phase 2 完了（ストーリー確認）
+  status: Phase 3 完了（イベント発見）
   started_at: '2026-12-04T15:00:00+09:00'
   html_link: ../../dist/eventstorming/eventstorming-20261204-1500.html
   goal: 窓口の運用ルール（予約の順番・取り置き期限の数え方と扱い）を整理して職員の間でそろえる。図書館システムはパッケージ製品で自館では直せないため、運用側で解く。新任職員への説明にも使う。システム更新の要望は副次。督促・相互貸借は次点
-  phase: '2'
+  phase: '3'
 questions:
   - id: Q1
     topic: 取り置き期限「連絡から7日」の数え方（連絡当日を含むか・休館日を数えるか・連絡手段で起点が変わるか）
@@ -70,6 +70,14 @@ questions:
   - id: Q3
     topic: 期限切れや取り消しのとき、図書館システム（パッケージ）が予約をどう扱っているか（自動で取り消すか・順番に残るか）
     why: D2 の運用ルールがシステムの動きと食い違わないか確かめるため
+    status: open
+  - id: Q4
+    topic: 期限切れで次の人に回した直後に前の人から「今から取りに行く」と連絡が来たとき、どちらに渡すかの統一ルール
+    why: 現状は職員によって対応がまちまちで、後から次の人に謝ることになり揉めている
+    status: open
+  - id: Q5
+    topic: 予約と取り消しがどの経路（窓口・ネット・電話）から来るかの割合
+    why: 取り置き中の取り消しが棚の本に伝わらない問題の対策を、どの経路に置くかを決めるため
     status: open
 decisions:
   - id: D1
@@ -118,3 +126,84 @@ narratives:
     kind: alt
     title: 代替シナリオ — 取り置き中に本人が予約を取り消す
     prose: "取り置き中の利用者が自分で予約を取り消す（どの手段で取り消すかは未確認 [?]）。\n予約は消えるが、本は取り置き棚に残ったままになり、次の予約者に回るのが遅れることがある。\n朝の見回りなどで気づいて、本をシステムに通し直すと次の予約者の「確保」になる [?]。\n"
+contexts:
+  - name: reservation
+    label_ja: 予約・取り置き
+    lang:
+      actors:
+        Patron: 利用者
+        Staff: 職員
+      cmds:
+        PlaceReservation: 予約する
+        CancelReservation: 予約を取り消す
+        PlaceHold: 取り置きにする
+        NotifyHold: 取り置きを連絡する
+        ExpireHold: 取り置きを期限切れにする
+        PullHeldItem: 取り置き棚から本を下ろす
+      evts:
+        ReservationPlaced: 予約が受け付けられた
+        ReservationCancelled: 予約が取り消された
+        HoldPlaced: 取り置きになった
+        HoldNotified: 取り置きが連絡された
+        HoldExpired: 取り置きの期限が切れた
+        HeldItemPulled: 取り置き棚から本が下ろされた
+  - name: circulation
+    label_ja: 貸出・返却
+    lang:
+      actors:
+        Patron: 利用者
+        Staff: 職員
+      cmds:
+        CheckInItem: 返却を受け付ける
+        CheckOutItem: 貸し出す
+      evts:
+        ItemReturned: 本が返却された
+        ItemCheckedOut: 本が貸し出された
+scenarios:
+  - name: 利用者が本を予約する
+    ctx: reservation
+    actor: Patron
+    cmd: PlaceReservation
+    evt: ReservationPlaced
+  - name: 職員が返却された本を受け付ける
+    ctx: circulation
+    actor: Staff
+    cmd: CheckInItem
+    evt: ItemReturned
+  - name: 職員が返却本を予約順の先頭の利用者の取り置きにする
+    ctx: reservation
+    actor: Staff
+    cmd: PlaceHold
+    evt: HoldPlaced
+    pivotal: true
+    note: 窓口ではシステムに通して「確保」と出たら、紙を挟んで取り置き棚に置くまでが 1 つの作業。言い方は「取り置き」
+  - name: 職員が取り置きを利用者に連絡する
+    ctx: reservation
+    actor: Staff
+    cmd: NotifyHold
+    evt: HoldNotified
+    note: メール登録者にはシステムがメールを送る（タイミング未確認 Q2）。登録の無い人には職員が電話
+  - name: 職員が取り置きの本を利用者に貸し出す
+    ctx: circulation
+    actor: Staff
+    cmd: CheckOutItem
+    evt: ItemCheckedOut
+    pivotal: true
+  - name: 職員が朝の見回りで取り置きを期限切れにする
+    ctx: reservation
+    actor: Staff
+    cmd: ExpireHold
+    evt: HoldExpired
+    pivotal: true
+  - name: 利用者が予約を取り消す
+    ctx: reservation
+    actor: Patron
+    cmd: CancelReservation
+    evt: ReservationCancelled
+    note: 取り置き中に取り消されても棚の本には伝わらず、朝の見回りまで残る（困りごと）
+  - name: 職員が取り置き棚から本を下ろす
+    ctx: reservation
+    actor: Staff
+    cmd: PullHeldItem
+    evt: HeldItemPulled
+    note: 下ろした本はもう一度システムに通すと、次の予約者の取り置きになる

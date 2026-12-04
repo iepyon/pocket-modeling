@@ -511,7 +511,6 @@ contexts:
     dn:
       - ctx: edi-gateway
         rel: Published-Language
-        note: 業界標準の EDI 電文（取引先ごとの方言あり）。翻訳は下流の EDI 連携の up[].note
     external: true
   - name: edi-gateway
     label_ja: 取引先EDI連携
@@ -632,7 +631,7 @@ contexts:
     external: true
   - name: billing
     label_ja: 請求
-    note: 営業事務はこれを単に「締め」と呼ぶ（請求締め＝取引先ごとの締め日、T5）。lang の「締め処理する」「締めた」は、この境界では請求締めの意味。会計パッケージの「締め」（経理の月次決算締め）とは同じ言葉で別の意味で、部署の言葉のまま両方の lang に書いている（D9 の選び直し）。bc_vocabulary_collision の warn はこの意図的な書き分けによるもの
+    note: 営業事務はこれを単に「締め」と呼ぶ（請求締め＝取引先ごとの締め日、T5）。lang の「締め処理する」「締めた」は、この境界では請求締めの意味。会計パッケージの「締め」（経理の月次決算締め）とは同じ言葉で別の意味で、部署の言葉のまま両方の lang に書いている（D9 の選び直し）
     up:
       - ctx: order-entry
         rel: Customer-Supplier
