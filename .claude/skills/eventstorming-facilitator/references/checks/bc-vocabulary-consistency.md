@@ -18,7 +18,13 @@ python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py view docs/eve
 読み方:
 
 - `up` / `dn` の `rel` が ACL / Conformist / Published-Language / Separate-Ways の組、または `note` に書き分けの意図が
-  書かれている BC どうしの食い違いは、**意図的な翻訳**であって表記ゆれではない（指摘しない。書かれていなければ指摘してよい）
+  書かれている BC どうしの食い違いは、**意図的な翻訳**であって表記ゆれではない（指摘しない。書かれていなければ指摘してよい）。
+  ただし note による免除は、**2 つの BC が `up` / `dn` でつながっているときだけ**。note に「同じ棚」のように対応が
+  書いてあっても up/dn の関係が無ければ、誰がどこで翻訳するのかが読めないので、`kind: relation` で
+  up/dn（と `rel`）を書くよう提案する
+- 対象のカテゴリは `aggs` / `vos` / `cmds` / `evts` / `pols` / `qrys` に加えて **`states`（状態のラベル）と
+  `actors`（担い手のラベル）も含む**。同じ BC の中で、CMD/EVT は「完了」なのに state だけ「受け取り済み」のような
+  ラベルのゆれも指摘する
 - `external: true` の BC は自社で変えられない相手（3PL・会計パッケージ・取引先 EDI 等）の言葉。内部の BC と
   呼び方をそろえる提案はしない（ACL での翻訳を勧めるのはよい）
 - BC をまたぐ同じ言葉の意味の違いは DDD では正しいことが多い。問題にするのは、同じ BC の中の食い違いと、
@@ -29,7 +35,7 @@ python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py view docs/eve
 ## LLM へのプロンプト
 
 ```
-あなたは Ubiquitous Language を整える DDD レビュアーです。以下の各 BC の lang 辞書を読み、
+あなたは Ubiquitous Language を整える DDD レビュアーです。以下の各 BC の lang 辞書（states / actors を含む）と contexts を読み、
 語彙の一貫性を評価してください。
 
 評価観点:
@@ -38,7 +44,15 @@ python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py view docs/eve
    contexts の note / rel に意図が無いときだけ、意図を書くよう提案する。同じ BC の中なら問題）
 2. **異名同義**: 同じ英語識別子（同じ概念）が複数 BC で異なる日本語ラベルに対応していないか
    （Conformist や Anti-Corruption Layer が必要なら note 推奨）
-3. **業務語彙の質**: 英語識別子が業務語彙として自然か（CRUD 風の Add/Update/Delete ではないか）
+3. **業務語彙の質**: 英語識別子が業務語彙として自然か（CRUD 風の Add/Update/Delete ではないか。Handle / Process /
+   Manage のような結果を表さない語も貧血な命名として info で指摘する）
+4. **同じ BC の中の CMD と EVT の英語の語幹のずれ**（`kind: naming`）: 同じ出来事なのに CMD と EVT で語が違う
+   （`CheckInItem` に対して `ItemReturned`。`CheckOutItem` → `ItemCheckedOut` のように対応させるなら `ItemCheckedIn`）。
+   集約名と CMD/EVT の中の名詞が違う（集約は `Copy`、CMD/EVT は `Item`）も同じ BC の中の異名同義として指摘する
+5. **states / actors のラベル**: 同じ BC の中で、state のラベルが対応する CMD/EVT のラベルと別の言葉になっていないか、
+   同じ担い手に別のラベルが付いていないか
+6. **関係の欠落**（`kind: relation`）: 同じ概念を扱っていると読める（note に対応が書いてある等）2 つの BC の間に
+   up/dn が無い
 
 入力（BC 毎の lang 辞書）:
 {{bc_language_yaml}}
@@ -46,7 +60,8 @@ python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py view docs/eve
 出力フォーマット:
 [
   {
-    "kind": "synonym" | "homonym" | "naming",
+    "kind": "synonym" | "homonym" | "naming" | "relation",
+    "severity": "error" | "warn" | "info",
     "identifier": "<英語識別子 or 日本語ラベル>",
     "contexts": ["<bc-1>", "<bc-2>"],
     "issue": "<日本語で何が問題か>",
@@ -54,6 +69,9 @@ python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py view docs/eve
   }
 ]
 ```
+
+重大度の目安と、日本語の報告（重大度＋DML のパス）で返してよい場合は
+[`../quality-check.md`](../quality-check.md) §判定語と重大度の対応。
 
 ## 期待される所見
 

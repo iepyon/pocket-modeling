@@ -1663,7 +1663,7 @@ def render_bc_cards(cards: list[dict]) -> str:
     for c in cards:
         desc_html = _render_markdown_prose(c.get("description") or "")
         intent_html = render_intent_blocks(c)
-        lang_html = _render_bc_languages(c.get("languages_by_cat") or [])
+        lang_html = _render_bc_languages(c.get("languages_by_cat") or [], external=bool(c.get("external")))
         heading = _slug_heading(c.get("label_ja") or "", c["name"])
         heading += decided_by_badge(c.get("decided_by"), what="境界の切り方")
         chips: list[str] = []
@@ -1719,7 +1719,7 @@ def render_bc_cards(cards: list[dict]) -> str:
 
 
 def _render_bc_languages(
-    languages_by_cat: list[tuple[str, list[tuple[str, str]]]]
+    languages_by_cat: list[tuple[str, list[tuple[str, str]]]], *, external: bool = False
 ) -> str:
     """BC カードの LANGUAGE をカテゴリ別タイプ表として描画する。
 
@@ -1745,9 +1745,14 @@ def _render_bc_languages(
         )
     body = "\n    ".join(sections)
     return (
-        f'<div class="lang-section">\n'
-        f'      <div class="lang-section-label"><strong>用語集</strong></div>\n'
-        f"      {body}\n"
+        '<div class="lang-section">\n'
+        + (
+            '      <div class="lang-section-label"><strong>相手の言葉</strong>'
+            '（外部システムの呼び名。自社の言葉とは ACL などで対応づける）</div>\n'
+            if external else
+            '      <div class="lang-section-label"><strong>用語集</strong></div>\n'
+        )
+        + f"      {body}\n"
         f"    </div>"
     )
 
