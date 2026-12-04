@@ -73,7 +73,7 @@ PostToolUse hook が `scripts/eventstorming_build.py` を起動して `dist/even
 | 4. CMD→EVT→POLICY チェーン | `scenarios[]`（`next`/`brs[].terminal` 付き）／ `policies[]` / `narratives[].entry`（happy + 代替 1〜2）／ `contexts[]` の `up`/`dn`・`description`（BC 散文） |
 | 4.5. BC 境界 | `contexts[].lang` 充実（文脈で意味が変わる言葉を記録）＋ **サブドメイン分類（`domains[].subs[]` の CORE/SUPPORTING/GENERIC ＋ `contexts[].sub` 割り当て）** |
 | **4.6. 目的・背景・制約** | **`aggregates[]` の `name`/`ctx`/`purpose`/`background`/`constraints[]`/`states` ＋ `contexts[].aggs` に AGG 名** |
-| **5. 不変条件・エラー＋属性・イベントペイロード** | **`scenarios[].rules[]`（rule/why）／`scenarios[].errs[]`（cond/err/when）／`aggregates[].transitions[]`／`aggregates[].attrs[]`／`aggregates[].events[].params[]` ＋ `queries[]`（リードモデル候補）＋ 集約をまたぐ決まりは `invariants[]` と `scenarios[]`・`policies[]` の `requires`、遷移先が 2 つ以上ある分岐の `brs[].to`**（§フェーズ別の書き出し規律） |
+| **5. 不変条件・エラー＋属性・イベントペイロード** | **`scenarios[].rules[]`（rule/why）／`scenarios[].errs[]`（cond/err/when）／`aggregates[].transitions[]`／`aggregates[].attrs[]`／`aggregates[].events[].params[]` ＋ `queries[]`（リードモデル候補）＋ 集約をまたぐ決まりは `invariants[]` と `scenarios[]`・`policies[]` の `requires`、分岐が 2 つ以上あるシナリオの `brs[].to`**（§フェーズ別の書き出し規律） |
 | **6. 意思決定ログ（棚卸し）** | **`decisions[]` は随時記録が原則**（§毎ターンの行動）。このフェーズは*新規に書く*場ではなく、**書き溜めた `decisions[]` の棚卸し**をする場 — 記録漏れの補完、`why`/`why_not` が抽象用語だけになっている項目の書き直し、`questions[].status` を closed にして `decision_id` を紐付け |
 | 7. 整合性チェック → 出力 | `dmlctl check --all` で全構造観点を一括実行 → 観点別 LLM 評価 → **`invariants[]` があれば `dmlctl quint <file> --check`（TLC のモデル検査）** → `actions[].done` 更新 → 確定版 `.dml.yaml` |
 
@@ -252,7 +252,7 @@ DML は **`docs/eventstorming/<session>.dml.yaml`** 1 ファイルに **YAML 直
 - **集約の `events[]` はシナリオから補える**: シナリオの `evt` が集約の `events[]` に無いと `scenario_agg_consistency` が指摘する。手で数えず `dmlctl derive-agg-events <file> --agg=<Name> [--dry-run]` で不足分を足す（`params` は空で入るので、フェーズ 5 で埋める）。
 - **POLICY が起動する CMD へ `next` でつなぐのは、前のシナリオがその POLICY の `trg` を発行するときだけ**: ビルダーは「前の evt → POLICY → `next` のシナリオ」と描くので、`trg` を発行しないシナリオから直結すると「〜が起きたら〜する」という起動条件が図から消える。間に `trg` を発行するシナリオを挟むか、人が起動する経路なら `actor` の違うシナリオに分ける。POLICY とシナリオで同じ CMD を書くなら `evt` / `agg` を揃える（`next_bypasses_policy` / `policy_scenario_overlap` が警告。詳細: playbook §6）。
 
-- **フェーズ 5 で、複数の集約にまたがる決まりは検査できる形でも書く**: 「答え待ちの相談があるあいだは提出できない」のように**他の集約の状態**が出てくる決まりは、`rules` の自然文だけだと何も検査されない。前提なら実行するシナリオ／ポリシーの `requires`（`{agg, in: [状態]}`）、「同時に成り立ってはいけない状態の組」なら `invariants[]`（`kind: safety` の `never`）にも書く。1 つの集約の中の決まりは `transitions`、属性・回数・権限は `rules`（検査されない）に書く。1 つの CMD に遷移先が 2 つ以上あるシナリオでは、`brs[].to` で分岐ごとの遷移先も書く（書かないとモデル検査が出現順で推測し、外れると偽の反例が出る）。これらに出てくる集約は、生成を `from: NONE` の遷移で書く。詳細: playbook §3「決まりの書き分け」・§8「transitions[] の初期化規約」。
+- **フェーズ 5 で、複数の集約にまたがる決まりは検査できる形でも書く**: 「答え待ちの相談があるあいだは提出できない」のように**他の集約の状態**が出てくる決まりは、`rules` の自然文だけだと何も検査されない。前提なら実行するシナリオ／ポリシーの `requires`（`{agg, in: [状態]}`）、「同時に成り立ってはいけない状態の組」なら `invariants[]`（`kind: safety` の `never`）にも書く。1 つの集約の中の決まりは `transitions`、属性・回数・権限は `rules`（検査されない）に書く。1 つの CMD に分岐が 2 つ以上あるシナリオでは、`brs[].to` で状態を変える分岐の遷移先も書く（書かないとモデル検査が出現順で推測し、外れると偽の反例が出る）。これらに出てくる集約は、生成を `from: NONE` の遷移で書く。詳細: playbook §3「決まりの書き分け」・§8「transitions[] の初期化規約」。
 
 **書き出し後の品質チェック（必須）**: 詳細は `references/quality-check.md`。
 
