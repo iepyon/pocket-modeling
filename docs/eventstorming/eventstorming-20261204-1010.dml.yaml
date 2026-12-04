@@ -1,0 +1,130 @@
+# ⚠ This file is managed by dmlctl (.claude/skills/eventstorming-facilitator/scripts/dmlctl.py).
+# AI agents must use `dmlctl view/init/set/add/remove/update` and MUST NOT edit this file directly
+# (PreToolUse hook blocks direct Read/Edit/Write). Humans may edit outside Claude Code.
+
+# =============================================================================
+# DML テンプレート — 新規 EventStorming セッション
+# =============================================================================
+# `dmlctl init <file> --session-id=... --domain=...` がこのテンプレートから
+# session 入りの空 DML を生成する。以降は dmlctl set/add/update で育てる。
+#
+# 全フィールドは optional。空 YAML（{} のみ）でも valid（進行中セッション許容）。
+# HTML（dist/eventstorming/*.html）は本 YAML のみから自動生成される。
+#
+# 各フィールドの書き方の正典：
+#   - 型・必須・enum      → references/dml.schema.yaml（書く前に `dmlctl hint --path=<a.b.c>`）
+#   - 設計判断・モデリングルール → references/ddd-playbook.md（DDD 概念軸の正典）
+#   - 記入済みのフル例    → examples/sample.dml.yaml
+# =============================================================================
+#
+# トップレベルフィールド一覧（記入順の目安 = フェーズ進行順）：
+#
+#   session:      # セッションメタ（id / domain / phase / status / goal / started_at）
+#                 # phase の前進は `dmlctl advance` を使う（enum 検証つき）
+#
+#   narratives:   # 散文＋フロー起点。kind: happy は 1 本（400〜600 字）、
+#                 # kind: alt は複数可（100〜200 字）。entry 指定で §2 フロー図を駆動
+#
+#   domains:      # サブドメイン分類（subs[].type: CORE/SUPPORTING/GENERIC_SUBDOMAIN）
+#
+#   contexts:     # BC 宣言。name / description（散文）/ lang（英→日辞書：
+#                 # aggs/actors/cmds/evts/pols/qrys/vos）/ up / dn / aggs（AGG 名簿）
+#
+#   aggregates:   # AGG 詳細。name / ctx / purpose / background / constraints /
+#                 # states / transitions / attrs / events
+#                 # 生成 CMD は transitions に書かない（ddd-playbook §8「transitions[] の初期化規約」）
+#
+#   scenarios:    # CMD 実行ユースケース。name（日本語・アクター＋行為）/ ctx / actor /
+#                 # cmd / evt|brs / agg / rules / errs / next（フロー連鎖）
+#
+#   policies:     # EVENTUAL-TX 専用。trg（単一）or trgs（join/OR）/ cmd / evt /
+#                 # bulk（true なら qry 必須）/ within（遅延許容 SLA）
+#
+#   decisions:    # 意思決定ログ。topic / chosen / options[]（name/label/why/why_not）/ affects
+#
+#   questions:    # オープンクエスチョン（status: open|closed、closed は decision_id 必須）
+#   actions:      # 次のアクション（done フラグで進捗管理。`dmlctl action` で更新）
+#   queries:      # リードモデル候補（name / ctx / purpose / users / sources / formula)
+#
+# aggregates / policies / scenarios を足したら、所属 BC の contexts[].lang にも
+# 英→日ラベルを同時登録する（漏れは language_coverage チェックが検出）。
+# =============================================================================
+session:
+  id: claims-20261204
+  domain: 自動車保険の保険金請求
+  phase: '3'
+  status: Phase 3 (イベント発見中)
+  started_at: 2026-12-04T10:10
+  html_link: ../../dist/eventstorming/claims-20261204.html
+  goal: 自動車保険（車両・対物の物損）の保険金請求について、事故受付から支払いまでの流れと、書類の提出期限・督促・法定の支払期限（請求完了から30日、照会時の延長）・時効の扱いをモデルにし、請求管理システム入れ替えの要件の土台にする。支払期限の超過（遅延利息）をなくすことが最優先
+decisions:
+  - id: D1
+    topic: 対象範囲
+    chosen: property-damage-only
+    decided_by: user
+    options:
+      - name: property-damage-only
+        label: 車両保険と対物の物損に絞る
+        adopted: true
+        why: 対人の示談交渉は別部署（対人サービスセンター）が持ち、支払部門の管轄外
+      - name: all-claims
+        label: 対人を含む全請求
+    affects:
+      - session
+  - id: D2
+    topic: 督促しても書類が届かないときの扱い
+    chosen: hold-until-limitation
+    decided_by: user
+    options:
+      - name: hold-until-limitation
+        label: 2回督促後は書類未着保留にして閉じない
+        adopted: true
+        why: 請求権は時効まで生きているので会社側から勝手に打ち切れない
+      - name: close-after-reminders
+        label: 督促を重ねて届かなければ打ち切る
+    affects:
+      - Claim
+  - id: D3
+    topic: 支払期限の延長を誰が決めるか
+    chosen: handler-notifies
+    decided_by: user
+    options:
+      - name: handler-notifies
+        label: 担当者が理由と見込みを通知する（500万円超は課長承認）
+        adopted: true
+        why: 照会の要否は現場の担当者が一番早く分かる。高額案件だけ課長が見る
+      - name: manager-approves-all
+        label: すべて課長承認の後に通知
+      - name: no-notice
+        label: 通知せず照会を待つ
+        why_not: 延長の通知がないと30日超過分に遅延利息が付く
+    affects:
+      - Claim
+narratives:
+  - id: happy
+    kind: happy
+    title: ハッピーパス — 車両事故の受付から保険金の振込まで
+    prose: "契約者から事故の連絡が入ると、事故受付センターが事故日・場所・相手・車両・連絡先を聞いて受付する。支払部門は担当者を割り当て、受付から3営業日以内に必要書類（事故報告書・修理見積・車検証・同意書）の案内を契約者に郵送する。\n書類の回収と並行して、アジャスターが修理工場で損害を確認し、工場と修理金額を協定する。必要書類がすべてそろった日が「請求完了日」で、法定の支払期限（30日）はこの日から数える。\n協定と書類がそろったら担当者が支払額を確定して支払いを承認し、保険金を振り込んで終わる。普通は受付から3週間ほど。\n"
+  - id: alt-document-overdue
+    kind: alt
+    title: 代替 — 書類が届かず督促を重ねる
+    prose: "案内から30日経っても書類が届かなければ1回目の督促、さらに30日で2回目の督促を出す。2回督促しても届かなければ「書類未着保留」にして置いておく。打ち切りはしない（時効があるため勝手に閉じられない）。時効が近づいたら案内を出すはずだが、実際は出ていないかもしれない [?]。\n"
+  - id: alt-payment-extension
+    kind: alt
+    title: 代替 — 照会が要るので支払期限を延ばす
+    prose: 警察や鑑定への照会が要るときは、担当者が請求完了日から30日以内に、延長の理由と見込みを契約者に通知する（支払額が500万円を超えそうなら課長承認）。延長できる日数は照会の種類で違う（警察180日・鑑定90日と思われる [?]）。通知を出し忘れると30日を過ぎた分に遅延利息が付く。
+questions:
+  - id: Q1
+    topic: 時効（3年）の起算日
+    why: 時効完成の前に案内を出す期限が決まらない
+    status: open
+    note: '[有識者相談推奨] 法務へ「車両保険金請求権の時効3年は、事故日・損害を知った日・請求できるようになった日のどれから数えますか？」'
+  - id: Q2
+    topic: 照会の種類ごとの延長日数
+    why: 延長後の支払期限を自動で計算できない
+    status: open
+    note: 課長の記憶では警察180日・鑑定90日。約款で要確認
+  - id: Q3
+    topic: 時効が近づいたときの案内は実際に出ているか
+    why: 書類未着保留の請求が時効で消える恐れ
+    status: open
