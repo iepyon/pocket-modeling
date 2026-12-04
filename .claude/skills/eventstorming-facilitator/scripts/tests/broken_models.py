@@ -176,6 +176,23 @@ def b27_initial_instead_of_creation(m):
     "範囲外で生まれる集約（initial を書き、生成の遷移を書かない）"
     a=agg(m,"Stock"); a["transitions"].pop(0); a["initial"]="FREE"; m["scenarios"].pop(3)
 @pat
+def b28_instances_two_orders(m):
+    "注文を 2 件同時に扱う（instances: 2）。条件は「ある注文が」なので、別の注文の支払いで出荷されうる"
+    agg(m,"Order")["instances"]=2
+@pat
+def b29_instances_correlated_timer(m):
+    "注文 2 件・注文の EVT から同じ注文へのタイマー（件を引き継ぐ）。支払いで同じ件のタイマーだけ取り消す"
+    agg(m,"Order")["instances"]=2
+    m["policies"].append({"name":"CancelUnpaid","ctx":"o","trg":"OrderPlaced","agg":"Order","cmd":"CancelOrder",
+                          "timer":{"after":"1日","cancel_on":["OrderPaid"]}})
+    m["invariants"].append({"name":"TwoPaid","kind":"safety",
+                            "never":[{"agg":"Order","in":["PAID"]},{"agg":"Order","in":["PAID"]}]})
+@pat
+def b30_instances_more_conditions_than_instances(m):
+    "多重の集約の条件を instances より多く並べる（決して破れない）"
+    agg(m,"Order")["instances"]=2
+    m["invariants"][0]["never"]=[{"agg":"Order","in":["PAID"]}]*3
+@pat
 def c01_empty(m): "空の DML"; m.clear()
 @pat
 def c02_no_scenarios(m): "集約と不変条件だけ（操作が無い）"; m["scenarios"]=[]; m["policies"]=[]; m["narratives"]=[]

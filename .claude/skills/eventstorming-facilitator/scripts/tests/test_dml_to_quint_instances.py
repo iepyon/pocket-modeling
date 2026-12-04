@@ -106,6 +106,8 @@ class SameOutputTest(unittest.TestCase):
         for name in PATTERNS:
             with self.subTest(name=name):
                 m = build_pattern(name)
+                if any(isinstance(a, dict) and "instances" in a for a in m.get("aggregates") or []):
+                    continue
                 one = copy.deepcopy(m)
                 for a in one.get("aggregates") or []:
                     if isinstance(a, dict):
@@ -114,6 +116,13 @@ class SameOutputTest(unittest.TestCase):
                     self.assertEqual(generate(m), generate(one))
                 except SystemExit:
                     pass  # 条件の集約が無いパターン（exit 2）はどちらも同じく落ちる
+
+    def test_instance_patterns_warn_as_expected(self):
+        ws = build(build_pattern("b30_instances_more_conditions_than_instances"))[1].m.warnings
+        self.assertTrue(any("決して破れません" in w for w in ws), ws)
+        q, gen = build(build_pattern("b29_instances_correlated_timer"))
+        self.assertIn('pend.contains("CancelUnpaid/1")', q)
+        self.assertIn('pend.exclude(Set("CancelUnpaid/1"))', q)  # 同じ件の支払いで取り消す
 
     def test_invalid_instances_warns_and_uses_one(self):
         m = double_booking(5)

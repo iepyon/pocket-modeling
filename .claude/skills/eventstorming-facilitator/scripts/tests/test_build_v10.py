@@ -504,6 +504,33 @@ class PolicyHandoffMatchesViewTest(unittest.TestCase):
         self.assertEqual([n.label for lane in flow.lanes for n in lane.notes if n.kind == "event"], view_evts)
 
 
+class UnfollowedHandoffTest(unittest.TestCase):
+    """M1: POLICY の cmd を実行するシナリオがあっても、フローが next で別のシナリオへ進むときは
+    POLICY の結果（evt）を POLICY の付箋の後ろに描く（売上計上が消え、前提が次の付箋に付いていた）。"""
+
+    def model(self) -> dict:
+        return {
+            "narratives": [{"id": "happy", "kind": "happy", "entry": "出荷する", "prose": "p"}],
+            "scenarios": [
+                {"name": "出荷する", "ctx": "lg", "actor": "Clerk", "cmd": "Ship", "evt": "Shipped",
+                 "next": "分納を手配する"},
+                {"name": "システムが売上を計上する", "ctx": "bill", "actor": "System", "cmd": "Recognize",
+                 "evt": "Recognized"},
+                {"name": "分納を手配する", "ctx": "oe", "actor": "Clerk", "cmd": "Backorder", "evt": "Backordered"},
+            ],
+            "policies": [{"name": "RecognizeOnShipped", "ctx": "bill", "trg": "Shipped", "cmd": "Recognize",
+                          "evt": "Recognized", "requires": [{"agg": "Period", "in": ["OPEN"]}]}],
+        }
+
+    def test_policy_result_drawn_when_handoff_not_followed(self):
+        flow = flows_of(self.model())[0]
+        evts = [n.label for lane in flow.lanes for n in lane.notes if n.kind == "event"]
+        self.assertEqual(evts, ["Shipped", "Recognized", "Backordered"])
+        pol_lane = next(l for l in flow.lanes if any(n.kind == "policy" for n in l.notes))
+        self.assertEqual([n.kind for n in pol_lane.notes], ["policy", "event"])
+        self.assertTrue(any(b[0] == "req" for b in pol_lane.notes[0].badges))
+
+
 class BuildVariantsTest(unittest.TestCase):
     def test_writes_page_and_artifact(self):
         with tempfile.TemporaryDirectory() as d:
