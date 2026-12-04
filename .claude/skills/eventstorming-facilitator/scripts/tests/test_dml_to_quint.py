@@ -8,16 +8,20 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from dml_filters.checks import invariant_refs  # noqa: E402
-from dml_to_quint import MODULE, build, generate, parse_tlc, report_safety, run_tlc  # noqa: E402
+from dml_to_quint import (  # noqa: E402
+    MODULE, build, find_quint, generate, parse_tlc, report_safety, run_sim, run_tlc, verdict,
+)
 
 
 def model(**kw):
@@ -286,6 +290,114 @@ class ParseTlcTest(unittest.TestCase):
         self.assertNotIn("NoCancelledReserved", text.splitlines()[0])
         self.assertIn("U が「注文する」（Order.PlaceOrder）を出す", text)
         self.assertIn("配送待ち: Stock.Reserve", text)
+
+
+def fake_quint(d: Path, body: str) -> Path:
+    """引数を無視して body を実行する偽の quint（プロセス処理の検査用）。"""
+    exe = d / "bin" / "quint"
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_text("#!/bin/bash\n" + body, encoding="utf-8")
+    exe.chmod(0o755)
+    return exe
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # ゾンビ（回収待ち）は止まっている
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
+    except OSError:
+        return False
+
+
+PROGRESS = 'echo "Progress(5) at x: 10 states generated, 7 distinct states found, 1 states left on queue."\n'
+
+
+class ProcessHandlingTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        self.qnt = self.d / "out" / "m.qnt"
+        self.qnt.parent.mkdir()
+        self.qnt.write_text("module DmlModel {}", encoding="utf-8")
+        self.cwd = os.getcwd()
+        self.env = os.environ.get("QUINT_BIN")
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        if self.env is None:
+            os.environ.pop("QUINT_BIN", None)
+        else:
+            os.environ["QUINT_BIN"] = self.env
+        self.tmp.cleanup()
+
+    def test_relative_quint_bin_is_made_absolute(self):
+        # 指摘: cwd を dist/verify に移して起動するので、相対パスの QUINT_BIN が FileNotFoundError になっていた
+        fake_quint(self.d, PROGRESS + 'echo "Model checking completed. No error has been found."\n')
+        os.chdir(self.d)
+        os.environ["QUINT_BIN"] = "bin/quint"
+        quint = find_quint()
+        self.assertTrue(os.path.isabs(quint[0]))
+        self.assertEqual(run_tlc(quint, self.qnt, "inv", "step", 30).status, "ok")
+
+    def test_timeout_with_grandchild_holding_the_pipe(self):
+        # 指摘: 孫がプロセスグループの外でパイプを握ると、communicate が 2 回とも打ち切られて out が未定義になっていた
+        pidfile = self.d / "grandchild"
+        exe = fake_quint(self.d, PROGRESS + f'setsid sleep 30 & echo $! > {pidfile}\nexec sleep 30\n')
+        try:
+            r = run_tlc([str(exe)], self.qnt, "inv", "step", timeout=1, grace=0.3)
+            self.assertEqual((r.status, r.depth), ("timeout", 5))  # 途中までの出力から深さを読む
+        finally:
+            if pidfile.exists():
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+
+    def test_ctrl_c_stops_the_process_group(self):
+        # 指摘: 子は別セッションなので端末の Ctrl-C が届かず、中断すると JVM が残っていた
+        pidfile = self.d / "child"
+        exe = fake_quint(self.d, f"echo $$ > {pidfile}\nsleep 30 &\necho $! >> {pidfile}\nwait\n")
+
+        def interrupt(*_):
+            raise KeyboardInterrupt
+
+        old = signal.signal(signal.SIGALRM, interrupt)
+        signal.alarm(1)
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                run_tlc([str(exe)], self.qnt, "inv", "step", timeout=30, grace=2)
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old)
+        time.sleep(0.2)
+        pids = [int(x) for x in pidfile.read_text().split()]
+        self.assertEqual(len(pids), 2)
+        self.assertFalse(any(alive(pid) for pid in pids))
+
+    def test_unparsed_trace_reports_unknown_steps(self):
+        r = parse_tlc("Error: Invariant q_inv is violated.\n(書式の変わった出力)\n", False, 1.0)
+        self.assertEqual((r.status, r.trace), ("violation", []))
+        self.assertIn("手数は読み取れず", verdict("safety", r))
+        self.assertNotIn("-1", verdict("safety", r))
+
+    def run_sim_with(self, body: str) -> tuple[int, list[str]]:
+        log = self.d / "calls"
+        exe = fake_quint(self.d, f'echo "$@" >> {log}\n' + body)
+        rc = run_sim([str(exe)], self.qnt, "inv", "step", [], "auto")
+        return rc, log.read_text().splitlines()
+
+    def test_run_sim_falls_back_only_when_fetch_fails(self):
+        rc, calls = self.run_sim_with('[[ "$*" == *rust* ]] && { echo "error: [QNT516] Release v0.8.0 not found"; exit 1; }\n'
+                                      'echo "[ok] No violation found"\n')
+        self.assertEqual(rc, 0)
+        self.assertEqual([c.split()[-1] for c in calls], ["--backend=rust", "--backend=typescript"])
+
+    def test_run_sim_keeps_rust_violation_mentioning_evaluator(self):
+        # 指摘: 出力に "evaluator" を含むだけの本物の違反まで捨てて TypeScript でやり直していた
+        rc, calls = self.run_sim_with('echo "[violation] Found an issue (evaluator: rust)"; exit 1\n')
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(calls), 1)
 
 
 @unittest.skipUnless(os.environ.get("QUINT_BIN"), "QUINT_BIN 未設定のため Quint 結合テストは省略")

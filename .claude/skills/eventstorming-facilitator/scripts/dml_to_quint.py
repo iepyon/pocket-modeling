@@ -318,7 +318,6 @@ class Gen:
         msg = m.msg(key)
         base = f"{ident(agg_name or '_')}_{ident(cmd)}"
         trs = m.transitions(key)
-        single, brs = m.evt_plan(key)
         consume = {} if m.duplicates else {"inbox": f"inbox.exclude({qset([msg])})"}
         guard_in = f"inbox.contains({qstr(msg)})"
         req = [self.cond(c) for c in m.requires(key)]
@@ -465,7 +464,8 @@ def generate(dml: dict, duplicates: bool = False) -> str:
 def find_quint() -> list[str] | None:
     env = os.environ.get("QUINT_BIN")
     if env:
-        return [env]
+        # TLC / Apalache は cwd を dist/verify/ に移して起動するので、相対パスは呼び出し時点で絶対化する
+        return [os.path.abspath(shutil.which(env) or env)]
     exe = shutil.which("quint")
     return [exe] if exe else None
 
@@ -522,7 +522,7 @@ def parse_tlc(out: str, timed_out: bool, elapsed: float) -> TlcResult:
             m = re.match(r"State (\d+): (<(\S+)|Stuttering)", line)
             if m:
                 if m.group(2) == "Stuttering":
-                    res.loop_to = len(res.trace) - 1
+                    res.loop_to = max(len(res.trace) - 1, 0)
                     break
                 act = m.group(3)
                 cur = {}
@@ -548,30 +548,58 @@ def parse_tlc(out: str, timed_out: bool, elapsed: float) -> TlcResult:
     return res
 
 
-def run_tlc(quint: list[str], qnt: Path, invariant: str, step: str, timeout: int) -> TlcResult:
-    """TLC を 1 回走らせる。timeout 秒で打ち切る（子の Apalache / TLC の JVM ごと止める）。"""
+def _text(v: str | bytes | None) -> str:
+    """TimeoutExpired.stdout は text=True でも bytes のことがある。"""
+    if isinstance(v, bytes):
+        return v.decode("utf-8", "replace")
+    return v or ""
+
+
+def stop_group(proc: subprocess.Popen, grace: float = 10) -> str | None:
+    """プロセスグループ（quint・Apalache・TLC の JVM）を SIGTERM → SIGKILL で止め、残りの出力を返す。
+
+    グループの外に逃げた孫がパイプを握り続けると出力を読み切れないので、そのときは None。
+    """
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            pass
+        try:
+            out, _ = proc.communicate(timeout=grace)
+            return out
+        except subprocess.TimeoutExpired:
+            continue
+    return None
+
+
+def run_tlc(quint: list[str], qnt: Path, invariant: str, step: str, timeout: int,
+            grace: float = 10) -> TlcResult:
+    """TLC を 1 回走らせる。timeout 秒で打ち切る（子の Apalache / TLC の JVM ごと止める）。
+
+    子は別セッションで起動するので端末の Ctrl-C が届かない。中断・例外のときも finally でグループごと止める。
+    """
     cmd = quint + ["verify", str(qnt.resolve()), f"--main={MODULE}", f"--invariant={invariant}",
                    f"--step={step}", "--backend=tlc"]
     t0 = time.monotonic()
     # cwd を出力先にして、Apalache の作業フォルダ _apalache-out/ を dist/ の下に閉じ込める
     proc = subprocess.Popen(cmd, cwd=qnt.resolve().parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, start_new_session=True)
+    out = ""
     timed_out = False
     try:
         out, _ = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
         timed_out = True
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(proc.pid, sig)
-            except ProcessLookupError:
-                pass
-            try:
-                out, _ = proc.communicate(timeout=10)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-    return parse_tlc(out or "", timed_out, time.monotonic() - t0)
+        partial = _text(e.stdout)
+        rest = stop_group(proc, grace)
+        out = _text(rest) if rest is not None else partial
+    finally:
+        if proc.poll() is None:  # Ctrl-C などで抜けるとき、JVM を残さない
+            stop_group(proc, grace)
+        if proc.stdout and not proc.stdout.closed:  # 孫がパイプを握ったまま読み切れなかったとき
+            proc.stdout.close()
+    return parse_tlc(out, timed_out, time.monotonic() - t0)
 
 
 def strval(v: str | None) -> str:
@@ -638,7 +666,8 @@ def verdict(label: str, res: TlcResult) -> str:
     if res.status == "ok":
         return f"✅ {label}: 網羅して違反なし（{t}{n}）"
     if res.status == "violation":
-        return f"❌ {label}: 反例あり（{len(res.trace) - 1} 手、{t}）"
+        steps = f"{len(res.trace) - 1} 手" if res.trace else "手数は読み取れず"
+        return f"❌ {label}: 反例あり（{steps}、{t}）"
     if res.status == "timeout":
         return f"⏱ {label}: 打ち切り — {depth_text(res)}（{t}{n}）"
     return f"⚠ {label}: TLC の実行に失敗"
@@ -666,7 +695,8 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
             res = run_tlc(quint, qnt, val, "step", reach_timeout)
             if res.status == "violation":
                 steps = len(res.trace) - 1
-                print(f"  ✓ {shown}: 到達できる（" + (f"最短 {steps} 手）" if steps > 0 else "初期状態）"))
+                how = f"最短 {steps} 手" if steps > 0 else "初期状態" if steps == 0 else "手数は読み取れず"
+                print(f"  ✓ {shown}: 到達できる（{how}）")
             elif res.status == "ok":
                 print(f"  ✗ {shown}: 到達できない（網羅）→ 空振り: {', '.join(users)}")
                 idle += users
@@ -688,13 +718,18 @@ def run_sim(quint: list[str], qnt: Path, inv: str, step: str, opts: list[str], b
     rc = 2
     for b in tries:
         cmd = quint + ["run", str(qnt), f"--main={MODULE}", f"--invariant={inv}", f"--step={step}", *opts, f"--backend={b}"]
-        r = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        out = r.stdout + r.stderr
-        if b == "rust" and len(tries) > 1 and re.search(r"QNT516|Failed to fetch|evaluator", out) and r.returncode:
+        # 出力は流しながら表示する（長いシミュレーションでも進み具合が見え、中断しても途中までが残る）。
+        # 子は同じプロセスグループなので、端末の Ctrl-C は子にも届く
+        fetch_failed = False
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                print(line, end="", flush=True)
+                fetch_failed = fetch_failed or bool(re.search(r"QNT516|Failed to fetch", line))
+            rc = proc.wait()
+        if b == "rust" and len(tries) > 1 and rc and fetch_failed:
             print("ℹ Rust 評価器を取得できないため TypeScript 評価器で実行します（遅い）")
             continue
-        print(out.rstrip())
-        rc = r.returncode
         break
     if rc == 0:
         print("ℹ ランダム検査で違反なし（網羅していないので保証ではない。--check で TLC による網羅検査を推奨）")
