@@ -7,16 +7,21 @@
 使い方:
     python3 scripts/dml_to_quint.py <file.dml.yaml> [--out <file.qnt>] [--duplicates]
     python3 scripts/dml_to_quint.py <file.dml.yaml> --check [--timeout S] [--reach-timeout S] [--no-reach]
+                                                           [--first] [--json <file>]
     python3 scripts/dml_to_quint.py <file.dml.yaml> --run [--backend auto|rust|typescript] [--max-steps N] [--max-samples N]
     python3 scripts/dml_to_quint.py <file.dml.yaml> --verify [--verify-steps N]
 
---check  （標準）`quint verify --backend=tlc`（TLC・明示状態の幅優先探索）で、safety（`step` 上の
-        allInvariants）と liveness（`stepLive` 上の allQuiescent）を網羅的に検査し、続けて
-        止まらない自動処理（輪）が無いかと、invariants[] に出てくる各状態に到達できるかを確かめる
-        （到達できない条件を含む不変条件は空振り）。
+--check  （標準）`quint verify --backend=tlc`（TLC・明示状態の幅優先探索）で、safety（`step` 上）と
+        liveness（`stepLive` 上の静止検査）を網羅的に検査し、続けて止まらない自動処理（輪）が無いかと、
+        invariants[] に出てくる各状態に到達できるかを確かめる（到達できない条件を含む不変条件は空振り）。
+        反例が出たら、破れた不変条件を除いて残りを検査し直し、**不変条件ごとの合否一覧**を最後に出す
+        （--first で最初の反例で止める）。
         状態が多くて --timeout 秒で終わらないときは打ち切り、TLC が探索し終えた深さを
-        「N 手までのすべての経路で違反なし」として報告する。反例は手順と状態の変化に要約し、
-        破れた不変条件を名前で示す。
+        「N 手までのすべての経路で違反なし」として報告し、状態を膨らませている要因と減らす手がかりを出す。
+        反例は手順と状態の変化に要約し、拒否の手には満たされなかった前提（どの集約がどの状態でなかったか）を添える。
+        結果の要約を <出力先>/<session>.check.json（既定 dist/verify/、--json で変更）に書く:
+          {"checked_at", "overall": verified|bounded|counterexample|incomplete|error, "summary",
+           "invariants": [{"name", "kind": safety|liveness, "result": ok|violated|bounded|unreached|unchecked, "detail"}]}
 --run   は `quint run`（ランダムシミュレーション）。網羅しないので「違反なし」は保証ではない。
         --backend=auto（既定）は Rust 評価器を使い、取得できないとき（GitHub に届かない環境）は
         TypeScript 評価器に切り替える。
@@ -42,42 +47,74 @@
     safety が同じ集約に重ならない状態を同時に求める               … 決して破れない
     POLICY の起点の EVT を誰も出さない                            … 発火しない
     requires / invariants の状態名が states に無い                … その条件は成り立たない
-    同名の集約・同名の POLICY、検査の条件に出る集約に生成（from: NONE）が無い
+    同名の集約・同名の POLICY、検査の条件に出る集約に生成（from: NONE）も initial も無い
+    POLICY と同じ CMD の、人でない actor のシナリオ               … POLICY の配送でだけ起きる扱い（下の「誰が起こすか」）
+    分岐の前提（brs[].requires）がすべての場合を覆わない           … どれも満たさないときは拒否
+    requires が他の集約の「途中状態」を除いている                 … 1 インスタンス抽象のため強すぎる前提かもしれない
 集約を持たない CMD（通知など）と、遷移を持たない CMD（属性変更）は正当な書き方なので警告しない。後者が
 実は遷移の書き漏れだったときは、届かなくなった状態を到達確認が「空振り」として知らせる。
 
 ## 変換モデル（過大近似・各集約 1 インスタンス）
 
-- 状態: 集約ごとに変数 `st_<Agg>`。初期値は `NONE` から出る遷移があれば `NONE`、なければ states[0]
-- 履歴: `emitted`（発生済み EVT）, `inbox`（配送待ちの `Agg.Cmd` メッセージ）, `pend`（起点の EVT が起きて
-  まだ発火していない POLICY の札）
+- 状態: 集約ごとに変数 `st_<Agg>`。初期値は aggregates[].initial があればそれ（範囲外で生まれる集約）、
+  なければ `NONE` から出る遷移があれば `NONE`、どちらも無ければ states[0]（検査の条件に出る集約なら警告）
+- 遷移: transitions[].from は文字列か配列（配列は「どの状態からでも同じ CMD で移る」で、要素ごとの遷移に展開）
+- 履歴: `emitted`（発生済み EVT。ただし `next` / `brs[].next` の発行条件に使う EVT だけを覚える。
+  ほかの EVT は誰も読まないので、覚えると状態数が増えるだけ）, `inbox`（配送待ちのメッセージ）,
+  `pend`（起点の EVT が起きてまだ発火していない POLICY・タイマーの札）, `autoRan`（liveness 用。下記）
+- メッセージ: (集約, CMD) ごと。ただし同じ CMD を複数の出し手（人の操作のシナリオ・POLICY）が出していて
+  requires が違うときは、出し手の前提ごとに別のメッセージ（`Agg.Cmd`, `Agg.Cmd#2`, …）に分け、
+  それぞれの前提で配送する（反例の手順にも、どの出し手のメッセージかが出る）。EVT と遷移先は CMD のもの
+  （出し手によらない）
 - 配送: メッセージが現在状態から遷移できれば遷移（`to` が複数なら非決定）して EVT を発行、
   できなければ拒否（状態不変・EVT なし）。遷移を持たない CMD（属性変更など）は状態不変で EVT を発行
 - POLICY: トリガー EVT が起きるたびに `pend` に入り、いずれ発火して cmd のメッセージを inbox に追加
   （非同期・遅延は任意）。同じ集約が 2 周目に入って同じ EVT がまた起きれば、2 周目にも発火する
   （差し戻し → 再上程のようなループで、2 周目の自動処理が消えない）。発火前に同じ EVT が重ねて起きても
   発火は 1 回にまとまる（集合のため）。`trgs`（mode: all）の POLICY は EVT ごとの札（`名前@EVT`）を
-  pend に入れ、札がすべて揃うと発火して札を取り除く（前回の発火より後に全 EVT がまた起きれば再発火）
-- 利用者操作: scenario の cmd は、narrative の entry、`next` / `brs[].next` の先行 EVT 発生後、
-  またはどの POLICY も発行しない自発的な操作（時刻駆動・外部起因）のとき発行できる
+  pend に入れ、札がすべて揃うと発火して札を取り除く（前回の発火より後に全 EVT がまた起きれば再発火）。
+  cmd が無く evt だけを持つ POLICY は、発火で evt を発行する
+- タイマー（policies[].timer）: 時間は抽象化する。trg / trgs の後に札を積み（保留タイマー）、
+  cancel_on のどれかの EVT が先に起きたら札を取り除く（取り消し。取り消しより後には満了しない）。
+  満了（発火）は「起点の後」かつ「そのメッセージが受け付けられる（集約の状態が遷移元にあり、POLICY の
+  requires を満たす）とき」にだけ起きる。受け付けられない間は保留のまま待つ（早すぎて拒否されて消える
+  ことはない。after の時間は前提が整うまでには経つ、と見なす）。満了と配送のあいだに状態が変われば拒否
+  されうる（本当の競合）。repeat: true は満了のあと札 `名前~again` を残し、配送で状態が変わりうるあいだ
+  何度でも満了する（requires を満たさなくなるか cancel_on で止まる）。after の長さ・タイマー同士の
+  順序は表さない（「30 日後」と「3 年後」のどちらが先かは非決定）
+- 誰が起こすか（シナリオの actor）:
+  * 人（既定）: 環境の一手。narrative の entry、`next` / `brs[].next` の先行 EVT 発生後、またはどの POLICY も
+    発行しない自発的な操作（外部起因）のとき、いつでも出せる。liveness では「人が動かなければ止まる」
+  * 人でない（actor の語が System / Scheduler / Timer / Batch / Agent / Bot / Job / Cron / Clock / Service /
+    Engine / Worker / Daemon / Robot / Automation / Translator / Gateway / Monitor、または日本語の
+    システム / タイマー / バッチ / 定時 / 自動 / スケジューラ を含む）:
+    - POLICY と同じ CMD なら、環境の一手にしない（POLICY の配送でだけ起きる）。そのシナリオの requires は
+      その POLICY の配送の前提に加え、evt / brs は CMD の結果として使う（POLICY のガードの置き場所）。
+      自然文の policies[].rules / scenarios[].rules は読まない
+    - それ以外（時刻駆動の定時バッチなど）は、safety では人の操作と同じく発行条件のあといつでも起きうる。
+      liveness（stepLive）では「必ずいずれ起きる」扱いにする: システム側の遷移として扱い、受け付けられる
+      とき（状態が遷移元にあり requires を満たす）に、人の操作のあいだに各シナリオ 1 回まで起きる
+      （`autoRan` で数える。人の操作で数え直す）。「定時バッチが走らない経路」は liveness の反例にならない
+  * 外部の BC（contexts[].external: true の ctx のシナリオ）: 自社で変えられない相手なので、actor に
+    よらず非決定（いつ応答するか・応答するかどうか分からない）の環境の一手。liveness で必ず起きる扱いに
+    しない（外部の応答を待つ性質は、when を外部の応答の後から始めて書く）。ただし POLICY と同じ CMD で
+    actor が人でなければ、上と同じく POLICY の配送でだけ起きる。外部の集約の遷移は書かれたとおりに使う
 - EVT と遷移先の対応（scenario に brs があるとき）:
   1. brs[].to があれば、それで対応づける（確実）。to の無い分岐は「状態不変で EVT だけ発生」
   2. なければ、遷移先（transitions[].to の出現順・重複なし）と brs を出現順に 1 対 1 で対応づける。
      余る brs は「状態不変で EVT だけ発生」（例: 最少催行人数に届かず確定しない）。
      遷移先が 2 つ以上なら推測なので警告する
   3. brs が遷移先より少ないときは、どの遷移先でもどの分岐 EVT も起きうる扱い（過大近似・警告）
+  brs[].requires は分岐の選択条件: 前提を満たす分岐だけが選ばれる。どの分岐も選べなければ拒否
 - requires: scenarios / policies の `requires`（他集約の状態への実行前提）は配送の条件になる。
-  満たされないときのメッセージは拒否される（状態不変・EVT なし）。自然文の `errs` / `rules` は読めない。
-  メッセージは (集約, CMD) で 1 種類なので、同じ CMD を複数の scenario / policy が出していて前提が
-  食い違うときは、すべての出し手に共通する前提だけを条件にして警告する（過大近似。片方の前提を
-  もう片方にもかけると、条件が強くなって違反を見逃すため）
+  満たされないときのメッセージは拒否される（状態不変・EVT なし）。自然文の `errs` / `rules` は読めない
 - liveness の検査（quiescence 検査）: Apalache は fairness 演算子に未対応で temporal 検査も
   この規模では終わらないため、別の遷移 `stepLive` の上で「システム側の遷移が尽きた（静止）状態で
   when が成り立つなら eventually も成り立つ」を safety として検査する（`quiet_<Name>` / `allQuiescent`）。
-  `stepLive` は「配送・POLICY 発火などシステム側の遷移が可能なら必ずそれを先に行い、なければ
-  利用者操作、どちらもなければ停止（stutter）」という優先スケジューラ。静止したのに結果が出ていなければ
-  本当の行き詰まりなので反例になる。停止を stutter にしているのは、デッドロックで性質が満たされない
-  ケースを違反として検出するため
+  `stepLive` は「配送・POLICY 発火・タイマー満了・人でない actor の自発操作などシステム側の遷移が可能なら
+  必ずそれを先に行い、なければ人の操作、どちらもなければ停止（stutter）」という優先スケジューラ。
+  静止したのに結果が出ていなければ本当の行き詰まりなので反例になる。停止を stutter にしているのは、
+  デッドロックで性質が満たされないケースを違反として検出するため
   仮定: 「メッセージは次の利用者操作より前に配送される」。つまり競合（配送中に別の操作が割り込む）は
   liveness 検査では消えるので、競合は safety 側（`step`）で検査する
   止まらない自動処理: POLICY が輪になって配送・発火だけで同じ状態を回り続けられると、その経路は
@@ -86,15 +123,27 @@
   `stepLoop` 上で「いまの状態が trail に無い」（`noSysLoop`）を検査する。破れたら輪がある
   `--duplicates` ではメッセージが inbox に残り続け、配送がいつまでも可能なので静止状態が無い。
   静止検査は必ず通ってしまうため、liveness は検査せず「未検査」と報告する
-- 制約: 1 インスタンス抽象のため、「申込 N 件のうち 1 件」のような多重度は表せない
-- 制約: inbox は集合なので、同じ `Agg.Cmd` のメッセージは同時に 1 通しか配送待ちにならない。配送前に
+- 制約: 1 インスタンス抽象のため、「申込 N 件のうち 1 件」のような多重度は表せない。requires は
+  「その 1 件が」の意味になるので、業務では「この枠の繰り上げ中なら」のように特定の 1 件に限る前提を
+  書くと、検査では「どれか 1 件が処理中なら」と同じ強い前提として効く（検査を通すための作り物が
+  真実源に入る）。変換は「requires が他の集約の途中状態（自動処理だけが出入りする状態）を除いている」
+  ときに ⚠ で知らせる。代わりの書き方: requires を足さずに不変条件を残し、反例を「1 インスタンス
+  抽象では区別できない既知の競合」として questions[] に残す。例えば
+      invariants: [{name: PromotedPatientNotLeftWithOpenSlot, kind: safety,
+                    never: [{agg: WaitlistEntry, in: [PROMOTED]}, {agg: Slot, in: [OPEN]}],
+                    note: "反例（別の人の取消が繰り上げ中に届く）は 1 インスタンス抽象の制約。Q5 で確認"}]
+  とし、取消シナリオの requires には業務の前提（受付済みなら断る、など）だけを書く
+- 制約: inbox は集合なので、同じメッセージは同時に 1 通しか配送待ちにならない。配送前に
   同じ CMD がもう 1 度送られても 1 通にまとまり（利用者操作は配送待ちのあいだ出せない）、「2 通目が
   状態の変わったあとに届く」競合は検査されない。重ねて届く場合は `--duplicates` の safety で見る
+- 制約: repeat のタイマーが状態を変えない CMD（属性変更・通知）を送るときは、2 回目以降の満了を
+  表さない（状態も覚える EVT も同じなので結果が変わらない）
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -105,6 +154,7 @@ import sys
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from itertools import chain
 from pathlib import Path
 from typing import Any
@@ -113,7 +163,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dml_filters.shared import (  # noqa: E402
-    INITIAL_STATE, policy_triggers, scenario_branches, scenario_evts, to_list,
+    INITIAL_STATE, policy_triggers, scenario_evts, to_list,
 )
 
 MODULE = "DmlModel"
@@ -127,6 +177,14 @@ EXIT_INCOMPLETE = 3  # 違反は見つからないが網羅できていない（
 BACKENDS = ("auto", "rust", "typescript")  # --run の評価器
 
 Key = tuple[Any, str]  # (agg 名 or None, cmd 名)
+Cond = tuple[str, tuple[str, ...]]  # 正規化した requires の条件 (agg, in)
+
+# 人でない actor（時刻駆動・システム処理）を表す語。CamelCase の語単位で照合する
+NON_HUMAN_WORDS = {
+    "system", "systems", "scheduler", "schedule", "timer", "batch", "agent", "bot", "job", "cron", "clock",
+    "service", "engine", "worker", "daemon", "robot", "automation", "auto", "translator", "gateway", "monitor",
+}
+NON_HUMAN_JA = ("システム", "タイマー", "バッチ", "定時", "自動", "スケジューラ")
 
 
 def ident(s: str) -> str:
@@ -142,9 +200,67 @@ def qset(items) -> str:
     return "Set(" + ", ".join(qstr(i) for i in items) + ")" if items else "Set()"
 
 
+def qand(guards: list[str]) -> str:
+    return "and { " + ", ".join(guards) + " }" if guards else "true"
+
+
+def qor(exprs: list[str]) -> str:
+    if "true" in exprs:
+        return "true"
+    return "or { " + ", ".join(exprs) + " }" if exprs else "false"
+
+
 def stvar(agg: str) -> str:
     """集約の状態変数名（Quint 側と反例の読み取り側で共有）。"""
     return f"st_{ident(agg)}"
+
+
+def actor_is_human(actor: Any) -> bool:
+    """actor が人か（人でない = 時刻駆動・システム処理）。分からなければ人と見なす（環境の一手で過大近似）。"""
+    if not isinstance(actor, str) or not actor:
+        return True
+    if any(w in actor for w in NON_HUMAN_JA):
+        return False
+    words = {w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+", actor)}
+    return not (words & NON_HUMAN_WORDS)
+
+
+def conds_of(src: dict) -> list[dict]:
+    return [c for c in src.get("requires") or [] if isinstance(c, dict)]
+
+
+def norm(c: dict) -> Cond:
+    return (c.get("agg"), tuple(c.get("in") or []))
+
+
+def branch_list(sc: dict) -> list[tuple[str, list[str], list[dict]]]:
+    """scenario の brs を [(evt, brs[].to, brs[].requires)] で（出現順・evt の重複なし・先勝ち）。"""
+    out: dict[str, tuple[list[str], list[dict]]] = {}
+    for br in sc.get("brs") or []:
+        if isinstance(br, dict) and br.get("evt") and br["evt"] not in out:
+            out[br["evt"]] = (to_list(br.get("to")), conds_of(br))
+    return [(e, tos, reqs) for e, (tos, reqs) in out.items()]
+
+
+def sp(label: str) -> str:
+    """日本語の助詞を続けるときの区切り（英数字で終わるときだけ空白を挟む）。"""
+    return label + (" " if label and label[-1].isascii() else "")
+
+
+def uniq(xs) -> list:
+    return list(dict.fromkeys(xs))
+
+
+@dataclass
+class Msg:
+    """配送されるメッセージ 1 種類（(集約, CMD) と、出し手の前提 requires の組）。"""
+    key: Key
+    name: str  # inbox の要素（Quint の文字列）
+    label: str  # 表示（出し手で分けたときは出し手を添える）
+    base: str  # 表示（出し手を添えない）
+    reqs: list[dict]
+    senders: list[str]
+    index: int = 0  # 同じ (集約, CMD) の何番目の分け方か
 
 
 class Model:
@@ -154,6 +270,8 @@ class Model:
         self.dml = dml
         self.duplicates = duplicates
         self.warnings: list[str] = []  # 変換時の注意（分岐の対応づけの推測・壊れていそうな箇所）
+        self.notes: list[str] = []  # 変換の扱いの説明（壊れてはいない）
+        self.external = {c["name"] for c in dml.get("contexts") or [] if isinstance(c, dict) and c.get("external")}
         self.aggs: dict[str, dict] = {}
         for a in dml.get("aggregates") or []:
             if isinstance(a, dict) and a.get("name"):
@@ -167,10 +285,23 @@ class Model:
         self.stateful = {n: a for n, a in self.aggs.items() if a.get("states")}
         self.pol_names = self._policy_names()
         self._fill_missing_aggs()
+
+        # (agg, cmd) → [(from, [to...])]。from の配列は要素ごとに展開する
+        self._trs: dict[Key, list[tuple[str, list[str]]]] = defaultdict(list)
+        for name, agg in self.aggs.items():
+            for t in agg.get("transitions") or []:
+                if isinstance(t, dict) and t.get("via"):
+                    for frm in to_list(t.get("from")) or [""]:
+                        self._trs[(name, t["via"])].append((frm, to_list(t.get("to"))))
+
         # POLICY の発火待ちの札。EVT → pend に入れる札、policy の index → 発火に要る札（すべて揃うと発火）。
-        # 単一 EVT・mode: any は名前 1 枚、mode: all は EVT ごとに `名前@EVT`
+        # 単一 EVT・mode: any は名前 1 枚、mode: all は EVT ごとに `名前@EVT`。repeat のタイマーは `名前~again`
+        self.timers: dict[int, dict] = {i: p["timer"] for i, p in enumerate(self.policies)
+                                        if isinstance(p.get("timer"), dict)}
         self.pend_triggers: dict[str, list[str]] = defaultdict(list)
+        self.pend_cancels: dict[str, list[str]] = defaultdict(list)
         self.pend_tokens: list[list[str]] = []
+        self.again_token: dict[int, str] = {}
         for i, p in enumerate(self.policies):
             events, mode = policy_triggers(p)
             name = self.pol_names[i]
@@ -178,8 +309,14 @@ class Model:
             for e, t in toks.items():
                 self.pend_triggers[e].append(t)
             self.pend_tokens.append(sorted(set(toks.values())))
+            timer = self.timers.get(i)
+            if timer is not None:
+                if timer.get("repeat"):
+                    self.again_token[i] = f"{name}~again"
+                for e in timer.get("cancel_on") or []:
+                    self.pend_cancels[e] += self.pend_tokens[-1] + ([self.again_token[i]] if i in self.again_token else [])
 
-        # (agg, cmd) → scenario / policy
+        # (agg, cmd) → scenario / policy（人でない actor の吸収されたシナリオも、結果（evt / brs）のために含む）
         self._sc: dict[Key, list[dict]] = defaultdict(list)
         self._pol: dict[Key, list[dict]] = defaultdict(list)
         for sc in self.scenarios:
@@ -188,15 +325,103 @@ class Model:
         for p in self.policies:
             if p.get("cmd"):
                 self._pol[self.key(p)].append(p)
-        self.msgs: list[Key] = list(dict.fromkeys(chain(self._sc, self._pol)))
-
-        # (agg, cmd) → [(from, [to...])]
-        self._trs: dict[Key, list[tuple[str, list[str]]]] = defaultdict(list)
-        for name, agg in self.aggs.items():
-            for t in agg.get("transitions") or []:
-                if isinstance(t, dict) and t.get("via"):
-                    self._trs[(name, t["via"])].append((t.get("from") or "", to_list(t.get("to"))))
+        self.sc_kind = [self._kind(sc) for sc in self.scenarios]
+        # POLICY と同じ CMD の人でない actor のシナリオ → 環境の一手にせず POLICY に吸収する
+        self.absorbed = {i for i, sc in enumerate(self.scenarios)
+                         if sc.get("cmd") and self.key(sc) in self._pol and not actor_is_human(sc.get("actor"))}
+        self._build_msgs()
+        self.issue_cond = self._issue_conditions()
+        self.tracked_evts = self._tracked_events()
         self._lint()
+
+    # ---- 索引
+    def _kind(self, sc: dict) -> str:
+        """human（人・環境の一手）/ auto（人でない・自発的）/ external（外部 BC・非決定）。"""
+        if sc.get("ctx") in self.external:
+            return "external"
+        return "human" if actor_is_human(sc.get("actor")) else "auto"
+
+    def _build_msgs(self) -> None:
+        """出し手ごとの前提 requires でメッセージを分ける。"""
+        senders: dict[Key, list[tuple[str, str, int, list[dict]]]] = defaultdict(list)
+        absorbed_reqs: dict[Key, list[dict]] = defaultdict(list)
+        for i in sorted(self.absorbed):
+            sc = self.scenarios[i]
+            for c in conds_of(sc):
+                if c not in absorbed_reqs[self.key(sc)]:
+                    absorbed_reqs[self.key(sc)].append(c)
+        for i, sc in enumerate(self.scenarios):
+            if sc.get("cmd") and i not in self.absorbed:
+                senders[self.key(sc)].append((f"「{sc.get('name')}」", "sc", i, conds_of(sc)))
+        for i, p in enumerate(self.policies):
+            if p.get("cmd"):
+                reqs = conds_of(p) + [c for c in absorbed_reqs[self.key(p)] if c not in conds_of(p)]
+                senders[self.key(p)].append((f"POLICY {self.pol_names[i]}", "pol", i, reqs))
+        self.msgs: list[Msg] = []
+        self.sc_msg: dict[int, Msg] = {}
+        self.pol_msg: dict[int, Msg] = {}
+        self.pol_reqs: dict[int, list[dict]] = {}
+        for key, ss in senders.items():
+            groups: dict[tuple, list] = {}
+            for s in ss:
+                groups.setdefault(tuple(sorted(set(map(norm, s[3])))), []).append(s)
+            base = self.msg(key)
+            for gi, grp in enumerate(groups.values()):
+                names = uniq(s[0] for s in grp)
+                split = len(groups) > 1
+                msg = Msg(key=key, name=base if gi == 0 else f"{base}#{gi + 1}",
+                          label=f"{base}（{sp('・'.join(names))}から）" if split else base, base=base,
+                          reqs=grp[0][3], senders=names, index=gi)
+                self.msgs.append(msg)
+                for _, kind, i, reqs in grp:
+                    (self.sc_msg if kind == "sc" else self.pol_msg)[i] = msg
+                    if kind == "pol":
+                        self.pol_reqs[i] = reqs
+            if len(groups) > 1:
+                self.notes.append(
+                    f"{base}: 出し手によって requires が違うので、出し手の前提ごとに別のメッセージとして配送します"
+                    f"（{' / '.join('・'.join(uniq(s[0] for s in g)) for g in groups.values())}）")
+
+    def _issue_conditions(self) -> dict[int, str]:
+        """発行可能な scenario の index → 発行条件の Quint 式（"true"=常時）。POLICY 駆動・吸収は含まない。"""
+        entries = {n.get("entry") for n in (self.dml.get("narratives") or []) if isinstance(n, dict)}
+        names = {s.get("name") for s in self.scenarios}
+        incoming: dict[str, set[str]] = defaultdict(set)
+        self._cond_evts: set[str] = set()
+
+        def add(target: Any, evts: list[str]) -> None:
+            if isinstance(target, str) and target in names and evts:
+                incoming[target].add("(" + " or ".join(f"emitted.contains({qstr(e)})" for e in evts) + ")")
+                self._cond_evts.update(evts)
+
+        for sc in self.scenarios:
+            evs = scenario_evts(sc)
+            nxt = sc.get("next")
+            targets = [nxt] if isinstance(nxt, str) else list(nxt.values()) if isinstance(nxt, dict) else []
+            for target in targets:
+                add(target, evs)
+            for br in sc.get("brs") or []:
+                if isinstance(br, dict) and br.get("next") and br.get("evt"):
+                    add(br["next"], [br["evt"]])
+        result: dict[int, str] = {}
+        # 吸収したシナリオのうち、吸収しなければ人の操作になっていたもの（entry / next の行き先）
+        self.absorbed_env = {i for i in self.absorbed
+                             if self.scenarios[i].get("name") in entries or self.scenarios[i].get("name") in incoming}
+        for i, sc in enumerate(self.scenarios):
+            if not sc.get("cmd") or i in self.absorbed:
+                continue
+            if sc.get("name") in entries:
+                result[i] = "true"
+            elif sc.get("name") in incoming:
+                conds = sorted(incoming[sc["name"]])
+                result[i] = conds[0] if len(conds) == 1 else "(" + " or ".join(conds) + ")"
+            elif self.key(sc) not in self._pol:
+                result[i] = "true"  # 時刻駆動・外部起因の自発的な操作
+        return result
+
+    def _tracked_events(self) -> set[str]:
+        """emitted に覚える EVT（発行条件に出てくるもの。吸収で消えた条件の EVT は覚えなくてよい）。"""
+        return {e for cond in self.issue_cond.values() for e in re.findall(r'emitted\.contains\("([^"]*)"\)', cond)}
 
     def _policy_names(self) -> list[str]:
         """POLICY の名前（札・アクション名に使う）。無名は P<i>、同名は 2 つ目以降に #<i> を付けて分ける。"""
@@ -212,7 +437,7 @@ class Model:
     def _fill_missing_aggs(self) -> None:
         """agg の無い scenario / policy を、同じ CMD の遷移（via）か他の出し手から補う。
 
-        補わないと `_.Cmd` という別のメッセージになり、POLICY が出す CMD が「利用者がいつでも出せる操作」に
+        補わないと集約の無い別のメッセージになり、POLICY が出す CMD が「利用者がいつでも出せる操作」に
         化けて偽の反例が出る（集約の状態も動かない）。候補が 1 つに決まらなければ補わない。
         """
         by_cmd: dict[str, set[str]] = defaultdict(set)
@@ -242,37 +467,46 @@ class Model:
         集約を持たない CMD（通知など）や、状態を変えない CMD（属性変更）は正当なので警告しない。
         """
         conds = [c for inv in self.invariants for c in [*(inv.get("never") or []), inv.get("when"), inv.get("eventually")]]
-        conds += [c for src in chain(self.scenarios, self.policies) for c in src.get("requires") or []]
+        conds += [c for src in chain(self.scenarios, self.policies) for c in conds_of(src)]
         watched = {c.get("agg") for c in conds if isinstance(c, dict)}
         for name, agg in self.stateful.items():
             states = set(agg.get("states") or [])
             trs = [t for t in agg.get("transitions") or [] if isinstance(t, dict)]
             for t in trs:
                 via = t.get("via") or "?"
-                frm = t.get("from")
-                if not frm:
+                froms = to_list(t.get("from"))
+                if not froms:
                     self.warn(f"{name}: 遷移（via: {via}）に from がありません（この遷移は起きない）")
-                elif frm != INITIAL_STATE and frm not in states:
-                    self.warn(f"{name}: 遷移（via: {via}）の from: {frm} が states にありません（この遷移は起きない）")
+                for frm in froms:
+                    if frm != INITIAL_STATE and frm not in states:
+                        self.warn(f"{name}: 遷移（via: {via}）の from: {frm} が states にありません（この遷移は起きない）")
                 tos = to_list(t.get("to"))
                 if not tos:
                     self.warn(f"{name}: 遷移（via: {via}）に to がありません（この遷移は起きない）")
                 for to in tos:
                     if to not in states:
                         self.warn(f"{name}: 遷移（via: {via}）の to: {to} が states にありません")
+            creates = any(INITIAL_STATE in to_list(t.get("from")) for t in trs)
+            init = agg.get("initial")
+            if init:
+                if init != INITIAL_STATE and init not in states:
+                    self.warn(f"{name}: initial: {init} が states にありません")
+                if creates and init != INITIAL_STATE:
+                    self.warn(f"{name}: initial: {init} があるので、生成の遷移（from: {INITIAL_STATE}）は起きません")
             # 生成の書き方は古いモデルでは省かれているので、検査の条件に出てくる集約だけ知らせる
-            if name in watched and trs and not any(t.get("from") == INITIAL_STATE for t in trs):
-                self.warn(f"{name}: 生成の遷移（from: {INITIAL_STATE}）が無いので、初期状態を states の先頭 "
-                          f"{self.initial(agg)} と見なしました")
-        for key in self.msgs:
+            elif name in watched and trs and not creates:
+                self.warn(f"{name}: 生成の遷移（from: {INITIAL_STATE}）も initial も無いので、初期状態を states の先頭 "
+                          f"{self.initial(agg)} と見なしました（範囲外で生まれる集約なら initial を書く）")
+        for key in uniq(m.key for m in self.msgs):
             agg, cmd = key
             if agg is not None and agg not in self.aggs:
                 self.warn(f"{self.msg(key)}: 集約 {agg} が aggregates[] にありません（どの集約の状態も動かさない扱い）")
+        keys = {m.key for m in self.msgs}
         # 遷移の via を出す CMD が無い（綴り違いの典型）。同じ集約の「遷移を持たない CMD」が相手の候補
         for (agg, via) in self._trs:
-            if (agg, via) in self.msgs:
+            if (agg, via) in keys:
                 continue
-            loose = [c for a, c in self.msgs if a == agg and (a, c) not in self._trs]
+            loose = [c for a, c in uniq(m.key for m in self.msgs) if a == agg and (a, c) not in self._trs]
             hint = f"。{agg} の CMD {' / '.join(loose)} は遷移が無く、状態を変えずに EVT だけ発生する扱い" if loose else ""
             self.warn(f"{agg}: 遷移の via: {via} を出す scenario / policy がありません（この遷移は起きない{hint}）")
         # POLICY が出す CMD が、scenario にも遷移にも無い（CMD の綴り違いの典型）。本来の CMD のシナリオは
@@ -301,6 +535,66 @@ class Model:
             for e in policy_triggers(p)[0]:
                 if e not in emitted:
                     self.warn(f"POLICY {self.pol_names[i]}: 起点の EVT {e} を出す scenario / policy がありません（発火しない）")
+            timer = self.timers.get(i)
+            if timer is not None:
+                for e in timer.get("cancel_on") or []:
+                    if e not in emitted:
+                        self.warn(f"タイマー {self.pol_names[i]}: cancel_on の EVT {e} を出す scenario / policy がありません"
+                                  "（取り消されない）")
+                if not policy_triggers(p)[0]:
+                    self.warn(f"タイマー {self.pol_names[i]}: 起点（trg / trgs）が無いので、始まりません")
+        # 人でない actor のシナリオを POLICY に吸収した（T1）
+        for i in sorted(self.absorbed_env):
+            sc = self.scenarios[i]
+            pols = [self.pol_names[j] for j, p in enumerate(self.policies) if p.get("cmd") and self.key(p) == self.key(sc)]
+            self.warn(f"シナリオ「{sc.get('name')}」（actor: {sc.get('actor')}）は POLICY {', '.join(pols)} と同じ CMD "
+                      f"{self.msg(self.key(sc))} なので、人がいつでも出せる操作にはせず、POLICY の配送でだけ起きる扱いに"
+                      "しました（このシナリオの requires は配送の前提に、evt / brs は結果に使う）")
+        autos = [self.scenarios[i].get("name") for i in self.issue_cond if self.sc_kind[i] == "auto"]
+        if autos:
+            self.notes.append("人でない actor の自発的な操作（" + "、".join(f"「{n}」" for n in autos) + "）は、safety では"
+                              "いつでも起きうる、liveness では人の操作のあいだに必ず 1 回は起きる扱いです")
+        exts = [self.scenarios[i].get("name") for i in self.issue_cond if self.sc_kind[i] == "external"]
+        if exts:
+            self.notes.append("外部の BC の操作（" + "、".join(f"「{n}」" for n in exts) + "）は、いつ起きるか・起きるかどうか"
+                              "分からない環境の操作です（liveness で必ず起きる扱いにしない）")
+        self._lint_transient_requires()
+
+    def _lint_transient_requires(self) -> None:
+        """requires が他の集約の「途中状態」（自動処理だけが出入りする状態）を除いていたら知らせる（S1-#10）。
+
+        1 インスタンス抽象では「どれか 1 件が処理中なら待つ」という業務より強い前提として効く。
+        """
+        env_keys = {self.key(self.scenarios[i]) for i in self.issue_cond}
+        transient: dict[str, set[str]] = {}
+        for name, agg in self.stateful.items():
+            ins: dict[str, set[Key]] = defaultdict(set)
+            outs: dict[str, set[Key]] = defaultdict(set)
+            for (a, via), trs in self._trs.items():
+                if a != name:
+                    continue
+                for frm, tos in trs:
+                    outs[frm].add((a, via))
+                    for to in tos:
+                        ins[to].add((a, via))
+            auto = {s for s in agg["states"] if ins[s] and outs[s]
+                    and all(k in self._pol and k not in env_keys for k in ins[s] | outs[s])}
+            if auto:
+                transient[name] = auto
+        # 人の操作のシナリオだけを見る（POLICY どうしの相補的な requires は正当な排他の書き方）
+        for i in self.issue_cond:
+            src = self.scenarios[i]
+            label = f"シナリオ「{src.get('name')}」"
+            for c in conds_of(src):
+                agg = c.get("agg")
+                if agg == src.get("agg") or agg not in transient:
+                    continue
+                left = sorted(transient[agg] - set(c.get("in") or []))
+                if left and set(c.get("in") or []) & (set(self.stateful[agg]["states"]) | {INITIAL_STATE}):
+                    self.warn(f"{label}の requires は {agg} の途中状態 {', '.join(left)}（自動処理だけが出入りする）を除いて"
+                              "います。各集約 1 インスタンスの検査では「どれか 1 件が処理中なら待つ」という強い前提として"
+                              "効きます。業務では特定の 1 件に限る前提なら、検査を通すための作り物かもしれません"
+                              "（requires を外し、反例を既知の競合として questions に残す書き方もある）")
 
     def check_states(self, where: str, c: dict) -> None:
         """条件 {agg, in} の状態名が、その集約の states にあるか（無ければ決して成り立たない）。"""
@@ -317,165 +611,150 @@ class Model:
 
     @staticmethod
     def msg(key: Key) -> str:
-        return f"{key[0] or '_'}.{key[1]}"
+        """メッセージの表示名。集約の無い CMD（通知・外部連携など）は CMD 名だけ。"""
+        return f"{key[0]}.{key[1]}" if key[0] else key[1]
 
     @staticmethod
     def initial(agg: dict) -> str:
-        if any(isinstance(t, dict) and t.get("from") == INITIAL_STATE for t in agg.get("transitions") or []):
+        if agg.get("initial"):
+            return agg["initial"]
+        if any(isinstance(t, dict) and INITIAL_STATE in to_list(t.get("from")) for t in agg.get("transitions") or []):
             return INITIAL_STATE
         return (agg.get("states") or [INITIAL_STATE])[0]
 
     def transitions(self, key: Key) -> list[tuple[str, list[str]]]:
         return self._trs.get(key, [])
 
-    def branches(self, key: Key) -> tuple[list[str], list[tuple[str, list[str]]]]:
-        """(single_evts, [(分岐 EVT, brs[].to)])。single は成功時に常に発行、分岐は出現順・重複なし。"""
+    def branches(self, key: Key) -> tuple[list[str], list[tuple[str, list[str], list[dict]]]]:
+        """(single_evts, [(分岐 EVT, brs[].to, brs[].requires)])。single は成功時に常に発行（重複なし）。"""
         single: list[str] = []
-        brs: dict[str, list[str]] = {}
+        brs: dict[str, tuple[list[str], list[dict]]] = {}
         for sc in self._sc.get(key, []):
             if sc.get("evt"):
                 single.append(sc["evt"])
-            for e, tos in scenario_branches(sc):
-                brs.setdefault(e, tos)
+            for e, tos, reqs in branch_list(sc):
+                brs.setdefault(e, (tos, reqs))
         single += [p["evt"] for p in self._pol.get(key, []) if p.get("evt")]
-        return single, list(brs.items())
+        return uniq(single), [(e, tos, reqs) for e, (tos, reqs) in brs.items()]
 
-    def evt_plan(self, key: Key) -> tuple[dict[tuple[int, int], list[list[str]]], list[list[str]]]:
-        """遷移 (k 番目の transition, ti 番目の to) → 発行しうる EVT の組の候補、と状態不変で起きる EVT の組の候補。
+    def evt_plan(self, key: Key):
+        """遷移 (k 番目の transition, ti 番目の to) → [(発行しうる EVT の組, 分岐の前提)] の候補と、
+        状態不変で起きる [(EVT の組, 分岐の前提)] の候補。
 
-        候補が複数あるときは配送時に非決定に 1 つ選ぶ。対応づけの規則は冒頭「EVT と遷移先の対応」。
+        候補が複数あるときは配送時に（分岐の前提を満たすものから）非決定に 1 つ選ぶ。規則は冒頭「EVT と遷移先の対応」。
         """
         trs = self.transitions(key)
         single, brs = self.branches(key)
         slots = [(k, ti, to) for k, (_, tos) in enumerate(trs) for ti, to in enumerate(tos)]
         label = self.msg(key)
+
+        def evs(e: str | None) -> list[str]:
+            return uniq(single + ([e] if e else []))
+
         if not brs:
-            return {(k, ti): [list(single)] for k, ti, _ in slots}, []
-        targets = list(dict.fromkeys(to for *_, to in slots))
-        if any(tos for _, tos in brs):  # 1. brs[].to で明示
-            outs: dict[tuple[int, int], list[list[str]]] = {}
+            return {(k, ti): [(evs(None), [])] for k, ti, _ in slots}, []
+        self._lint_branch_requires(key, brs)
+        targets = uniq(to for *_, to in slots)
+        if any(tos for _, tos, _ in brs):  # 1. brs[].to で明示
+            outs = {}
             for k, ti, to in slots:
-                hits = [e for e, tos in brs if to in tos]
-                outs[(k, ti)] = [single + [e] for e in hits] or [list(single)]
-            for e, tos in brs:
+                hits = [(evs(e), r) for e, tos, r in brs if to in tos]
+                outs[(k, ti)] = hits or [(evs(None), [])]
+            for e, tos, _ in brs:
                 for t in tos:
                     if t not in targets:
                         self.warn(f"{label}: 分岐 {e} の to: {t} が transitions（via: {key[1]}）の遷移先にありません")
-            lone = [to for to in targets if not any(to in tos for _, tos in brs)]
+            lone = [to for to in targets if not any(to in tos for _, tos, _ in brs)]
             if lone:
                 self.warn(f"{label}: 遷移先 {', '.join(lone)} に対応する分岐（brs[].to）がありません")
-            return outs, [single + [e] for e, tos in brs if not tos]
-        evts = [e for e, _ in brs]
-        if len(evts) >= len(targets):  # 2. 出現順で 1 対 1
-            pairs = dict(zip(targets, evts))
-            if len(evts) > 1 and targets:  # 分岐が 1 つだけなら推測の余地がない
-                shown = "、".join(f"{t}→{e}" for t, e in pairs.items())
-                rest = evts[len(targets):]
+            return outs, [(evs(e), r) for e, tos, r in brs if not tos]
+        if len(brs) >= len(targets):  # 2. 出現順で 1 対 1
+            pairs = dict(zip(targets, brs))
+            if len(brs) > 1 and targets:  # 分岐が 1 つだけなら推測の余地がない
+                shown = "、".join(f"{t}→{b[0]}" for t, b in pairs.items())
+                rest = [b[0] for b in brs[len(targets):]]
                 noop = f"、状態不変: {', '.join(rest)}" if rest else ""
                 self.warn(f"{label}: 分岐と遷移先を出現順で対応づけました（{shown}{noop}）。違うなら brs[].to で明示")
-            return {(k, ti): [single + [pairs[to]]] for k, ti, to in slots}, [single + [e] for e in evts[len(targets):]]
+            return ({(k, ti): [(evs(pairs[to][0]), pairs[to][2])] for k, ti, to in slots},
+                    [(evs(e), r) for e, _, r in brs[len(targets):]])
         # 3. 対応づけられない → 過大近似
         self.warn(
-            f"{label}: 分岐 {len(evts)} 個を遷移先 {len(targets)} 個に対応づけられないため、"
+            f"{label}: 分岐 {len(brs)} 個を遷移先 {len(targets)} 個に対応づけられないため、"
             "どの遷移先でもどの分岐 EVT も起きうる扱いにしました（偽の反例の原因）。brs[].to で明示してください"
         )
-        return {(k, ti): [single + [e] for e in evts] for k, ti, _ in slots}, []
+        return {(k, ti): [(evs(e), r) for e, _, r in brs] for k, ti, _ in slots}, []
+
+    def _lint_branch_requires(self, key: Key, brs) -> None:
+        reqs = [r for _, _, r in brs]
+        for r in reqs:
+            for c in r:
+                self.check_states(f"{self.msg(key)} の分岐の requires", c)
+        if not reqs or not all(reqs):
+            return  # 前提の無い分岐はいつでも選べる
+        aggs = {c.get("agg") for r in reqs for c in r}
+        if len(aggs) == 1 and all(len(r) == 1 for r in reqs):
+            agg = next(iter(aggs))
+            known = set((self.stateful.get(agg) or {}).get("states") or []) | {self.initial(self.stateful[agg])} \
+                if agg in self.stateful else set()
+            covered = {s for r in reqs for s in r[0].get("in") or []}
+            if known and known <= covered:
+                return
+        self.warn(f"{self.msg(key)}: どの分岐の前提（brs[].requires）も満たさない場合があり、そのときは配送を拒否する扱いです"
+                  "（前提の無い分岐を 1 つ残すと「それ以外」を表せる）")
 
     def warn(self, msg: str) -> None:
         if msg not in self.warnings:
             self.warnings.append(msg)
 
-    def requires(self, key: Key) -> list[dict]:
-        """(agg, cmd) の配送の前提。出し手（scenarios / policies）すべてに共通する requires だけを返す。
-
-        メッセージは出し手を区別しないので、片方にしか無い前提をかけると違反を見逃す。食い違いは警告する。
-        """
-        per_src = [[c for c in src.get("requires") or [] if isinstance(c, dict)]
-                   for src in chain(self._sc.get(key, []), self._pol.get(key, []))]
-        for c in chain.from_iterable(per_src):
-            self.check_states(f"{self.msg(key)} の requires", c)
-        out: list[dict] = []
-        dropped = False
-        for reqs in per_src:
-            for c in reqs:
-                if c in out:
-                    continue
-                if all(c in other for other in per_src):
-                    out.append(c)
-                else:
-                    dropped = True
-        if dropped:
-            self.warn(
-                f"{self.msg(key)}: 出し手（scenario / policy）によって requires が違うため、共通する前提だけを"
-                "配送の条件にしました（偽の反例の原因）。同じ前提を両方に書くか、CMD を分けてください"
-            )
-        return out
-
-    def issue_conditions(self) -> dict[int, str]:
-        """発行可能な scenario の index → 発行条件の Quint 式（"true"=常時）。POLICY 駆動は含まない。"""
-        entries = {n.get("entry") for n in (self.dml.get("narratives") or []) if isinstance(n, dict)}
-        names = {s.get("name") for s in self.scenarios}
-        incoming: dict[str, set[str]] = defaultdict(set)
-
-        def add(target: Any, cond: str) -> None:
-            if isinstance(target, str) and target in names:
-                incoming[target].add(cond)
-
-        for sc in self.scenarios:
-            evs = scenario_evts(sc)
-            nxt = sc.get("next")
-            targets = [nxt] if isinstance(nxt, str) else list(nxt.values()) if isinstance(nxt, dict) else []
-            if evs:
-                plain = "(" + " or ".join(f"emitted.contains({qstr(e)})" for e in evs) + ")"
-                for target in targets:
-                    add(target, plain)
-            for br in sc.get("brs") or []:
-                if isinstance(br, dict) and br.get("next") and br.get("evt"):
-                    add(br["next"], f"emitted.contains({qstr(br['evt'])})")
-        result: dict[int, str] = {}
-        for i, sc in enumerate(self.scenarios):
-            if not sc.get("cmd"):
-                continue
-            if sc.get("name") in entries:
-                result[i] = "true"
-            elif sc.get("name") in incoming:
-                result[i] = "(" + " or ".join(sorted(incoming[sc["name"]])) + ")"
-            elif self.key(sc) not in self._pol:
-                result[i] = "true"  # 時刻駆動・外部起因の自発的な操作
-        return result
-
 
 class Gen:
     def __init__(self, model: Model):
         self.m = model
-        self.vars = [stvar(n) for n in model.stateful] + ["emitted", "inbox", "pend"]
-        self.sys_actions: list[str] = []
-        self.env_actions: list[str] = []
+        self.vars = [stvar(n) for n in model.stateful] + ["emitted", "inbox", "pend", "autoRan"]
+        # sys: 配送・発火・タイマー / env: 人・外部の操作 / auto_step: 人でない自発操作（safety 用）/
+        # auto_live: 同じ操作の liveness 用（1 回まで・受け付けられるときだけ）
+        self.groups: dict[str, list[str]] = {"sys": [], "env": [], "auto_step": [], "auto_live": []}
         self.enabled: dict[str, str] = {}
         self.desc: dict[str, str] = {}  # アクション名 → 反例の要約に出す説明
-        self.issue_desc: dict[str, str] = {}  # メッセージ → それを出す利用者操作の説明（状態の差から手順を起こす用）
+        self.meta: dict[str, dict] = {}  # アクション名 → 反例を読むための情報
+        self.issue_desc: dict[str, str] = {}  # メッセージ → それを出す操作の説明（状態の差から手順を起こす用）
+        self.accept: dict[str, str] = {}  # メッセージ → 受け付けられる条件（タイマー・自発操作のガード）
+        self.progress: dict[str, str] = {}  # メッセージ → 受け付けると状態が変わる条件（repeat のタイマー）
+        self.by_name: dict[str, Msg] = {m.name: m for m in model.msgs}
         self.lines: list[str] = []
         # 反例の要約用に、性質を Python 側でも持つ（条件は (変数, 状態の集合)）
         self.safety: list[tuple[str, list[tuple[str, list[str]]]]] = []
         self.liveness: list[tuple[str, tuple[str, list[str]], tuple[str, list[str]]]] = []
+        self.inv_val: dict[str, str] = {}  # 不変条件名 → Quint の val 名
         # 到達確認: (val 名, 表示, 使っている不変条件, 条件)
         self.reach: list[tuple[str, str, list[str], tuple[str, list[str]]]] = []
+
+    @property
+    def sys_actions(self) -> list[str]:
+        return self.groups["sys"]
+
+    @property
+    def env_actions(self) -> list[str]:
+        return self.groups["env"]
 
     @staticmethod
     def items(xs: list[str], indent: str = "    ") -> list[str]:
         """Quint の all / any の要素列（最後だけカンマ無し）。"""
         return [indent + x + ("," if i < len(xs) - 1 else "") for i, x in enumerate(xs)]
 
-    def action(self, name: str, guards: list[str], assigns: dict[str, str], env: bool = False, desc: str = "") -> None:
+    def action(self, name: str, guards: list[str], assigns: dict[str, str], env: bool = False, desc: str = "",
+               group: str | None = None, meta: dict | None = None) -> str:
         base, n = name, 1
         while name in self.desc:  # 記号違いだけの名前が同じ識別子になったとき
             n += 1
             name = f"{base}_{n}"
-        (self.env_actions if env else self.sys_actions).append(name)
+        self.groups[group or ("env" if env else "sys")].append(name)
         self.desc[name] = desc
-        self.enabled[name] = "and { " + ", ".join(guards) + " }" if guards else "true"
+        self.meta[name] = meta or {}
+        self.enabled[name] = qand(guards)
         body = list(guards) + [f"{v}' = {assigns.get(v, v)}" for v in self.vars]
         self.lines += [f"  action {name} = all {{", *self.items(body), "  }", ""]
+        return name
 
     def pycond(self, c: dict) -> tuple[str, list[str]]:
         """条件 {agg, in} → (状態変数, 状態のリスト)。agg は states を持つ集約でなければならない。"""
@@ -487,118 +766,184 @@ class Gen:
 
     def cond(self, c: dict) -> str:
         v, states = self.pycond(c)
-        return "(" + " or ".join(f"{v} == {qstr(s)}" for s in states) + ")"
+        return "(" + " or ".join(f"{v} == {qstr(s)}" for s in states) + ")" if states else "false"
 
-    def emit(self, evts: list[str]) -> dict[str, str]:
-        """EVT の発行: emitted に足し、それを起点にする POLICY を pend に入れる。"""
-        if not evts:
-            return {}
-        out = {"emitted": f"emitted.union({qset(evts)})"}
-        pols = sorted({n for e in evts for n in self.m.pend_triggers.get(e, [])})
-        if pols:
-            out["pend"] = f"pend.union({qset(pols)})"
+    def emit(self, evts: list[str], pend_base: str = "pend") -> dict[str, str]:
+        """EVT の発行: 覚える EVT を emitted に足し、取り消すタイマーの札を除き、起点にする POLICY の札を入れる。"""
+        out: dict[str, str] = {}
+        evts = uniq(evts)
+        tracked = [e for e in evts if e in self.m.tracked_evts]
+        if tracked:
+            out["emitted"] = f"emitted.union({qset(tracked)})"
+        cancel = sorted({t for e in evts for t in self.m.pend_cancels.get(e, [])})
+        arm = sorted({t for e in evts for t in self.m.pend_triggers.get(e, [])})
+        pend = pend_base
+        if cancel:
+            pend = f"{pend}.exclude({qset(cancel)})"
+        if arm:
+            pend = f"{pend}.union({qset(arm)})"
+        if pend != "pend":
+            out["pend"] = pend
         return out
 
-    def delivery(self, key: Key) -> None:
+    def delivery(self, msg: Msg) -> None:
         m = self.m
-        agg_name, cmd = key
-        msg = m.msg(key)
-        base = f"{ident(agg_name or '_')}_{ident(cmd)}"
-        trs = m.transitions(key)
-        consume = {} if m.duplicates else {"inbox": f"inbox.exclude({qset([msg])})"}
-        guard_in = f"inbox.contains({qstr(msg)})"
-        req = [self.cond(c) for c in m.requires(key)]
-        req_ng = ["not(and { " + ", ".join(req) + " })"] if req else []
+        agg_name, cmd = msg.key
+        base = f"{ident(agg_name or '_')}_{ident(cmd)}" + (f"_v{msg.index + 1}" if msg.index else "")
+        trs = m.transitions(msg.key)
+        consume = {} if m.duplicates else {"inbox": f"inbox.exclude({qset([msg.name])})"}
+        guard_in = f"inbox.contains({qstr(msg.name)})"
+        for c in msg.reqs:
+            m.check_states(f"{msg.base} の requires", c)
+        req = [self.cond(c) for c in msg.reqs]
         stv = stvar(agg_name) if agg_name in m.stateful else None
+        accepts: list[list[str]] = []
+        moves: list[list[str]] = []
+        lab = msg.label
 
         if trs and stv:
-            outs, noops = m.evt_plan(key)
+            outs, noops = m.evt_plan(msg.key)
             for k, (frm, tos) in enumerate(trs):
                 for ti, to in enumerate(tos):
                     alts = outs[(k, ti)]
-                    for ai, evts in enumerate(alts):
+                    for ai, (evts, breq) in enumerate(alts):
+                        g = [f"{stv} == {qstr(frm)}"] + req + [self.cond(c) for c in breq]
+                        accepts.append(g)
+                        if to != frm:
+                            moves.append(g)
                         self.action(
                             f"deliver_{base}_{k}_{ti}" + (f"_{ai}" if len(alts) > 1 else ""),
-                            [guard_in, f"{stv} == {qstr(frm)}"] + req,
+                            [guard_in] + g,
                             {**consume, stv: qstr(to), **self.emit(evts)},
-                            desc=f"{msg} を配送 → {agg_name}: {frm} → {to}" + (f"（{', '.join(evts)}）" if evts else ""),
+                            desc=f"{sp(lab)}を配送 → {agg_name}: {frm} → {to}" + (f"（{', '.join(evts)}）" if evts else ""),
+                            meta={"kind": "deliver", "msg": msg.name, "var": stv, "from": frm, "to": to, "evts": evts},
                         )
-            froms = sorted({f for f, _ in trs})
+            froms = uniq(f for f, _ in trs)
+            in_froms = "(" + " or ".join(f"{stv} == {qstr(f)}" for f in froms) + ")"
             # 状態不変で EVT だけ発生する分岐（例: 条件未達で確定しない）
-            for ei, evts in enumerate(noops):
+            for ei, (evts, breq) in enumerate(noops):
+                g = [in_froms] + req + [self.cond(c) for c in breq]
+                accepts.append(g)
                 self.action(
-                    f"deliver_{base}_noop_{ei}",
-                    [guard_in, "(" + " or ".join(f"{stv} == {qstr(f)}" for f in froms) + ")"] + req,
-                    {**consume, **self.emit(evts)},
-                    desc=f"{msg} を配送 → {agg_name} は状態そのまま（{', '.join(evts)}）",
+                    f"deliver_{base}_noop_{ei}", [guard_in] + g, {**consume, **self.emit(evts)},
+                    desc=f"{sp(lab)}を配送 → {agg_name} は状態そのまま（{', '.join(evts)}）",
+                    meta={"kind": "deliver", "msg": msg.name, "var": stv, "evts": evts},
                 )
-            # 現在状態から遷移できない、または前提を満たさない → 拒否
-            mismatch = "and { " + ", ".join(f"{stv} != {qstr(f)}" for f in froms) + " }"
-            reject = f"or {{ {mismatch}, {req_ng[0]} }}" if req_ng else mismatch
-            self.action(f"reject_{base}", [guard_in, reject], consume,
-                        desc=f"{msg} を拒否（{agg_name} の状態が合わない、または前提 requires を満たさない）")
         else:
             # 遷移を持たない CMD（属性変更・副作用）: 状態不変で EVT を発行
-            single, brs = m.branches(key)
-            for ci, ch in enumerate([e for e, _ in brs] or [None]):
-                evts = single + ([ch] if ch else [])
-                self.action(f"deliver_{base}_{ci}", [guard_in] + req, {**consume, **self.emit(evts)},
-                            desc=f"{msg} を配送" + (f"（{', '.join(evts)}）" if evts else ""))
-            if req_ng:
-                self.action(f"reject_{base}", [guard_in] + req_ng, consume,
-                            desc=f"{msg} を拒否（前提 requires を満たさない）")
+            single, brs = m.branches(msg.key)
+            if brs:
+                m._lint_branch_requires(msg.key, brs)
+            choices = [(uniq(single + [e]), r) for e, _, r in brs] or [(single, [])]
+            for ci, (evts, breq) in enumerate(choices):
+                g = req + [self.cond(c) for c in breq]
+                accepts.append(g)
+                self.action(f"deliver_{base}_{ci}", [guard_in] + g, {**consume, **self.emit(evts)},
+                            desc=f"{sp(lab)}を配送" + (f"（{', '.join(evts)}）" if evts else ""),
+                            meta={"kind": "deliver", "msg": msg.name, "evts": evts})
+        acc = qor([qand(g) for g in accepts])
+        self.accept[msg.name] = acc
+        self.progress[msg.name] = qor([qand(g) for g in moves])
+        if acc != "true":
+            # 現在状態から遷移できない、前提を満たさない、どの分岐の前提も満たさない → 拒否
+            self.action(f"reject_{base}", [guard_in, f"not({acc})"], consume,
+                        desc=f"{sp(lab)}を拒否", meta={"kind": "reject", "msg": msg.name})
 
     def policy_fire(self, i: int, p: dict) -> None:
-        """発火に要る札が pend にすべて揃えば発火し、札を取り除く（2 周目にも発火する）。"""
-        name, toks = self.m.pol_names[i], self.m.pend_tokens[i]
+        """発火に要る札が pend にすべて揃えば発火し、札を取り除く（2 周目にも発火する）。
+
+        タイマーは、送るメッセージが受け付けられるときだけ満了する（それまで保留）。
+        """
+        m = self.m
+        name, toks = m.pol_names[i], m.pend_tokens[i]
         if not toks:
             return
+        timer = m.timers.get(i)
+        msg = m.pol_msg.get(i)
         guards = [f"pend.contains({qstr(t)})" for t in toks]
-        assigns = {"pend": f"pend.exclude({qset(toks)})"}
+        pend = f"pend.exclude({qset(toks)})"
+        again = m.again_token.get(i)
+        if again and msg:
+            pend = f"{pend}.union({qset([again])})"
+        assigns = {"pend": pend}
         sends = ""
-        if p.get("cmd"):
-            msg = self.m.msg(self.m.key(p))
-            assigns["inbox"] = f"inbox.union({qset([msg])})"
-            sends = f" → {msg} を送る"
-        self.action(f"fire_{ident(name)}", guards, assigns, desc=f"自動処理 {name} が発火{sends}")
+        if msg:
+            if timer is not None and self.accept[msg.name] != "true":
+                guards.append(self.accept[msg.name])
+            assigns["inbox"] = f"inbox.union({qset([msg.name])})"
+            sends = f" → {sp(msg.label)}を送る"
+        elif p.get("evt"):  # cmd の無い自動処理が evt だけを持つ
+            assigns.update(self.emit([p["evt"]], pend_base=pend))
+            sends = f"（{p['evt']}）"
+        what = f"タイマー {name}（{timer.get('after') or '時間'}）が満了" if timer is not None else f"自動処理 {name} が発火"
+        self.action(f"fire_{ident(name)}", guards, assigns, desc=what + sends,
+                    meta={"kind": "fire", "policy": name, "msg": msg.name if msg else None})
+        if again and msg:
+            self.action(f"again_{ident(name)}",
+                        [f"pend.contains({qstr(again)})", f"not(inbox.contains({qstr(msg.name)}))", self.progress[msg.name]],
+                        {"inbox": f"inbox.union({qset([msg.name])})"},
+                        desc=f"タイマー {name} が再び満了（repeat）{sends}",
+                        meta={"kind": "again", "policy": name, "msg": msg.name})
+
+    def issues(self) -> None:
+        m = self.m
+        for i, cond in m.issue_cond.items():
+            sc = m.scenarios[i]
+            msg = m.sc_msg[i]
+            kind = m.sc_kind[i]
+            guards = ([] if cond == "true" else [cond]) + [f"not(inbox.contains({qstr(msg.name)}))"]
+            desc = f"{sc.get('actor') or '利用者'} が「{sc.get('name')}」（{msg.base}）を出す"
+            send = {"inbox": f"inbox.union({qset([msg.name])})"}
+            meta = {"kind": "issue", "msg": msg.name, "scenario": sc.get("name")}
+            if kind == "auto":
+                self.action(f"issue_{i}_{ident(sc['cmd'])}", guards, send, desc=desc, group="auto_step", meta=meta)
+                tag = f"S{i}"
+                live = guards + [f"not(autoRan.contains({qstr(tag)}))"]
+                if self.accept[msg.name] != "true":
+                    live.append(self.accept[msg.name])
+                self.action(f"auto_{i}_{ident(sc['cmd'])}", live, {**send, "autoRan": f"autoRan.union({qset([tag])})"},
+                            desc=desc + "（人でない actor・いずれ必ず起きる扱い）", group="auto_live",
+                            meta={**meta, "kind": "auto"})
+            else:
+                # 人の操作は liveness の「人の操作のあいだ」を区切る（autoRan を数え直す）
+                self.action(f"issue_{i}_{ident(sc['cmd'])}", guards, {**send, "autoRan": "Set()"}, env=True, desc=desc,
+                            meta=meta)
+            self.issue_desc.setdefault(msg.name, desc)
 
     def build(self) -> str:
         m = self.m
-        for key in m.msgs:
-            self.delivery(key)
+        for msg in m.msgs:
+            self.delivery(msg)
         for i, p in enumerate(m.policies):
             self.policy_fire(i, p)
-        for i, cond in m.issue_conditions().items():
-            sc = m.scenarios[i]
-            msg = m.msg(m.key(sc))
-            guards = ([] if cond == "true" else [cond]) + [f"not(inbox.contains({qstr(msg)}))"]
-            desc = f"{sc.get('actor') or '利用者'} が「{sc.get('name')}」（{msg}）を出す"
-            self.action(f"issue_{i}_{ident(sc['cmd'])}", guards, {"inbox": f"inbox.union({qset([msg])})"}, env=True, desc=desc)
-            self.issue_desc.setdefault(msg, desc)
+        self.issues()
 
-        allacts = self.sys_actions + self.env_actions
+        g = self.groups
+        step_acts = g["sys"] + g["env"] + g["auto_step"]
+        live_sys = g["sys"] + g["auto_live"]
         unchanged = ", ".join(f"{v}' = {v}" for v in self.vars)
 
         def head(module: str, extra_vars: list[str], extra_init: list[str]) -> list[str]:
             """モジュールの前半（変数・init・アクション・優先スケジューラの部品）。"""
             h = [f"module {module} {{"]
             h += [f"  var {stvar(n)}: str" for n in m.stateful]
-            h += ["  var emitted: Set[str]", "  var inbox: Set[str]", "  var pend: Set[str]", *extra_vars, ""]
+            h += ["  var emitted: Set[str]", "  var inbox: Set[str]", "  var pend: Set[str]", "  var autoRan: Set[str]",
+                  *extra_vars, ""]
             init = [f"{stvar(n)}' = {qstr(m.initial(a))}" for n, a in m.stateful.items()]
-            init += ["emitted' = Set()", "inbox' = Set()", "pend' = Set()", *extra_init]
+            init += ["emitted' = Set()", "inbox' = Set()", "pend' = Set()", "autoRan' = Set()", *extra_init]
             h += ["  action init = all {", *self.items(init), "  }", ""]
             h += self.lines
-            h += [f"  val en_{n} = {self.enabled[n]}" for n in allacts]
-            sys_en = "or { " + ", ".join(f"en_{n}" for n in self.sys_actions) + " }" if self.sys_actions else "false"
-            env_en = "or { " + ", ".join(f"en_{n}" for n in self.env_actions) + " }" if self.env_actions else "false"
+            h += [f"  val en_{n} = {self.enabled[n]}" for n in step_acts + g["auto_live"]]
+            sys_en = qor([f"en_{n}" for n in live_sys])
+            env_en = qor([f"en_{n}" for n in g["env"]])
             return h + [f"  val sysEnabled = {sys_en}", f"  val envEnabled = {env_en}"]
 
         def scheduler(name: str, sys_extra: str = "", other_extra: str = "") -> list[str]:
             """優先スケジューラ（システム遷移 → 利用者操作 → 停止）。extra は各枝に足す代入。"""
             # アクションが無い側も、すべての変数に代入する形にする（Quint は枝ごとに代入の過不足を調べる）
             none = f"all {{ false, {unchanged} }}"
-            sys_step = "any { " + ", ".join(self.sys_actions) + " }" if self.sys_actions else none
-            env_step = "any { " + ", ".join(self.env_actions) + " }" if self.env_actions else none
+            sys_step = "any { " + ", ".join(live_sys) + " }" if live_sys else none
+            env_step = "any { " + ", ".join(g["env"]) + " }" if g["env"] else none
             return [
                 f"  action {name} = any {{",
                 f"    all {{ sysEnabled, {sys_step}{sys_extra} }},",
@@ -610,7 +955,7 @@ class Gen:
 
         out = ["// 自動生成: scripts/dml_to_quint.py（手で編集しない）", *head(MODULE, [], [])]
         # アクションが 1 つも無いモデルでも変数を代入する（Quint は代入の無い遷移を受け付けない）
-        out += ["  action step = any {", *self.items(allacts or [f"all {{ {unchanged} }}"]), "  }", ""]
+        out += ["  action step = any {", *self.items(step_acts or [f"all {{ {unchanged} }}"]), "  }", ""]
         out += scheduler("stepLive")  # liveness 用
 
         safeties, quiets = [], []
@@ -626,11 +971,13 @@ class Gen:
                 body = ", ".join(self.cond(c) for c in conds)
                 out.append(f"  val inv_{nm} = not(and {{ {body} }})")
                 safeties.append(f"inv_{nm}")
+                self.inv_val[raw] = f"inv_{nm}"
                 self.safety.append((raw, [self.pycond(c) for c in conds]))
             elif inv.get("kind") == "liveness":
                 w, e = self.cond(inv["when"]), self.cond(inv["eventually"])
                 out.append(f"  val quiet_{nm} = not(sysEnabled) implies (not({w}) or {e})")
                 quiets.append(f"quiet_{nm}")
+                self.inv_val[raw] = f"quiet_{nm}"
                 self.liveness.append((raw, self.pycond(inv["when"]), self.pycond(inv["eventually"])))
                 conds = [inv["when"]]  # eventually に届かないことは liveness 自体が反例で示す
             else:
@@ -649,7 +996,7 @@ class Gen:
         # 止まらない自動処理（輪）の検査用の写し。trail は「最後の利用者操作のあと、システム側の遷移だけで
         # 通ってきた状態」。そこへ戻ってきたら、配送・発火だけで同じ状態を回り続けられる（静止しない）
         cur = "(" + ", ".join(self.vars) + ")"
-        ttype = "(" + ", ".join(["str"] * len(m.stateful) + ["Set[str]"] * 3) + ")"
+        ttype = "(" + ", ".join(["str"] * len(m.stateful) + ["Set[str]"] * 4) + ")"
         out += head(LOOP_MODULE, [f"  var trail: Set[{ttype}]"], ["trail' = Set()"])
         out += scheduler("stepLoop", f", trail' = trail.union(Set({cur}))", ", trail' = Set()")
         out += [f"  val noSysLoop = not(trail.contains({cur}))", "}", ""]
@@ -841,6 +1188,8 @@ def run_tlc(quint: list[str], qnt: Path, invariant: str, step: str, timeout: int
     return parse_tlc(out, timed_out, time.monotonic() - t0)
 
 
+
+
 def strval(v: str | None) -> str:
     return (v or "").strip().strip('"')
 
@@ -855,26 +1204,86 @@ def members(v: str | None) -> list[str]:
     return re.findall(r'"([^"]*)"', v or "")
 
 
-def describe_step(prev: dict[str, str], st: dict[str, str], gen: Gen, changed: bool) -> str:
-    """アクション名が出ない遷移（優先スケジューラ上）を、前後の状態の差から言葉にする。"""
+def reject_reasons(msg: Msg | None, state: dict[str, str], gen: Gen) -> list[str]:
+    """メッセージが拒否された理由（満たされなかった遷移元・前提）を、拒否の直前の状態から言葉にする。"""
+    if msg is None:
+        return []
+    m = gen.m
+    agg, _ = msg.key
+    out: list[str] = []
+    trs = m.transitions(msg.key)
+    if trs and agg in m.stateful:
+        cur = strval(state.get(stvar(agg)))
+        froms = uniq(f for f, _ in trs)
+        if cur not in froms:
+            out.append(f"{agg} が {' / '.join(froms)} でない（いま {cur}）")
+    for c in msg.reqs:
+        v, states = gen.pycond(c)
+        cur = strval(state.get(v))
+        if cur not in states:
+            out.append(f"前提 requires: {c['agg']} が {' / '.join(states)} でない（いま {cur}）")
+    if not out:
+        _, brs = m.branches(msg.key)
+        if brs and all(r for *_, r in brs) and not any(all(holds(state, gen.pycond(c)) for c in r) for *_, r in brs):
+            out.append("どの分岐の前提（brs[].requires）も満たさない")
+    return out
+
+
+def _tokens_of(evts: list[str], gen: Gen) -> set[str]:
+    return {t for e in evts for t in gen.m.pend_triggers.get(e, [])}
+
+
+def explain(prev: dict[str, str], st: dict[str, str], gen: Gen) -> tuple[str, bool]:
+    """アクション名が出ない遷移（優先スケジューラ上）を、前後の状態の差から言葉にする。
+
+    (説明, 説明に状態の変化を含めたか)。
+    """
     def diff(var: str) -> tuple[list[str], list[str]]:
         a, b = members(prev.get(var)), members(st.get(var))
         return [x for x in b if x not in a], [x for x in a if x not in b]
 
     sent, gone = diff("inbox")
-    _, fired = diff("pend")
-    evts, _ = diff("emitted")
-    if fired:
-        names = ", ".join(dict.fromkeys(t.split("@")[0] for t in fired))
-        return f"自動処理 {names} が発火" + (f" → {', '.join(sent)} を送る" if sent else "")
-    if sent:
-        return "、".join(gen.issue_desc.get(msg, f"{msg} が出される") for msg in sent)
+    armed, removed = diff("pend")
+    ran, _ = diff("autoRan")
+    changes = {v: (strval(prev.get(v)), strval(val)) for v, val in st.items()
+               if v.startswith("st_") and strval(prev.get(v)) != strval(val)}
     if gone:
-        msg = ", ".join(gone)
-        if changed or evts:
-            return f"{msg} を配送" + (f"（{', '.join(evts)}）" if evts else "")
-        return f"{msg} を拒否（または、状態も EVT も変わらない配送）"
-    return "（変化なし）"
+        name = gone[0]
+        msg = gen.by_name.get(name)
+        label = msg.label if msg else name
+        cands = [(n, mt) for n, mt in gen.meta.items() if mt.get("kind") == "deliver" and mt.get("msg") == name]
+        if changes:
+            hits = [(n, mt) for n, mt in cands if mt.get("var") in changes
+                    and (mt.get("from"), mt.get("to")) == changes[mt["var"]]]
+        else:
+            if reject_reasons(msg, prev, gen):
+                return f"{sp(label)}を拒否 — " + "、".join(reject_reasons(msg, prev, gen)), False
+            hits = [(n, mt) for n, mt in cands if "to" not in mt]
+        have = set(armed) | set(members(prev.get("pend")))
+        narrowed = [(n, mt) for n, mt in hits if _tokens_of(mt.get("evts") or [], gen) <= have]
+        hits = narrowed or hits
+        if hits:
+            return gen.desc[hits[0][0]], bool(changes)
+        return f"{sp(label)}を配送", False
+    pols = uniq(re.split(r"[@~]", t)[0] for t in removed)
+    if pols:
+        fires = [n for n, mt in gen.meta.items() if mt.get("kind") == "fire" and mt.get("policy") in pols]
+        if fires:
+            return "、".join(gen.desc[n] for n in fires), False
+        return f"自動処理 {', '.join(pols)} が発火" + (f" → {', '.join(sent)} を送る" if sent else ""), False
+    if sent:
+        name = sent[0]
+        if ran:
+            autos = [n for n, mt in gen.meta.items() if mt.get("kind") == "auto" and mt.get("msg") == name]
+            if autos:
+                return gen.desc[autos[0]], False
+        if name in gen.issue_desc:
+            return "、".join(gen.issue_desc.get(s, f"{s} が出される") for s in sent), False
+        agains = [n for n, mt in gen.meta.items() if mt.get("kind") == "again" and mt.get("msg") == name]
+        if agains:
+            return gen.desc[agains[0]], False
+        return f"{name} が出される", False
+    return "（変化なし）", False
 
 
 def describe_trace(res: TlcResult, gen: Gen) -> list[str]:
@@ -883,31 +1292,49 @@ def describe_trace(res: TlcResult, gen: Gen) -> list[str]:
     for i, ((_, prev), (act, st)) in enumerate(zip(res.trace, res.trace[1:]), start=1):
         changes = [f"{v[3:]}: {strval(prev.get(v))} → {strval(val)}"
                    for v, val in st.items() if v.startswith("st_") and strval(prev.get(v)) != strval(val)]
-        what = gen.desc.get(act or "", "")
-        if not what:  # 優先スケジューラ上（stepLive / stepLoop）では個々のアクション名が出ない
-            what = describe_step(prev, st, gen, bool(changes))
+        meta = gen.meta.get(act or "")
+        if act in gen.desc:
+            what = gen.desc[act]
+            shown = (meta or {}).get("kind") == "deliver" and len(changes) <= 1
+            if (meta or {}).get("kind") == "reject":
+                reasons = reject_reasons(gen.by_name.get(meta.get("msg")), prev, gen)
+                if reasons:
+                    what += " — " + "、".join(reasons)
+        else:  # 優先スケジューラ上（stepLive / stepLoop）では個々のアクション名が出ない
+            what, shown = explain(prev, st, gen)
+            shown = shown and len(changes) <= 1
         loop = "  ← ここからループ" if res.loop_to is not None and i == res.loop_to else ""
         lines.append(f"  {i:>2}. {what}{loop}")
-        if not (act or "").startswith("deliver_") or len(changes) > 1:  # 配送の説明に状態の変化は書いてある
+        if not shown:  # 配送の説明に状態の変化は書いてある
             lines += [f"        {c}" for c in changes]
     if res.trace:
         pending = members(res.final.get("inbox"))
         if pending:
-            lines.append(f"      配送待ち: {', '.join(pending)}")
+            lines.append(f"      配送待ち: {', '.join((gen.by_name[p].label if p in gen.by_name else p) for p in pending)}")
         if res.loop_to is not None:
             lines.append(f"      （{res.loop_to} 番目の状態に戻って、以降は同じことを繰り返す）")
     return lines
 
 
-def report_safety(res: TlcResult, gen: Gen) -> list[str]:
+def broken_safety(res: TlcResult, gen: Gen, only: list[str] | None = None) -> list[str]:
     final = res.final
-    broken = [name for name, conds in gen.safety if conds and all(holds(final, c) for c in conds)]
+    return [name for name, conds in gen.safety
+            if conds and all(holds(final, c) for c in conds) and (only is None or name in only)]
+
+
+def broken_liveness(res: TlcResult, gen: Gen, only: list[str] | None = None) -> list[str]:
+    final = res.final
+    return [name for name, w, e in gen.liveness
+            if holds(final, w) and not holds(final, e) and (only is None or name in only)]
+
+
+def report_safety(res: TlcResult, gen: Gen, only: list[str] | None = None) -> list[str]:
+    broken = broken_safety(res, gen, only)
     return [f"  破れた不変条件: {', '.join(broken) or '（特定できず）'}"] + describe_trace(res, gen)
 
 
-def report_quiet(res: TlcResult, gen: Gen) -> list[str]:
-    final = res.final
-    broken = [name for name, w, e in gen.liveness if holds(final, w) and not holds(final, e)]
+def report_quiet(res: TlcResult, gen: Gen, only: list[str] | None = None) -> list[str]:
+    broken = broken_liveness(res, gen, only)
     return [
         f"  破れた性質: {', '.join(broken) or '（特定できず）'}",
         "  システム側の配送・自動処理が尽きたのに、結果に届いていない（次の一手が人の操作なら、それを待っているだけの可能性もある）",
@@ -931,6 +1358,38 @@ def verdict(label: str, res: TlcResult) -> str:
     if res.status == "timeout":
         return f"⏱ {label}: 打ち切り — {depth_text(res)}（{t}{n}）"
     return f"⚠ {label}: TLC の実行に失敗"
+
+
+def diagnose(gen: Gen) -> list[str]:
+    """打ち切りのとき、状態を膨らませている要因と減らす手がかり（目安）。"""
+    m = gen.m
+    env = [(i, m.scenarios[i]) for i in m.issue_cond if m.sc_kind[i] != "auto"]
+    always = [sc.get("name") for i, sc in env if m.issue_cond[i] == "true"]
+    autos = [m.scenarios[i].get("name") for i in m.issue_cond if m.sc_kind[i] == "auto"]
+    combos = 1
+    dims = []
+    for name, agg in m.stateful.items():
+        n = len(set(agg["states"]) | {m.initial(agg)})
+        combos *= n
+        dims.append(f"{name} {n}")
+    split = [msg.label for msg in m.msgs if msg.index]
+    lines = [
+        "  状態を膨らませている要因（目安）:",
+        f"    人・外部の操作（環境の一手。割り込みの組み合わせが増える）: {len(env)} 個"
+        + (f"。うち条件なしでいつでも出せる {len(always)} 個（{'、'.join(always[:6])}{' …' if len(always) > 6 else ''}）" if always else ""),
+        f"    人でない actor の自発操作: {len(autos)} 個" + (f"（{'、'.join(autos[:6])}）" if autos else ""),
+        f"    自動処理 POLICY: {len(m.policies)} 個（うちタイマー {len(m.timers)} 個）、配送されるメッセージ: {len(m.msgs)} 種"
+        + (f"（出し手の前提で分けたもの {len(split)} 種）" if split else ""),
+        f"    集約の状態の組み合わせ: {' × '.join(dims) or '—'} = {combos:,} 通り",
+        f"    覚える EVT（next の発行条件）: {len(m.tracked_evts)} 個（最大 {2 ** len(m.tracked_evts):,} 通り）",
+        "    これに配送待ち（inbox）・発火待ち（pend）の組み合わせが掛かる",
+        "  減らす手がかり:",
+        "    - 業務上同時には起きない人の操作に、next（先行 EVT）や requires（前提）を書く。いつでも出せる操作が多いほど割り込みが増える",
+        "    - 不変条件に関係しない集約・自動処理・操作を外した写し（scratchpad）で検査する",
+        "    - 機械的な処理をする人でない actor のシナリオは、POLICY に寄せる（POLICY と同じ CMD なら自動で寄せる）",
+        "    - --timeout を延ばす（深さ 1 手ごとに状態数は数倍に増えるので、延ばしても数手しか深くならないことが多い）",
+    ]
+    return lines
 
 
 def liveness_checkable(gen: Gen) -> bool:
@@ -971,31 +1430,86 @@ def check_loop(quint: list[str], qnt: Path, gen: Gen, timeout: int) -> int:
     return 2
 
 
-def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: int, do_reach: bool) -> int:
-    rc = 0
-    jobs = [("safety", "allInvariants", "step", report_safety)]
-    if liveness_checkable(gen):
-        jobs.append(("liveness（静止検査）", "allQuiescent", "stepLive", report_quiet))
+RESULT_MARK = {"ok": "✅", "violated": "❌", "bounded": "⏱", "unreached": "∅", "unchecked": "？"}
+RESULT_TEXT = {"ok": "網羅して違反なし", "violated": "反例あり", "bounded": "打ち切り（途中まで違反なし）",
+               "unreached": "空振り（条件に届かない）", "unchecked": "未検査"}
+
+
+def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: int, do_reach: bool,
+          first: bool = False) -> int:
+    """TLC で網羅検査し、不変条件ごとの合否を gen.check_summary に残す（main が JSON に書く）。"""
+    results: dict[str, dict] = {}
+    for name, _ in gen.safety:
+        results[name] = {"name": name, "kind": "safety", "result": "unchecked", "detail": ""}
+    for name, *_ in gen.liveness:
+        results[name] = {"name": name, "kind": "liveness", "result": "unchecked", "detail": ""}
+    state = {"rc": 0, "error": False, "incomplete": [], "timeouts": 0}
     seen: list[dict[str, str]] = []  # 反例に出てきた状態（到達確認を TLC なしで済ませるのに使う）
-    for label, inv, step, reporter in jobs:
-        print(f"▶ TLC: {label} …", flush=True)
-        res = run_tlc(quint, qnt, inv, step, timeout)
-        print(verdict(label, res))
-        if res.status == "violation":
-            rc = 1
-            seen += [st for _, st in res.trace]
-            print("\n".join(reporter(res, gen)))
-        elif res.status == "timeout":
-            rc = rc or EXIT_INCOMPLETE
-        elif res.status == "error":
-            # Java・Apalache の取得・型検査の失敗は、続く検査でも同じく失敗するのでここで止める
-            print("\n".join(res.log.strip().splitlines()[-15:]), file=sys.stderr)
-            return 2
-    if gen.liveness and not gen.m.duplicates:
-        code = check_loop(quint, qnt, gen, timeout)
-        if code == 2:
-            return 2
-        rc = rc or code
+
+    def mark(names, result: str, detail: str) -> None:
+        for n in names:
+            results[n].update(result=result, detail=detail)
+
+    def run_group(label: str, names: list[str], step: str, whole: str, reporter, finder) -> bool:
+        """不変条件の組を検査し、反例が出たら破れたものを除いて残りを検査し直す。False = 実行の失敗。"""
+        remaining = list(names)
+        while remaining:
+            inv = whole if remaining == names else ",".join(gen.inv_val[n] for n in remaining)
+            lab = label if remaining == names else f"{label}（残り {len(remaining)} 件）"
+            print(f"▶ TLC: {lab} …", flush=True)
+            res = run_tlc(quint, qnt, inv, step, timeout)
+            print(verdict(lab, res))
+            if res.status == "ok":
+                mark(remaining, "ok", f"網羅して違反なし（{res.distinct:,} 状態）" if res.distinct else "網羅して違反なし")
+                return True
+            if res.status == "timeout":
+                state["timeouts"] += 1
+                state["rc"] = state["rc"] or EXIT_INCOMPLETE
+                mark(remaining, "bounded", depth_text(res))
+                print("\n".join(diagnose(gen)))
+                return True
+            if res.status == "error":
+                # Java・Apalache の取得・型検査の失敗は、続く検査でも同じく失敗するのでここで止める
+                print("\n".join(res.log.strip().splitlines()[-15:]), file=sys.stderr)
+                mark(remaining, "unchecked", "TLC の実行に失敗")
+                state["error"] = True
+                return False
+            state["rc"] = 1
+            seen.extend(st for _, st in res.trace)
+            print("\n".join(reporter(res, gen, remaining)))
+            broken = finder(res, gen, remaining)
+            if not broken:
+                mark(remaining, "unchecked", "反例が出たが、どの不変条件が破れたか特定できなかった")
+                return True
+            steps = f"{res.trace_steps} 手" if res.trace_steps is not None else "手数は読み取れず"
+            mark(broken, "violated", f"反例あり（{steps}）")
+            remaining = [n for n in remaining if n not in broken]
+            if first and remaining:
+                mark(remaining, "unchecked", "最初の反例で止めた（--first）")
+                return True
+        return True
+
+    if not run_group("safety", [n for n, _ in gen.safety], "step", "allInvariants", report_safety, broken_safety) \
+            and state["error"]:
+        return _finish(gen, results, state, 2)
+    if gen.liveness:
+        if liveness_checkable(gen):
+            if not run_group("liveness（静止検査）", [n for n, *_ in gen.liveness], "stepLive", "allQuiescent",
+                             report_quiet, broken_liveness):
+                return _finish(gen, results, state, 2)
+            code = check_loop(quint, qnt, gen, timeout)
+            if code == 2:
+                state["error"] = True
+                return _finish(gen, results, state, 2)
+            if code:
+                state["rc"] = state["rc"] or code
+                state["incomplete"].append("止まらない自動処理がある、または未確認")
+                for r in results.values():
+                    if r["kind"] == "liveness" and r["result"] == "ok":
+                        r["detail"] += "。ただし止まらない自動処理の経路は確かめていない"
+        else:
+            mark([n for n, *_ in gen.liveness], "unchecked", "--duplicates では liveness を検査しない")
+            state["incomplete"].append("liveness 未検査")
     if do_reach and gen.reach:
         print(f"▶ TLC: 到達確認（{len(gen.reach)} 条件・各 {reach_timeout} 秒まで）…", flush=True)
         idle: list[str] = []
@@ -1011,18 +1525,70 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
             elif res.status == "ok":
                 print(f"  ✗ {shown}: 到達できない（網羅）→ 空振り: {', '.join(users)}")
                 idle += users
+                for u in users:
+                    if results[u]["result"] in ("ok", "bounded"):
+                        results[u].update(result="unreached", detail=f"条件「{shown}」に届かないので、何も確かめていない")
             elif res.status == "timeout":
                 within = f"{res.explored_steps} 手までには届かない" if res.explored_steps else "判定なし"
                 print(f"  ? {shown}: 未確認（打ち切り。{within}）")
-                rc = rc or EXIT_INCOMPLETE
+                state["rc"] = state["rc"] or EXIT_INCOMPLETE
+                state["incomplete"].append(f"到達の未確認: {shown}")
+                for u in users:
+                    results[u]["detail"] += f"。条件「{shown}」への到達は未確認"
             else:
                 print(f"  ⚠ {shown}: TLC の実行に失敗")
-                rc = 2 if rc in (0, EXIT_INCOMPLETE) else rc
+                state["error"] = True
         if idle:
             print("⚠ 空振りの不変条件があります。条件に届かないので、違反なしでも何も確かめていません:"
                   f" {', '.join(dict.fromkeys(idle))}")
-            rc = rc or EXIT_INCOMPLETE
+            state["rc"] = state["rc"] or EXIT_INCOMPLETE
+    rc = state["rc"]
+    if state["error"]:
+        rc = 2 if rc in (0, EXIT_INCOMPLETE) else rc
+    return _finish(gen, results, state, rc)
+
+
+def _finish(gen: Gen, results: dict[str, dict], state: dict, rc: int) -> int:
+    """不変条件ごとの合否一覧を出し、要約を gen.check_summary に残す。"""
+    rows = list(results.values())
+    counts: dict[str, int] = defaultdict(int)
+    for r in rows:
+        counts[r["result"]] += 1
+    if state["error"] or rc == 2:
+        overall = "error"
+    elif counts["violated"]:
+        overall = "counterexample"
+    elif not rows or counts["unreached"] or counts["unchecked"] or state["incomplete"]:
+        overall = "incomplete"
+    elif counts["bounded"]:
+        overall = "bounded"
+    else:
+        overall = "verified"
+    head = {"verified": "網羅して違反なし", "bounded": "途中まで網羅して違反なし（打ち切り）",
+            "counterexample": "反例あり", "incomplete": "確かめきれていない", "error": "検査の実行に失敗"}[overall]
+    parts = [f"{RESULT_TEXT[k]} {counts[k]}" for k in RESULT_TEXT if counts[k]]
+    summary = f"{head} — 不変条件 {len(rows)} 件: " + "・".join(parts) if rows else \
+        f"{head} — 不変条件（invariants[]）が無いので、何も確かめていない"
+    extra = [x for x in state["incomplete"] if x]
+    if extra:
+        summary += "（" + "、".join(uniq(extra)) + "）"
+    if rows:
+        print("\n不変条件ごとの結果:")
+        for r in rows:
+            print(f"  {RESULT_MARK[r['result']]} {r['name']}（{r['kind']}）: {RESULT_TEXT[r['result']]}"
+                  + (f" — {r['detail']}" if r["detail"] else ""))
+    print(f"総合: {summary}")
+    gen.check_summary = {
+        "checked_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+        "overall": overall, "summary": summary, "invariants": rows,
+    }
     return rc
+
+
+def write_summary(path: Path, summary: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"📝 検査結果の要約: {path}")
 
 
 def run_sim(quint: list[str], qnt: Path, inv: str, step: str, opts: list[str], backend: str) -> tuple[int, str]:
@@ -1051,6 +1617,8 @@ def run_sim(quint: list[str], qnt: Path, inv: str, step: str, opts: list[str], b
     return rc, b
 
 
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="DML → Quint 変換（モデル検査用）")
     ap.add_argument("file")
@@ -1060,6 +1628,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="--check の TLC 1 回の上限（秒）")
     ap.add_argument("--reach-timeout", type=int, default=DEFAULT_REACH_TIMEOUT, help="到達確認 1 条件の上限（秒）")
     ap.add_argument("--no-reach", action="store_true", help="--check で到達確認を省く")
+    ap.add_argument("--first", action="store_true",
+                    help="--check で最初の反例で止める（既定は、破れた不変条件を除いて残りも検査し、合否一覧を出す）")
+    ap.add_argument("--json", help="--check の結果の要約の書き出し先（省略時 <.qnt と同じフォルダ>/<name>.check.json）")
     ap.add_argument("--run", action="store_true", help="quint run（ランダム検査）で safety / liveness を検査する")
     ap.add_argument("--backend", choices=BACKENDS, default="auto", help="--run の評価器")
     ap.add_argument("--verify", action="store_true", help="quint verify（Apalache）で safety / liveness を検査する")
@@ -1070,23 +1641,40 @@ def main(argv: list[str] | None = None) -> int:
 
     src = Path(args.file)
     dml = load_dml(src)
-    out = Path(args.out) if args.out else Path("dist/verify") / (src.name.split(".")[0] + ".qnt")
+    stem = src.name.split(".")[0]
+    out = Path(args.out) if args.out else Path("dist/verify") / (stem + ".qnt")
     out.parent.mkdir(parents=True, exist_ok=True)
-    text, gen = build(dml, args.duplicates)
+    json_path = Path(args.json) if args.json else out.parent / f"{stem}.check.json"
+    try:
+        text, gen = build(dml, args.duplicates)
+    except SystemExit:
+        if args.check:
+            write_summary(json_path, {
+                "checked_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+                "overall": "error", "summary": "変換に失敗（不変条件・requires の集約が aggregates[] に無い）",
+                "invariants": []})
+        raise
     out.write_text(text, encoding="utf-8")
     print(f"✅ 生成: {out}（invariants {len(dml.get('invariants') or [])} 件）")
     for w in gen.m.warnings:
         print(f"⚠ 変換: {w}")
+    for n in gen.m.notes:
+        print(f"ℹ 変換: {n}")
     if not (args.check or args.run or args.verify):
         return 0
     quint = find_quint()
     if not quint:
         print("❌ quint が見つかりません（`npm i -g @informalsystems/quint` または QUINT_BIN を指定）", file=sys.stderr)
+        if args.check:
+            write_summary(json_path, {
+                "checked_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+                "overall": "error", "summary": "quint CLI が見つからず検査していない", "invariants": []})
         return 2
 
     rc = 0
     if args.check:
-        rc = check(quint, out, gen, args.timeout, args.reach_timeout, not args.no_reach)
+        rc = check(quint, out, gen, args.timeout, args.reach_timeout, not args.no_reach, first=args.first)
+        write_summary(json_path, gen.check_summary)
     jobs = [("safety（step 上の allInvariants）", "allInvariants", "step")]
     if (args.run or args.verify) and liveness_checkable(gen):
         jobs.append(("liveness（stepLive 上の allQuiescent）", "allQuiescent", "stepLive"))

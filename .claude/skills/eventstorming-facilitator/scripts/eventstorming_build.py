@@ -24,7 +24,7 @@ import re
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from dml_filters.checks import language_coverage
@@ -53,6 +53,7 @@ KIND_LABEL = {
     "event": "Event",
     "policy": "Policy",
     "readmodel": "Read Model",
+    "gateway": "分岐 X",
 }
 # アクター名が `System` のシナリオでは actor 付箋を省略して図のノイズを減らす
 # （ポリシー駆動の連鎖は前段のポリシー付箋で文脈が伝わるため）。
@@ -79,6 +80,9 @@ class Note:
     is_fanout: bool = False  # *> 後段。スタック描画 + ×N バッジ
     is_pivotal: bool = False  # scenarios[].pivotal 由来。節目イベントの強調描画
     untranslated: bool = False  # contexts[].lang に日本語ラベルが無く、英語の識別子のまま出ている
+    # 付箋の下に並べる小さな印（期限 ⏱・前提・取り消し・繰り返し など）。
+    # 要素は (種類, 表示文字列, title 属性)。種類は CSS クラス `nb-<種類>` になる。
+    badges: list = field(default_factory=list)
 
 
 @dataclass
@@ -87,12 +91,15 @@ class Lane:
     description: str
     notes: list[Note] = field(default_factory=list)
     joins_into_next: bool = False  # 行末 &>>。次レーンへ Join 遷移（BPMN シンクバー描画）
+    join_mode: str = "all"  # joins_into_next の種類。all=Σ（全部そろったら）／any=OR（どれか 1 つで）
 
 
 @dataclass
 class Flow:
     title: str
     lanes: list[Lane] = field(default_factory=list)
+    kind: str = ""  # narratives[].kind（happy / alt）
+    warnings: list[str] = field(default_factory=list)  # 図の上に小さく出す注意（via 未指定・terminal の誤用など）
 
 
 @dataclass
@@ -107,8 +114,12 @@ class DMLDocument:
     actions: list[dict] = field(default_factory=list)
     questions: list[dict] = field(default_factory=list)
     qrys: list[dict] = field(default_factory=list)
-    dml_text: str = ""              # 元 YAML 全文（§10 表示用）
+    dml_text: str = ""              # 元 YAML 全文（§11 表示用）
     dml_errors: list[str] = field(default_factory=list)
+    # dist/verify/<session>.check.json（モデル検査の結果要約）。読めなければ None（＝未検査）。
+    check_result: dict | None = None
+    check_path: str = ""            # 表示用（探した／読んだファイルのパス）
+    check_error: str = ""           # ファイルはあるが読めなかったときの理由
     model: dict | None = None       # yaml.safe_load 結果（contexts/aggregates/scenarios/policies/narratives/decisions の参照元）
 
 
@@ -176,7 +187,7 @@ def _format_dml_deps(deps: list) -> tuple[str, list[str]]:
 #   - aggregates_from_dml(model)          → 集約情報（下流スキル to-issues も利用）
 #
 # 描画関数:
-#   - render_agg_cards_from_dml(...)      → HTML §9 集約カード
+#   - render_agg_cards_from_dml(...)      → HTML §7 集約カード
 #   - render_decisions(...)               → HTML 意思決定ログ
 
 
@@ -271,6 +282,172 @@ def _collect_pivotal_evts(model: dict) -> set[str]:
     return evts
 
 
+# ------------------------------------------------------------
+# v10: 期限（⏱）・前提（requires）・AI の印 の共通ヘルパー
+# ------------------------------------------------------------
+
+DECIDED_BY_AI = ("ai-default", "ai-persona", "ai-assumed")
+TRGS_ANY_MODES = ("any", "or", "exclusive", "inclusive")  # OR 合流として描く trgs.mode
+
+
+def state_label(agg: str | None, state: str, glossary_index: dict[str, str]) -> str:
+    """状態名の日本語ラベル。`lang.states` の `Agg.STATE` キーを優先し、無ければ `STATE`。
+
+    同じ BC の 2 集約が同名の状態を持つとき（S3-#13）、`Slot.OPEN: 空き` と
+    `Visit.OPEN: 受付中` のように書き分けられる。どちらも無ければ状態名をそのまま返す。
+    """
+    state = str(state)
+    if agg:
+        qualified = glossary_index.get(f"{agg}.{state}")
+        if qualified:
+            return qualified
+    return glossary_index.get(state, state)
+
+
+def as_state_list(value) -> list[str]:
+    """`transitions[].from` / `to` の単一 or 配列を配列に揃える（v10 で from も配列可）。"""
+    if value is None or value == "":
+        return []
+    if isinstance(value, list):
+        return [str(v).strip() for v in value if str(v).strip()]
+    return [str(value).strip()]
+
+
+def requires_text(reqs, glossary_index: dict[str, str], *, max_states: int = 0) -> str:
+    """`requires[]`（{agg, in:[状態]}）を「請求が 完了／支払済 のとき」の形の文にする。
+
+    複数の条件は「、かつ」でつなぐ。空なら空文字。max_states > 0 なら、状態を先頭の
+    その数だけ出して「ほか N」と縮める（フロー図の付箋用）。"""
+    parts: list[str] = []
+    for r in reqs or []:
+        if not isinstance(r, dict):
+            continue
+        agg = str(r.get("agg") or "")
+        states = r.get("in") or []
+        if isinstance(states, str):
+            states = [states]
+        agg_ja = localize(agg, glossary_index) or agg
+        shown = list(states)
+        rest = 0
+        if max_states and len(shown) > max_states + 1:
+            rest = len(shown) - max_states
+            shown = shown[:max_states]
+        st = "／".join(state_label(agg, s, glossary_index) for s in shown)
+        if rest:
+            st += f" ほか {rest}"
+        parts.append(f"{agg_ja}が {st} のとき")
+    return "、かつ ".join(parts)
+
+
+def requires_badges(reqs, glossary_index: dict[str, str]) -> list[tuple[str, str, str]]:
+    """フロー図の付箋用の「前提: …」の印（状態が多いときは縮め、全文は title に入れる）。"""
+    full = requires_text(reqs, glossary_index)
+    if not full:
+        return []
+    short = requires_text(reqs, glossary_index, max_states=2)
+    return [("req", f"前提: {short}",
+             f"requires: {full}。この前提を満たさないときは実行されない（モデル検査は拒否として扱う）")]
+
+
+def assumed_suffix(decided_by) -> str:
+    """値が AI の仮置き（decided_by: ai-assumed）なら「仮置き（要確認）」を添える。"""
+    return "・仮置き（要確認）" if decided_by == "ai-assumed" else ""
+
+
+def policy_time_badges(pol: dict, glossary_index: dict[str, str]) -> list[tuple[str, str, str]]:
+    """POLICY の `within` / `timer`（after・cancel_on・repeat）を ⏱ などの印にする。"""
+    badges: list[tuple[str, str, str]] = []
+    timer = pol.get("timer") if isinstance(pol.get("timer"), dict) else None
+    if timer and timer.get("after"):
+        cls = "timer assumed" if timer.get("decided_by") == "ai-assumed" else "timer"
+        badges.append((cls, f"⏱ {timer['after']} 待って起動{assumed_suffix(timer.get('decided_by'))}",
+                       "timer.after: きっかけの後、この時間だけ待ってから起動する"))
+    if pol.get("within"):
+        cls = "timer assumed" if pol.get("decided_by") == "ai-assumed" else "timer"
+        badges.append((cls, f"⏱ 遅くとも {pol['within']}{assumed_suffix(pol.get('decided_by'))}",
+                       "within: 遅れても、この範囲までに動く（最大の遅れ）"))
+    if timer:
+        cancel = [localize(str(e), glossary_index) for e in (timer.get("cancel_on") or []) if e]
+        if cancel:
+            badges.append(("cancel", f"✕ {'・'.join(cancel)} が起きたら取り消し",
+                           "timer.cancel_on: 待っている間にこれが起きたら起動しない"))
+        if timer.get("repeat"):
+            badges.append(("repeat", "🔁 繰り返す",
+                           "timer.repeat: 起動した後も同じ条件で繰り返す（止める条件は cancel_on / requires）"))
+    return badges
+
+
+def branch_badges(br: dict, glossary_index: dict[str, str]) -> list[tuple[str, str, str]]:
+    """`brs[]` の `after`（⏱）と `requires`（前提）を印にする。"""
+    badges: list[tuple[str, str, str]] = []
+    if br.get("after"):
+        cls = "timer assumed" if br.get("decided_by") == "ai-assumed" else "timer"
+        badges.append((cls, f"⏱ {br['after']}{assumed_suffix(br.get('decided_by'))}",
+                       "brs[].after: この分岐は時間が過ぎたときに起きる"))
+    badges.extend(requires_badges(br.get("requires"), glossary_index))
+    return badges
+
+
+def decided_by_badge(by, *, what: str = "") -> str:
+    """decided_by が ai-* の要素に付ける印（HTML 片）。user / 未指定なら空文字。
+
+    ai-persona / ai-default は「AI が決めた（要確認）」、ai-assumed は「仮置き（要確認）」。
+    """
+    if by not in DECIDED_BY_AI:
+        return ""
+    if by == "ai-assumed":
+        return ('<span class="ai-mark is-assumed" title="AI が仮に置いた値です。本人の確認が必要です">'
+                "仮置き（要確認）</span>")
+    title = {
+        "ai-persona": "自動実行で AI が顧客像に沿って決めました。本人の確認が必要です",
+        "ai-default": "「おまかせ」で AI が決めました。本人の確認が必要です",
+    }[by]
+    cls = "ai-mark is-default" if by == "ai-default" else "ai-mark"
+    return f'<span class="{cls}" title="{esc(title + (f"（{what}）" if what else ""))}">AI が決めた（要確認）</span>'
+
+
+def badges_html(badges) -> str:
+    """付箋・カード共通の印の並び。"""
+    if not badges:
+        return ""
+    items = "".join(
+        f'<span class="nb nb-{" nb-".join(cls.split())}" title="{esc(title)}">{esc(text)}</span>'
+        for cls, text, title in badges
+    )
+    return f'<span class="note-badges">{items}</span>'
+
+
+def policies_exclusive(p: dict, q: dict) -> bool:
+    """2 つの POLICY の requires が排他か（同じ集約について、許す状態が 1 つも重ならない）。"""
+    for rp in p.get("requires") or []:
+        if not isinstance(rp, dict):
+            continue
+        for rq in q.get("requires") or []:
+            if not isinstance(rq, dict) or rq.get("agg") != rp.get("agg"):
+                continue
+            a = set(rp.get("in") or [])
+            b = set(rq.get("in") or [])
+            if a and b and not (a & b):
+                return True
+    return False
+
+
+def group_exclusive_policies(pols: list[dict]) -> list[list[dict]]:
+    """同じきっかけの POLICY を「排他なものどうし」のグループに分ける（出現順を保つ）。
+
+    グループ内の POLICY は互いに requires が排他（どれか 1 つしか起動しない＝分岐 X）。
+    排他でない POLICY はそれぞれ 1 件のグループになる（従来どおり順に描く）。"""
+    groups: list[list[dict]] = []
+    for p in pols:
+        for g in groups:
+            if all(policies_exclusive(p, q) for q in g):
+                g.append(p)
+                break
+        else:
+            groups.append([p])
+    return groups
+
+
 def _scenario_steps_to_notes(
     sc: dict,
     gloss: dict[str, str],
@@ -300,21 +477,29 @@ def _scenario_steps_to_notes(
         notes.append(_note("readmodel", q, gloss))
     cmd = sc.get("cmd")
     if cmd:
-        notes.append(_note("command", cmd, gloss))
+        cmd_note = _note("command", cmd, gloss)
+        # v10: シナリオの前提（requires）はコマンドの付箋に「前提: …」で添える
+        cmd_note.badges.extend(requires_badges(sc.get("requires"), gloss))
+        notes.append(cmd_note)
     if active_br is not None:
         # フロー別描画: アクティブな brs.evt のみ
         ev = active_br.get("evt")
         if ev:
-            notes.append(_evt_note(ev))
+            n = _evt_note(ev)
+            n.badges.extend(branch_badges(active_br, gloss))
+            notes.append(n)
     elif sc.get("evt"):
         notes.append(_evt_note(sc["evt"]))
     elif sc.get("brs"):
         mode = sc.get("brMode", "exclusive")
         for i, br in enumerate(sc["brs"]):
+            if not isinstance(br, dict):
+                continue
             ev = br.get("evt")
             if not ev:
                 continue
             n = _evt_note(ev)
+            n.badges.extend(branch_badges(br, gloss))
             if mode == "concurrent" and i > 0:
                 n.is_fanout = True
             notes.append(n)
@@ -338,7 +523,11 @@ def _policy_steps_to_notes(
     notes: list[Note] = []
     bulk = bool(pol.get("bulk"))
     pol_name = pol.get("name", "")
-    notes.append(_note("policy", pol_name, gloss))
+    pol_note = _note("policy", pol_name, gloss)
+    # v10: 期限（within / timer）と前提（requires）を POLICY の付箋に添える
+    pol_note.badges.extend(policy_time_badges(pol, gloss))
+    pol_note.badges.extend(requires_badges(pol.get("requires"), gloss))
+    notes.append(pol_note)
     qry = pol.get("qry")
     if qry:
         notes.append(_note("readmodel", qry, gloss))
@@ -351,15 +540,17 @@ def _policy_steps_to_notes(
     return notes
 
 
-def _mark_prev_async(flow: Flow, *, join: bool = False) -> None:
+def _mark_prev_async(flow: Flow, *, join: bool = False, join_mode: str = "all") -> None:
     """直前 Lane の末尾 Note を非同期境界にする（新レーン追加の前段共通処理）。
 
     join=True かつ直前 Lane が存在すれば joins_into_next（BPMN シンクバー）も立てる。
+    join_mode="any" は OR 合流（trgs.mode: any / or。どれか 1 つで起動）として描く。
     """
     if flow.lanes and flow.lanes[-1].notes:
         flow.lanes[-1].notes[-1].is_async = True
         if join:
             flow.lanes[-1].joins_into_next = True
+            flow.lanes[-1].join_mode = join_mode
 
 
 def _append_lane(flow: Flow, bc_name: str, notes: list) -> None:
@@ -367,6 +558,40 @@ def _append_lane(flow: Flow, bc_name: str, notes: list) -> None:
     lane = Lane(bc_name=bc_name, description="")
     lane.notes = list(notes)
     flow.lanes.append(lane)
+
+
+def _choose_branch(sc: dict, flow_id: str, via: dict) -> tuple[dict | None, str]:
+    """フロー上でたどる分岐と、その決め方を返す。
+
+    決め方（2 つ目の返り値）:
+      - "via"      … narratives[].via[<scenario名>] の evt と一致する分岐（v10）
+      - "terminal" … terminal がこのフロー id の分岐
+      - "default"  … それ以外（terminal の無い分岐 > 先頭。flow_walk.pick_active_branch と同じ規約）
+      - "via-miss" … via に指定があるが一致する分岐が無い（default で選んだ分岐を返す）
+      - "none"     … 分岐が無い
+    """
+    brs = [b for b in (sc.get("brs") or []) if isinstance(b, dict)]
+    if not brs:
+        return None, "none"
+    want = via.get(sc.get("name")) if isinstance(via, dict) else None
+    if want:
+        for br in brs:
+            if br.get("evt") == want:
+                return br, "via"
+    br = pick_active_branch(sc, flow_id)
+    if want:
+        return br, "via-miss"
+    if br is not None and br.get("terminal") == flow_id:
+        return br, "terminal"
+    return br, "default"
+
+
+def _add_badge(flow: Flow, badge: tuple[str, str, str]) -> None:
+    """フローの最後の付箋に印を足す（繰り返しの戻り印など）。"""
+    if flow.lanes and flow.lanes[-1].notes:
+        last = flow.lanes[-1].notes[-1]
+        if badge not in last.badges:
+            last.badges.append(badge)
 
 
 def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Flow]:
@@ -381,18 +606,28 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
       - narratives[].entry: フロー開始 scenario.name
       - scenarios[].next: string → 全フロー共通の次 / dict → narratives[].id 別の次
       - scenarios[].brs[].terminal: <flow_id> → このフローはこの brs 発火後に終端
-      - scenarios[].brs[] の active 選択: terminal が当フロー一致 > terminal 無し > 先頭
+      - scenarios[].brs[] の active 選択（v10）: narratives[].via[<scenario名>] の evt
+        > terminal が当フロー一致 > terminal 無し > 先頭
 
     レーン併合ルール:
       - 同一 ctx で sync な継続（scenarios→scenarios かつ前段の最後の遷移が非同期でない）→ 同一 Lane に Note 連結
       - ctx が変わる、または次が policy ステップ（EVENTUAL-TX）→ 新規 Lane。前 Lane 末尾の Note を is_async=True
-      - 次が trgs（join）policy → 前 Lane の joins_into_next=True（BPMN Σ N シンクバー）
+      - 次が trgs（join）policy → 前 Lane の joins_into_next=True（mode all は Σ、any / or は OR 合流）
+
+    v10 の描き分け:
+      - 同じきっかけの POLICY どうしで requires が排他なら、分岐（X）の付箋を置いて 1 本だけたどる
+        （via に POLICY 名か、その POLICY の evt があればそれを、無ければ先頭を選ぶ）
+      - POLICY が出した CMD・EVT と同じシナリオに `next` で着いたら、二重に描かない（S2-#5, S3-#15）
+      - 既に描いた POLICY / シナリオに戻る連鎖は、たどらずに「↩ 〜に戻る（繰り返し）」の印を付ける
+      - 図の上の注意: alt の entry が via 無しでハッピーパスと同じ分岐をたどる／
+        ハッピーパスの本線が terminal によって途中で終わる
     """
     scenarios = model.get("scenarios") or []
     narratives = model.get("narratives") or []
     pivotal_evts = _collect_pivotal_evts(model)
 
     scenarios_by_name: dict[str, dict] = {}
+    scenarios_by_cmd: dict[str, list[dict]] = {}
     for s in scenarios:
         if not isinstance(s, dict):
             continue
@@ -402,29 +637,17 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
         if name in scenarios_by_name:
             print(f"⚠ DML scenarios: 重複した name: {name}", file=sys.stderr)
         scenarios_by_name[name] = s
+        if s.get("cmd"):
+            scenarios_by_cmd.setdefault(s["cmd"], []).append(s)
+
+    happy_id = next(
+        (n.get("id") for n in narratives
+         if isinstance(n, dict) and n.get("kind") == "happy" and n.get("id")),
+        None,
+    )
 
     # evt 名 → トリガーされる policies のリスト
     policies_by_trg = index_policies_by_trg(model)
-
-    def emit_policies(evt: str, flow: Flow, ctx_box: list, visited: set):
-        """evt をトリガーとする policy を再帰的に挿入する。"""
-        if not evt:
-            return
-        for pol in policies_by_trg.get(evt, []):
-            pol_name = pol.get("name")
-            if not pol_name or pol_name in visited:
-                continue
-            visited.add(pol_name)
-            pol_notes = _policy_steps_to_notes(pol, glossary_index, pivotal_evts=pivotal_evts)
-            if not pol_notes:
-                continue
-            pol_ctx = pol.get("ctx", "")
-            _mark_prev_async(flow, join=bool(pol.get("trgs")))
-            _append_lane(flow, pol_ctx, pol_notes)
-            ctx_box[0] = pol_ctx
-            # 再帰: この policy が emit する evt で更に triggering policies を辿る
-            if pol.get("evt"):
-                emit_policies(pol["evt"], flow, ctx_box, visited)
 
     out: list[Flow] = []
     for n in narratives:
@@ -434,14 +657,84 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
         if not entry:
             continue  # entry 無し narrative は §2 散文のみで §3 には描画しない
         flow_id = n.get("id", "")
-        flow = Flow(title=n.get("title") or flow_id)
+        kind = n.get("kind") or ""
+        via = n.get("via") if isinstance(n.get("via"), dict) else {}
+        flow = Flow(title=n.get("title") or flow_id, kind=kind)
         ctx_box = [None]  # [prev_ctx] — closure 経由で更新するため list
-        visited_scenarios: set[str] = set()
+        visited_scenarios: list[str] = []
         visited_policies: set[str] = set()
+        policy_cmds: set[str] = set()   # この図で POLICY が出した CMD
+        policy_evts: set[str] = set()   # この図で POLICY が描いた EVT
+        excluded_cmds: set[str] = set()  # 排他の分岐 X で選ばなかった POLICY の CMD
+
+        def emit_policies(evt: str, chain: tuple[str, ...] = ()) -> None:
+            """evt をきっかけとする policy を再帰的に挿入する。"""
+            if not evt:
+                return
+            for group in group_exclusive_policies(policies_by_trg.get(evt, [])):
+                pol = group[0]
+                gateway: Note | None = None
+                if len(group) > 1:
+                    # requires が排他な POLICY 群 = 分岐 X。via の指定があればそれをたどる
+                    for cand in group:
+                        if cand.get("name") in via or (cand.get("evt") and cand.get("evt") in via.values()):
+                            pol = cand
+                            break
+                    lines = ["前提で分かれる（どれか 1 つ）"]
+                    for cand in group:
+                        mark = "✓ " if cand is pol else "・"
+                        cond = requires_text(cand.get("requires"), glossary_index)
+                        lines.append(
+                            f"{mark}{localize(cand.get('name', ''), glossary_index)}"
+                            + (f"（{cond}）" if cond else "")
+                        )
+                    gateway = Note(kind="gateway", label="\n".join(lines))
+                    excluded_cmds.update(
+                        c.get("cmd") for c in group
+                        if c is not pol and c.get("cmd") and c.get("cmd") != pol.get("cmd")
+                    )
+                pol_name = pol.get("name")
+                if not pol_name:
+                    continue
+                if pol_name in chain:
+                    # 自分の後段から自分に戻ってくる輪（督促の繰り返しなど）
+                    _add_badge(flow, ("loop", f"↩ 「{localize(pol_name, glossary_index)}」に戻る（繰り返し）",
+                                      "POLICY の連鎖が輪になっている"))
+                    continue
+                if pol_name in visited_policies:
+                    continue
+                visited_policies.add(pol_name)
+                pol_notes = _policy_steps_to_notes(pol, glossary_index, pivotal_evts=pivotal_evts)
+                if gateway is not None:
+                    pol_notes.insert(0, gateway)
+                pol_ctx = pol.get("ctx", "")
+                trgs = pol.get("trgs") if isinstance(pol.get("trgs"), dict) else None
+                join_mode = "any" if trgs and str(trgs.get("mode") or "all") in TRGS_ANY_MODES else "all"
+                _mark_prev_async(flow, join=bool(trgs), join_mode=join_mode)
+                _append_lane(flow, pol_ctx, pol_notes)
+                ctx_box[0] = pol_ctx
+                if pol.get("cmd"):
+                    policy_cmds.add(pol["cmd"])
+                if pol.get("evt"):
+                    policy_evts.add(pol["evt"])
+                    # 再帰: この policy が emit する evt で更に triggering policies を辿る
+                    emit_policies(pol["evt"], chain + (pol_name,))
+                elif pol.get("cmd"):
+                    # evt を持たない POLICY の CMD が、この図で既に描いたシナリオの CMD なら輪
+                    for back in scenarios_by_cmd.get(pol["cmd"], []):
+                        if back.get("name") in visited_scenarios:
+                            _add_badge(flow, ("loop",
+                                              f"↩ 「{back['name']}」に戻る（繰り返し）",
+                                              "POLICY がこの図の前の手順をもう一度起こす"))
+                            break
 
         current = entry
-        while current and current not in visited_scenarios:
-            visited_scenarios.add(current)
+        while current:
+            if current in visited_scenarios:
+                _add_badge(flow, ("loop", f"↩ 「{current}」に戻る（繰り返し）",
+                                  "scenarios[].next が前の手順に戻る"))
+                break
+            visited_scenarios.append(current)
             sc = scenarios_by_name.get(current)
             if not sc:
                 print(
@@ -450,10 +743,50 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                 )
                 break
 
-            active_br = pick_active_branch(sc, flow_id)
+            if sc.get("cmd") and sc["cmd"] in excluded_cmds:
+                # 分岐 X で選ばなかった側の CMD のシナリオ。この流れはそこへは進まない
+                break
+            active_br, how = _choose_branch(sc, flow_id, via)
+            n_brs = len([b for b in (sc.get("brs") or []) if isinstance(b, dict)])
+            if how == "via-miss":
+                flow.warnings.append(
+                    f"narratives[].via の「{current}: {via.get(current)}」に一致する分岐がありません。"
+                    "先頭の分岐をたどっています"
+                )
+            elif (
+                kind == "alt" and current == entry and how == "default" and n_brs > 1
+                and happy_id and pick_active_branch(sc, happy_id) is active_br
+            ):
+                ev_label = localize((active_br or {}).get("evt", ""), glossary_index)
+                flow.warnings.append(
+                    f"via 未指定: 「{current}」には分岐が {n_brs} つあり、ハッピーパスと同じ"
+                    f"「{ev_label}」の分岐をたどっています。この流れが通る分岐は "
+                    "narratives[].via で指定します"
+                )
+            if kind == "happy" and how == "terminal":
+                continues = bool(sc.get("next")) or any(
+                    isinstance(b, dict) and b is not active_br and b.get("next")
+                    for b in sc.get("brs") or []
+                )
+                if continues:
+                    flow.warnings.append(
+                        f"ハッピーパスの本線が「{current}」の分岐「"
+                        f"{localize(active_br.get('evt', ''), glossary_index)}」"
+                        f"（terminal: {flow_id}）で終わっています。続きの分岐があるのに描かれていません。"
+                        "terminal には、その分岐を通る代替の流れの id を書きます（ハッピーパスの id は書かない）"
+                    )
+
+            cur_evt = active_br.get("evt") if active_br else sc.get("evt")
             notes = _scenario_steps_to_notes(
                 sc, glossary_index, active_br=active_br, pivotal_evts=pivotal_evts
             )
+            if sc.get("cmd") and sc["cmd"] in policy_cmds:
+                # POLICY が既に出した CMD のシナリオ。同じ EVT なら描かない（二重描画を防ぐ）。
+                # 違う EVT（POLICY の CMD の別の結果）なら EVT の付箋だけを足す
+                if cur_evt and cur_evt in policy_evts:
+                    notes = []
+                else:
+                    notes = [x for x in notes if x.kind == "event"]
             if notes:
                 ctx = sc.get("ctx", "")
                 if flow.lanes and ctx == ctx_box[0]:
@@ -463,10 +796,8 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                     _append_lane(flow, ctx, notes)
                 ctx_box[0] = ctx
 
-            # この scenario の発火 evt（active_br 優先、無ければ scenario.evt）
-            cur_evt = active_br.get("evt") if active_br else sc.get("evt")
             if cur_evt:
-                emit_policies(cur_evt, flow, ctx_box, visited_policies)
+                emit_policies(cur_evt)
 
             # active_br が当フローの終端宣言なら、ここで終わる
             if active_br and active_br.get("terminal") == flow_id:
@@ -606,6 +937,8 @@ def aggregates_from_dml(model: dict) -> list[dict]:
             "attrs": list(ag.get("attrs") or []),
             "events": derived,
             "note": ag.get("note", ""),
+            "initial": ag.get("initial", ""),
+            "decided_by": ag.get("decided_by", ""),
             "invariants": rules_by_agg.get(name, []),
             "errors": errs_by_agg.get(name, []),
             "related_scenarios": [n for n in rel_by_agg.get(name, []) if n],
@@ -762,6 +1095,11 @@ def render_flows(
         '      <span class="legend-divider"></span>\n'
         '      <span class="note-mini event fanout-mini">×N (BULK)</span>\n'
         '      <span class="legend-sync">Σ N (Join)</span>\n'
+        '      <span class="legend-sync legend-or">OR どれか (any)</span>\n'
+        '      <span class="nb nb-timer">⏱ 期限・タイマー</span>\n'
+        '      <span class="nb nb-req">前提</span>\n'
+        '      <span class="nb nb-loop">↩ 繰り返し</span>\n'
+        '      <span class="note-mini gateway-mini">X 排他の分岐</span>\n'
         '      <span class="note-mini event pivotal-mini">⭐ Pivotal (節目)</span>\n'
         "    </div>\n"
         '    <label class="view-toggle" title="イベント付箋だけに絞って時系列を俯瞰する（キーボード: e）">\n'
@@ -803,9 +1141,14 @@ def render_flow(flow: Flow, bc_labels: dict[str, str] | None = None) -> str:
         "flow-view-full", bc_labels,
     )
     events_body = _render_flow_body_events(flow, bc_labels)
+    warnings_html = "".join(
+        f'    <div class="flow-warning" role="note">⚠ {esc(w)}</div>\n'
+        for w in flow.warnings
+    )
     return (
         f'<div class="flow">\n'
         f'    <div class="flow-title">{esc(flow.title)}</div>\n'
+        f"{warnings_html}"
         f"{full_body}\n"
         f"{events_body}\n"
         f"  </div>"
@@ -847,18 +1190,27 @@ def _render_note(note: Note, row: int, col: int) -> str:
     )
     return (
         f'<div class="{note_cls}" style="grid-row: {row}; grid-column: {col};">'
-        f'<span class="kind">{kind_label}</span>{label_html}{untr_html}</div>'
+        f'<span class="kind">{kind_label}</span>{label_html}{untr_html}{badges_html(note.badges)}</div>'
     )
 
 
 def _render_v_transition(
-    prev_row: int, row: int, col: int, *, join: bool = False, label: bool = True
+    prev_row: int, row: int, col: int, *, join: bool = False, label: bool = True,
+    join_mode: str = "all",
 ) -> str:
-    """レーンを跨ぐ縦遷移（非同期矢印 or BPMN シンクバー）の div。"""
+    """レーンを跨ぐ縦遷移（非同期矢印 or BPMN シンクバー or OR 合流）の div。
+
+    join_mode="any"（trgs.mode: any / or）は Σ（全部そろったら）ではなく
+    「OR（どれか 1 つで）」の合流として描く（S3-#15）。
+    """
     arrow_dir = "down" if row > prev_row else "up"
     r1, r2 = (prev_row, row) if row > prev_row else (row, prev_row)
-    cls = f"sync-bar {arrow_dir}" if join else f"arrow-v {arrow_dir}"
-    text = ("Σ N" if join else "⚡ async") if label else ""
+    if join and join_mode == "any":
+        cls = f"sync-bar or-merge {arrow_dir}"
+        text = "OR どれか" if label else ""
+    else:
+        cls = f"sync-bar {arrow_dir}" if join else f"arrow-v {arrow_dir}"
+        text = ("Σ N" if join else "⚡ async") if label else ""
     inner = f'<span class="async-label">{text}</span>' if text else ""
     return (
         f'<div class="{cls}" style="grid-row: {r1} / {r2 + 1}; grid-column: {col};">'
@@ -876,11 +1228,19 @@ def _flow_notes_full(flow: Flow, bc_to_row: dict[str, int]) -> list[str]:
         # 前レーンとの非同期遷移
         if prev_lane is not None and prev_lane.notes and prev_lane.notes[-1].is_async:
             prev_row = bc_to_row[prev_lane.bc_name]
-            note_elements.append(
-                _render_v_transition(
-                    prev_row, row, col, join=prev_lane.joins_into_next
+            if prev_row == row and not prev_lane.joins_into_next:
+                # 同じ BC の中の非同期境界（POLICY が同じ BC で動く）は横向きの ⚡ 矢印
+                note_elements.append(
+                    f'<div class="arrow-h async" style="grid-row: {row}; grid-column: {col};">'
+                    f'<span class="async-label">⚡</span></div>'
                 )
-            )
+            else:
+                note_elements.append(
+                    _render_v_transition(
+                        prev_row, row, col, join=prev_lane.joins_into_next,
+                        join_mode=prev_lane.join_mode,
+                    )
+                )
             col += 1
 
         for ni, note in enumerate(lane.notes):
@@ -907,30 +1267,57 @@ def _flow_notes_full(flow: Flow, bc_to_row: dict[str, int]) -> list[str]:
     return note_elements
 
 
+# EVT のみビューで、落とした付箋（POLICY・コマンドなど）から次の EVT へ引き継ぐ印の種類
+_CARRY_BADGE_KINDS = ("timer", "cancel", "repeat", "loop", "req", "gw")
+
+
 def _events_only_steps(flow: Flow) -> list[tuple[str, Note, bool, bool]]:
     """EVT 付箋だけを時系列に平坦化する。
 
     返り値は `(bc_name, note, gap_async, gap_join)` の列。`gap_*` は「直前の EVT から
     この EVT に至るまでに非同期境界 / Join 境界を跨いだか」を表す（間に落ちた
     Actor / Command / Policy / Read Model の情報は捨てるが、TX 境界は保持する）。
+    `gap_join` は Join の種類（"all"=Σ / "any"=OR）か False。
+    落とした付箋の期限（⏱）・取り消し・繰り返し・前提・分岐 X の印は、次の EVT の付箋へ
+    引き継ぐ（後ろに EVT が無ければ直前の EVT に付ける）。元の Note は書き換えない。
     """
     steps: list[tuple[str, Note, bool, bool]] = []
     gap_async = False
-    gap_join = False
+    gap_join: bool | str = False
+    pending: list = []
     prev_lane: Lane | None = None
     for lane in flow.lanes:
         if prev_lane is not None and prev_lane.notes and prev_lane.notes[-1].is_async:
             gap_async = True
             if prev_lane.joins_into_next:
-                gap_join = True
+                gap_join = prev_lane.join_mode or "all"
         for note in lane.notes:
             if note.kind != "event":
+                if note.kind == "gateway":
+                    pending.append(("gw", "X 前提で分岐", note.label))
+                pending.extend(
+                    b for b in note.badges if b[0].split()[0] in _CARRY_BADGE_KINDS
+                )
                 continue
+            if pending:
+                note = replace(note, badges=_merge_badges(pending, note.badges))
+                pending = []
             steps.append((lane.bc_name, note, gap_async, gap_join))
             gap_async = False
             gap_join = False
         prev_lane = lane
+    if pending and steps:
+        bc, last, ga, gj = steps[-1]
+        steps[-1] = (bc, replace(last, badges=_merge_badges(last.badges, pending)), ga, gj)
     return steps
+
+
+def _merge_badges(first: list, second: list) -> list:
+    out: list = []
+    for b in list(first) + list(second):
+        if b not in out:
+            out.append(b)
+    return out
 
 
 def _render_flow_body_events(flow: Flow, bc_labels: dict[str, str] | None = None) -> str:
@@ -960,7 +1347,10 @@ def _render_flow_body_events(flow: Flow, bc_labels: dict[str, str] | None = None
         if prev_row is not None:
             if row != prev_row:
                 note_elements.append(
-                    _render_v_transition(prev_row, row, col, join=gap_join)
+                    _render_v_transition(
+                        prev_row, row, col, join=bool(gap_join),
+                        join_mode=gap_join if isinstance(gap_join, str) else "all",
+                    )
                 )
             elif gap_async:
                 note_elements.append(
@@ -1037,6 +1427,16 @@ def bc_cards_from_dml(model: dict | None) -> list[dict]:
     if not model:
         return []
     contexts = model.get("contexts") or []
+    # domains[].subs[] の種別（中核・支援・汎用）を BC の sub から引けるようにする
+    sub_types: dict[str, str] = {}
+    sub_visions: dict[str, str] = {}
+    for dom in model.get("domains") or []:
+        if not isinstance(dom, dict):
+            continue
+        for sd in dom.get("subs") or []:
+            if isinstance(sd, dict) and sd.get("name"):
+                sub_types.setdefault(str(sd["name"]), str(sd.get("type") or ""))
+                sub_visions.setdefault(str(sd["name"]), str(sd.get("vision") or ""))
     cards: list[dict] = []
     for ctx in contexts:
         if not isinstance(ctx, dict):
@@ -1065,11 +1465,22 @@ def bc_cards_from_dml(model: dict | None) -> list[dict]:
         downstream_str, downstream_slugs = _format_dml_deps(ctx.get("dn") or [])
 
         label_ja = str(ctx.get("label_ja") or "").strip()
+        sub = str(ctx.get("sub") or "").strip()
         cards.append(
             {
                 "slug": slug,
                 "name": slug,
                 "label_ja": label_ja,
+                "type": str(ctx.get("type") or ""),
+                "external": bool(ctx.get("external")),
+                "sub": sub,
+                "sub_type": sub_types.get(sub, ""),
+                "sub_vision": sub_visions.get(sub, ""),
+                "note": str(ctx.get("note") or ""),
+                "vision": str(ctx.get("vision") or ""),
+                "decided_by": str(ctx.get("decided_by") or ""),
+                "up": [d for d in (ctx.get("up") or []) if isinstance(d, dict)],
+                "dn": [d for d in (ctx.get("dn") or []) if isinstance(d, dict)],
                 "description": ctx.get("description") or "",
                 "purpose": ctx.get("purpose") or "",
                 "background": ctx.get("background") or "",
@@ -1106,7 +1517,9 @@ def _render_markdown_prose(text: str) -> str:
 
     def flush_para() -> None:
         if para_buffer:
-            joined = " ".join(para_buffer).strip()
+            # 1 段落の中の改行は <br> で残す（S3-#15: **境界の理由**: … と **背景**: … を
+            # 改行で分けて書いたのに 1 行に連結されていた）
+            joined = "<br>\n".join(para_buffer).strip()
             if joined:
                 out.append(f"<p>{joined}</p>")
             para_buffer.clear()
@@ -1158,21 +1571,141 @@ def _slug_heading(label_ja: str, slug: str) -> str:
     return f'<span class="slug">{esc(slug)}</span>'
 
 
+# コンテキストマップの関係（contexts[].up / dn の rel）と役割（roles / prRoles）の日本語
+REL_JA: dict[str, str] = {
+    "Customer-Supplier": "顧客と供給者",
+    "Conformist": "順応者（相手に合わせる）",
+    "Shared-Kernel": "共有カーネル",
+    "ACL": "腐敗防止層（翻訳する）",
+    "Partnership": "パートナーシップ",
+    "Upstream-Downstream": "上流と下流",
+    "Open-Host-Service": "公開ホストサービス",
+    "Published-Language": "公表された言語",
+    "Separate-Ways": "別々の道（連携しない）",
+}
+REL_SHORT: dict[str, str] = {
+    "Customer-Supplier": "C/S",
+    "Conformist": "CF",
+    "Shared-Kernel": "SK",
+    "ACL": "ACL",
+    "Partnership": "P",
+    "Upstream-Downstream": "U/D",
+    "Open-Host-Service": "OHS",
+    "Published-Language": "PL",
+    "Separate-Ways": "SW",
+}
+ROLE_JA: dict[str, str] = {
+    "U": "上流", "D": "下流", "S": "供給者", "C": "顧客", "OHS": "公開ホスト",
+    "PL": "公表された言語", "ACL": "腐敗防止層", "CF": "順応者", "SK": "共有カーネル",
+    "P": "パートナー",
+}
+SUBDOMAIN_JA: dict[str, str] = {
+    "CORE_SUBDOMAIN": "中核", "CORE_DOMAIN": "中核",
+    "SUPPORTING_SUBDOMAIN": "支援", "SUPPORTING_DOMAIN": "支援",
+    "GENERIC_SUBDOMAIN": "汎用",
+}
+BC_TYPE_JA: dict[str, str] = {
+    "FEATURE": "機能", "APPLICATION": "アプリケーション", "SYSTEM": "システム",
+    "MICROSERVICE": "マイクロサービス",
+}
+
+
+def rel_label(rel: str) -> str:
+    """`ACL` → `ACL（腐敗防止層（翻訳する））` のように英語と日本語を併記する。"""
+    if not rel:
+        return ""
+    ja = REL_JA.get(rel)
+    return f"{rel}（{ja}）" if ja else rel
+
+
+def roles_label(roles) -> str:
+    """`[D, ACL]` → `D 下流・ACL 腐敗防止層`。"""
+    out = []
+    for r in roles or []:
+        r = str(r)
+        ja = ROLE_JA.get(r)
+        out.append(f"{r} {ja}" if ja else r)
+    return "・".join(out)
+
+
+def _bc_dep_items(deps: list[dict], labels: dict[str, str]) -> str:
+    """BC カードの上流・下流の 1 行（相手の日本語名・関係・役割・注記）。"""
+    if not deps:
+        return "なし"
+    parts = []
+    for d in deps:
+        ctx_name = str(d.get("ctx") or "?")
+        ja = labels.get(ctx_name)
+        who = f"{esc(ja)} <code>{esc(ctx_name)}</code>" if ja else f"<code>{esc(ctx_name)}</code>"
+        bits = [who]
+        if d.get("rel"):
+            bits.append(f'<span class="rel-chip">{esc(rel_label(str(d["rel"])))}</span>')
+        if d.get("roles"):
+            bits.append(f'<span class="why">自分: {esc(roles_label(d["roles"]))}</span>')
+        if d.get("prRoles"):
+            bits.append(f'<span class="why">相手: {esc(roles_label(d["prRoles"]))}</span>')
+        if d.get("note"):
+            bits.append(f'<span class="why">— {esc(str(d["note"]))}</span>')
+        parts.append(" ".join(bits))
+    return "<br>".join(parts)
+
+
 def render_bc_cards(cards: list[dict]) -> str:
     if not cards:
         return '<div class="todo-placeholder">TODO: フェーズ4完了後に追記</div>'
+    labels = {c["slug"]: c.get("label_ja") or "" for c in cards}
     out = []
     for c in cards:
         desc_html = _render_markdown_prose(c.get("description") or "")
         intent_html = render_intent_blocks(c)
         lang_html = _render_bc_languages(c.get("languages_by_cat") or [])
         heading = _slug_heading(c.get("label_ja") or "", c["name"])
+        heading += decided_by_badge(c.get("decided_by"), what="境界の切り方")
+        chips: list[str] = []
+        if c.get("external"):
+            chips.append('<span class="bc-chip is-external" title="contexts[].external: 自社で変えられない外部システム・他社">外部システム</span>')
+        if c.get("type"):
+            t = c["type"]
+            ja = BC_TYPE_JA.get(t)
+            chips.append(f'<span class="bc-chip">種類: {esc(t)}{f"（{esc(ja)}）" if ja else ""}</span>')
+        if c.get("sub"):
+            st = c.get("sub_type") or ""
+            st_ja = SUBDOMAIN_JA.get(st, "")
+            cls = {"中核": " is-core", "支援": " is-supporting", "汎用": " is-generic"}.get(st_ja, "")
+            sub_txt = f"サブドメイン: {esc(c['sub'])}"
+            if st:
+                sub_txt += f"（{esc(st_ja or st)}）"
+            title = c.get("sub_vision") or ""
+            chips.append(f'<span class="bc-chip{cls}" title="{esc(title)}">{sub_txt}</span>')
+        chips_html = f'<div class="bc-chips">{"".join(chips)}</div>' if chips else ""
+        vision_html = (
+            f'<div class="bc-vision"><strong>ビジョン:</strong> {esc(c["vision"])}</div>'
+            if c.get("vision") else ""
+        )
+        note_html = (
+            f'<div class="bc-note"><strong>注記:</strong> {esc(c["note"]).replace(chr(10), "<br>")}</div>'
+            if c.get("note") else ""
+        )
+        if c.get("up") is not None or c.get("dn") is not None:
+            dep_html = (
+                f'<div class="dep bc-deps"><div><strong>上流（受け取る相手）:</strong> '
+                f'{_bc_dep_items(c.get("up") or [], labels)}</div>'
+                f'<div><strong>下流（渡す相手）:</strong> {_bc_dep_items(c.get("dn") or [], labels)}</div></div>'
+            )
+        else:
+            dep_html = (
+                f'<div class="dep"><strong>UPSTREAM:</strong> {esc(c["upstream"])} · '
+                f'<strong>DOWNSTREAM:</strong> {esc(c["downstream"])}</div>'
+            )
+        cls = "bc-card is-external" if c.get("external") else "bc-card"
         out.append(
-            f'<div class="bc-card">\n'
+            f'<div class="{cls}">\n'
             f'    <h3>{heading}</h3>\n'
+            f"    {chips_html}\n"
+            f"    {vision_html}\n"
             f"    {desc_html}\n"
-            f'    <div class="dep"><strong>UPSTREAM:</strong> {esc(c["upstream"])} · '
-            f'<strong>DOWNSTREAM:</strong> {esc(c["downstream"])}</div>\n'
+            f"    {note_html}\n"
+            f"    {dep_html}\n"
             f"    {intent_html}\n"
             f"    {lang_html}\n"
             f"  </div>"
@@ -1248,69 +1781,373 @@ def render_intent_blocks(card: dict) -> str:
     return "\n    ".join(parts)
 
 
+def context_map_edges(cards: list[dict]) -> list[dict]:
+    """`contexts[].up` / `dn` から、上流 → 下流の関係を 1 本ずつに畳み込む。
+
+    A.dn に B、B.up に A の両方が書かれていれば 1 本にまとめる（双方向の宣言の重複を除く）。
+    各辺: {up, dn, rels[], up_roles[], dn_roles[], notes[], sides{"up","dn"}}
+    `sides` はどちら側の BC が宣言したか（片側だけの宣言を見分けるため）。
+    相手が contexts[] に無い参照は捨てる。
+    """
+    known = {c["slug"] for c in cards}
+    edges: dict[tuple[str, str], dict] = {}
+
+    def _edge(up: str, dn: str) -> dict:
+        e = edges.get((up, dn))
+        if e is None:
+            e = {"up": up, "dn": dn, "rels": [], "up_roles": [], "dn_roles": [],
+                 "notes": [], "sides": set()}
+            edges[(up, dn)] = e
+        return e
+
+    def _add(lst: list, items) -> None:
+        for x in items or []:
+            if x and x not in lst:
+                lst.append(x)
+
+    for c in cards:
+        me = c["slug"]
+        for d in c.get("dn") or []:
+            other = str(d.get("ctx") or "")
+            if other not in known or other == me:
+                continue
+            e = _edge(me, other)
+            e["sides"].add("up")
+            _add(e["rels"], [d.get("rel")])
+            _add(e["up_roles"], d.get("roles"))
+            _add(e["dn_roles"], d.get("prRoles"))
+            _add(e["notes"], [d.get("note")])
+        for d in c.get("up") or []:
+            other = str(d.get("ctx") or "")
+            if other not in known or other == me:
+                continue
+            e = _edge(other, me)
+            e["sides"].add("dn")
+            _add(e["rels"], [d.get("rel")])
+            _add(e["dn_roles"], d.get("roles"))
+            _add(e["up_roles"], d.get("prRoles"))
+            _add(e["notes"], [d.get("note")])
+    return list(edges.values())
+
+
+def _context_map_layers(slugs: list[str], edges: list[dict]) -> dict[str, int]:
+    """上流 → 下流の向きで層（行）を決める。
+
+    層 = 上流からの最長距離。輪（A→B→A）は DFS の戻り辺を無視して切る。
+    上流を持たない BC（外部の供給元など）は、いちばん近い下流の 1 つ上の層まで下げて、
+    長い矢印が図を縦断しないようにする。
+    """
+    succ: dict[str, list[str]] = {s: [] for s in slugs}
+    for e in edges:
+        succ[e["up"]].append(e["dn"])
+    # 輪を切る（DFS の戻り辺を除いた DAG）
+    dag: dict[str, list[str]] = {s: [] for s in slugs}
+    state: dict[str, int] = {}
+
+    def dfs(u: str) -> None:
+        state[u] = 1
+        for v in succ[u]:
+            if state.get(v) == 1:
+                continue  # 戻り辺
+            dag[u].append(v)
+            if v not in state:
+                dfs(v)
+        state[u] = 2
+
+    for s in slugs:
+        if s not in state:
+            dfs(s)
+    preds: dict[str, list[str]] = {s: [] for s in slugs}
+    for u, vs in dag.items():
+        for v in vs:
+            preds[v].append(u)
+    layer: dict[str, int] = {}
+
+    def depth(u: str, stack: tuple = ()) -> int:
+        if u in layer:
+            return layer[u]
+        if u in stack:
+            return 0
+        d = 0
+        for p in preds[u]:
+            d = max(d, depth(p, stack + (u,)) + 1)
+        layer[u] = d
+        return d
+
+    for s in slugs:
+        depth(s)
+    # 源（上流を持たない BC）を下流の近くへ下げる
+    for _ in range(2):
+        for s in slugs:
+            if not preds[s] and dag[s]:
+                layer[s] = max(layer[s], min(layer[v] for v in dag[s]) - 1)
+    # 空いた層を詰める
+    used = sorted(set(layer.values()))
+    remap = {v: i for i, v in enumerate(used)}
+    return {s: remap[layer[s]] for s in slugs}
+
+
+def _text_w(text: str, size: float) -> float:
+    """SVG 文字列のおおよその幅（全角 1em、半角 0.6em）。"""
+    return sum(size if ord(ch) > 0x2E7F else size * 0.6 for ch in text)
+
+
 def render_context_map(cards: list[dict]) -> str:
-    """BC 依存関係を簡易 SVG として描画"""
+    """BC の関係を層状に並べた SVG（コンテキストマップ）として描画する。
+
+    - 上流 → 下流の向きで層（行）を作り、同じ層の BC を横に並べる（縦一列にしない）
+    - 矢印は上流から下流へ。ラベルに rel（英語の略称＋日本語）、両端に roles / prRoles
+    - 外部の BC（contexts[].external）は破線の枠と「外部」の札
+    - Separate-Ways は矢印なしの点線
+    - 図の下に関係の一覧表（rel・役割・注記）を出す
+    """
     if not cards:
         return ""
-    n = len(cards)
-    if n == 0:
-        return ""
-    width = 600
-    height = max(200, 80 * n + 60)
-    cx = width // 2
-    box_w = 180
-    box_h = 50
-    gap_y = 80
-    start_y = 40
+    slugs = [c["slug"] for c in cards]
+    by_slug = {c["slug"]: c for c in cards}
+    edges = context_map_edges(cards)
+    layers = _context_map_layers(slugs, edges)
 
-    boxes = []
-    bc_y: dict[str, int] = {}
-    for i, c in enumerate(cards):
-        y = start_y + i * gap_y
-        x = cx - box_w // 2
-        bc_y[c["slug"]] = y + box_h // 2
-        # BC 名は kind-neutral な Blue Gray で描画する（Command 色との混同を避ける）。
-        boxes.append(
-            f'<rect x="{x}" y="{y}" width="{box_w}" height="{box_h}" rx="6" '
-            f'fill="#CFD8DC" stroke="#37474F" stroke-width="2"/>'
-            f'<text x="{cx}" y="{y + box_h // 2 + 5}" text-anchor="middle" '
-            f'font-size="14" font-weight="700" fill="#263238">{esc(c["slug"])}</text>'
+    rows: dict[int, list[str]] = {}
+    for s in slugs:
+        rows.setdefault(layers[s], []).append(s)
+    n_rows = max(rows) + 1 if rows else 1
+
+    box_w, box_h = 200, 58
+    dummy_w = 36            # 層を 2 つ以上またぐ矢印の通り道（箱の間に場所を取る）
+    gap_x, gap_y = 56, 112
+    margin_x, margin_y = 30, 30
+
+    # 2 層以上またぐ辺には、途中の層ごとに「通り道」の点を置く（箱を横切らないように）
+    waypoints: dict[int, list[str]] = {}
+    for i, e in enumerate(edges):
+        lo, hi = sorted((layers[e["up"]], layers[e["dn"]]))
+        pts = []
+        for r in range(lo + 1, hi):
+            did = f"__via{i}_{r}"
+            rows.setdefault(r, []).append(did)
+            pts.append(did)
+        if layers[e["up"]] > layers[e["dn"]]:
+            pts.reverse()
+        waypoints[i] = pts
+
+    def w_of(item: str) -> int:
+        return dummy_w if item.startswith("__via") else box_w
+
+    def row_width(items: list[str]) -> int:
+        return sum(w_of(x) for x in items) + max(0, len(items) - 1) * gap_x
+
+    width = max(560, margin_x * 2 + max(row_width(v) for v in rows.values()))
+
+    # 並び順: 隣の層の位置の平均（重心法）で並べ替え、交差を減らす
+    pos_x: dict[str, float] = {}   # 左端
+    center: dict[str, float] = {}
+
+    def place_row(r: int) -> None:
+        items = rows.get(r, [])
+        x = (width - row_width(items)) / 2
+        for it in items:
+            pos_x[it] = x
+            center[it] = x + w_of(it) / 2
+            x += w_of(it) + gap_x
+
+    # 隣接（通り道を含む）: 各点の上の層・下の層の相手
+    nbr_up: dict[str, list[str]] = {}
+    nbr_dn: dict[str, list[str]] = {}
+    for i, e in enumerate(edges):
+        chain = [e["up"]] + waypoints[i] + [e["dn"]]
+        if layers[e["up"]] > layers[e["dn"]]:
+            chain = list(reversed(chain))  # 上の層 → 下の層の順に
+        for a_, b_ in zip(chain, chain[1:]):
+            nbr_dn.setdefault(a_, []).append(b_)
+            nbr_up.setdefault(b_, []).append(a_)
+
+    for r in range(n_rows):
+        place_row(r)
+    for _ in range(4):
+        for r in range(1, n_rows):
+            rows[r].sort(key=lambda it: (sum(center[x] for x in nbr_up.get(it, [])) / len(nbr_up[it]))
+                         if nbr_up.get(it) else center[it])
+            place_row(r)
+        for r in range(n_rows - 2, -1, -1):
+            rows[r].sort(key=lambda it: (sum(center[x] for x in nbr_dn.get(it, [])) / len(nbr_dn[it]))
+                         if nbr_dn.get(it) else center[it])
+            place_row(r)
+    row_y = {r: margin_y + r * (box_h + gap_y) for r in range(n_rows)}
+    pos_y = {s: row_y[layers[s]] for s in slugs}
+    height = margin_y * 2 + n_rows * box_h + (n_rows - 1) * gap_y + 20
+
+    # 各箱の上下の辺で、矢印の出入り位置を散らす
+    out_edges: dict[str, list[int]] = {}
+    in_edges: dict[str, list[int]] = {}
+
+    def _first_hop_x(i: int, from_up: bool) -> float:
+        e = edges[i]
+        pts = waypoints[i]
+        if from_up:
+            return center[pts[0]] if pts else center[e["dn"]]
+        return center[pts[-1]] if pts else center[e["up"]]
+
+    for i, e in enumerate(edges):
+        out_edges.setdefault(e["up"], []).append(i)
+        in_edges.setdefault(e["dn"], []).append(i)
+    for s_, es in out_edges.items():
+        es.sort(key=lambda i: _first_hop_x(i, True))
+    for s_, es in in_edges.items():
+        es.sort(key=lambda i: _first_hop_x(i, False))
+
+    def port(s_: str, i: int, lst: dict[str, list[int]]) -> float:
+        es = lst.get(s_, [])
+        k = es.index(i)
+        return pos_x[s_] + box_w * (k + 1) / (len(es) + 1)
+
+    def _curve(pts: list[tuple[float, float]]) -> str:
+        """縦に進む点列を、各区間を縦向きの 3 次ベジェでつないだ path にする。"""
+        d = f"M{pts[0][0]:.0f} {pts[0][1]:.0f}"
+        for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
+            dy = (yb - ya) / 2
+            d += f" C{xa:.0f} {ya + dy:.0f}, {xb:.0f} {yb - dy:.0f}, {xb:.0f} {yb:.0f}"
+        return d
+
+    lines_svg: list[str] = []
+    labels_svg: list[str] = []
+    for i, e in enumerate(edges):
+        u, d = e["up"], e["dn"]
+        x1 = port(u, i, out_edges)
+        x2 = port(d, i, in_edges)
+        separate = "Separate-Ways" in e["rels"]
+        down = layers[d] > layers[u]
+        if layers[d] != layers[u]:
+            y1 = pos_y[u] + box_h if down else pos_y[u]
+            y2 = (pos_y[d] - 2) if down else (pos_y[d] + box_h + 2)
+            pts = [(x1, y1)]
+            for k, wp in enumerate(waypoints[i]):
+                # 通り道は、その層の箱の上端と下端の高さで 1 点ずつ（縦にまっすぐ抜ける）
+                r = layers[u] + (k + 1) * (1 if down else -1)
+                top, bottom = row_y[r], row_y[r] + box_h
+                pts.append((center[wp], top if down else bottom))
+                pts.append((center[wp], bottom if down else top))
+            pts.append((x2, y2))
+            path = _curve(pts)
+            mid_a, mid_b = pts[0], pts[1]
+        else:
+            # 同じ層: 箱の下側を弧で回る
+            y1 = pos_y[u] + box_h
+            y2 = pos_y[d] + box_h
+            path = f"M{x1:.0f} {y1} C{x1:.0f} {y1 + 60}, {x2:.0f} {y2 + 60}, {x2:.0f} {y2 + 2}"
+            mid_a, mid_b = (x1, y1 + 45), (x2, y2 + 45)
+        style = (
+            'stroke="#90A4AE" stroke-width="2" stroke-dasharray="3 5" fill="none"'
+            if separate else
+            'stroke="#455A64" stroke-width="2" fill="none" marker-end="url(#cm-arr)"'
         )
-
-    arrows = []
-    for c in cards:
-        # downstream_slugs（DML `contexts[].dn` 由来）から全ての矢印を描く。
-        # 複数 DOWNSTREAM がある BC でも全ての関係を表現する。
-        for target_slug in c.get("downstream_slugs") or []:
-            if target_slug not in bc_y:
-                continue
-            y1 = bc_y[c["slug"]]
-            y2 = bc_y[target_slug]
-            if y1 == y2:
-                continue
-            arrows.append(
-                f'<line x1="{cx + box_w // 2 + 10}" y1="{y1}" '
-                f'x2="{cx + box_w // 2 + 10}" y2="{y2}" '
-                f'stroke="#37474F" stroke-width="2" marker-end="url(#cm-arr)"/>'
-                f'<text x="{cx + box_w // 2 + 30}" y="{(y1 + y2) // 2}" '
-                f'font-size="11" fill="#455A64">downstream</text>'
+        title = (
+            f"{u} → {d}: " + " / ".join(rel_label(r) for r in e["rels"])
+            + (f"｜{' / '.join(e['notes'])}" if e["notes"] else "")
+        )
+        lines_svg.append(f'<path class="cm-edge" d="{path}" {style}><title>{esc(title)}</title></path>')
+        # 最初の区間の中ほどに関係（rel）のラベル
+        mx = (mid_a[0] + mid_b[0]) / 2
+        my = (mid_a[1] + mid_b[1]) / 2
+        rel_txt = " + ".join(
+            f"{REL_SHORT.get(r, r)} {REL_JA.get(r, '').split('（')[0]}".strip() for r in e["rels"]
+        ) or "関係未記入"
+        tw = _text_w(rel_txt, 11) + 12
+        labels_svg.append(
+            f'<g class="cm-rel"><title>{esc(title)}</title>'
+            f'<rect x="{mx - tw / 2:.0f}" y="{my - 10:.0f}" width="{tw:.0f}" height="18" rx="9" '
+            f'fill="#FFFFFF" stroke="#78909C" stroke-width="1"/>'
+            f'<text x="{mx:.0f}" y="{my + 3:.0f}" text-anchor="middle" font-size="11" '
+            f'font-weight="700" fill="#37474F">{esc(rel_txt)}</text></g>'
+        )
+        # 両端の役割
+        if e["up_roles"]:
+            labels_svg.append(
+                f'<text class="cm-role" x="{x1 + 4:.0f}" y="{(y1 + 14) if down or layers[d] == layers[u] else (y1 - 6):.0f}" '
+                f'font-size="10" fill="#546E7A">{esc("・".join(e["up_roles"]))}</text>'
+            )
+        if e["dn_roles"]:
+            labels_svg.append(
+                f'<text class="cm-role" x="{x2 + 4:.0f}" y="{(y2 - 6) if down else (y2 + 14):.0f}" '
+                f'font-size="10" fill="#546E7A">{esc("・".join(e["dn_roles"]))}</text>'
             )
 
+    boxes: list[str] = []
+    for s in slugs:
+        c = by_slug[s]
+        x, y = pos_x[s], pos_y[s]
+        ext = bool(c.get("external"))
+        rect_style = (
+            'fill="#FFFFFF" stroke="#78909C" stroke-width="2" stroke-dasharray="6 4"'
+            if ext else 'fill="#CFD8DC" stroke="#37474F" stroke-width="2"'
+        )
+        ja = c.get("label_ja") or ""
+        main = ja or s
+        sub_line = s if ja else ""
+        boxes.append(
+            f'<g class="cm-box{" is-external" if ext else ""}">'
+            f'<rect x="{x:.0f}" y="{y}" width="{box_w}" height="{box_h}" rx="8" {rect_style}/>'
+            f'<text x="{x + box_w / 2:.0f}" y="{y + (24 if sub_line else 34)}" text-anchor="middle" '
+            f'font-size="14" font-weight="700" fill="#263238">{esc(main)}</text>'
+            + (f'<text x="{x + box_w / 2:.0f}" y="{y + 44}" text-anchor="middle" font-size="11" '
+               f'fill="#607D8B" font-family="monospace">{esc(sub_line)}</text>' if sub_line else "")
+            + (f'<rect x="{x + box_w - 40:.0f}" y="{y - 9}" width="40" height="18" rx="9" fill="#FFF3E0" '
+               f'stroke="#E65100" stroke-width="1"/><text x="{x + box_w - 20:.0f}" y="{y + 4}" '
+               f'text-anchor="middle" font-size="11" font-weight="700" fill="#E65100">外部</text>' if ext else "")
+            + "</g>"
+        )
+
     svg = (
-        f'<svg viewBox="0 0 {width} {height}" width="100%" '
-        f'style="max-width: {width}px; background: #FAFAFA; '
-        f'border: 1px solid #CFD8DC; border-radius: 6px; padding: 8px;" '
-        f'xmlns="http://www.w3.org/2000/svg">\n'
+        f'<svg class="context-map" viewBox="0 0 {width:.0f} {height:.0f}" width="100%" '
+        f'style="max-width: {width:.0f}px; background: #FAFAFA; '
+        f'border: 1px solid #CFD8DC; border-radius: 6px;" '
+        f'xmlns="http://www.w3.org/2000/svg" role="img" aria-label="コンテキストマップ">\n'
         f"  <defs>\n"
         f'    <marker id="cm-arr" viewBox="0 0 10 10" refX="9" refY="5" '
-        f'markerWidth="6" markerHeight="6" orient="auto">'
-        f'<path d="M0 0L10 5L0 10z" fill="#37474F"/></marker>\n'
+        f'markerWidth="7" markerHeight="7" orient="auto">'
+        f'<path d="M0 0L10 5L0 10z" fill="#455A64"/></marker>\n'
         f"  </defs>\n"
-        f"  {' '.join(arrows)}\n"
+        f"  {' '.join(lines_svg)}\n"
         f"  {' '.join(boxes)}\n"
+        f"  {' '.join(labels_svg)}\n"
         f"</svg>"
     )
-    return f"<h3>コンテキストマップ</h3>\n  {svg}"
+    legend = (
+        '<div class="cm-legend">矢印は <strong>上流 → 下流</strong>（モデル・データを渡す向き）。'
+        "ラベルは関係の種類（rel）、矢印の両端の小さな文字は上流側・下流側の役割（roles）。"
+        '<span class="cm-legend-ext">破線の箱</span> は外部システム（contexts[].external）、'
+        "点線（矢印なし）は Separate-Ways（連携しない）。</div>"
+    )
+
+    rows_html: list[str] = []
+    for e in edges:
+        def _who(slug: str) -> str:
+            ja = by_slug[slug].get("label_ja") or ""
+            ext = ' <span class="bc-chip is-external">外部</span>' if by_slug[slug].get("external") else ""
+            return (f"{esc(ja)} <code>{esc(slug)}</code>" if ja else f"<code>{esc(slug)}</code>") + ext
+        one_side = ""
+        if e["sides"] != {"up", "dn"}:
+            side = "上流側" if "up" in e["sides"] else "下流側"
+            one_side = f' <span class="why">（{side}だけに記入）</span>'
+        rows_html.append(
+            "<tr>"
+            f"<td>{_who(e['up'])}</td><td>{_who(e['dn'])}</td>"
+            f"<td>{'<br>'.join(esc(rel_label(r)) for r in e['rels']) or '—'}{one_side}</td>"
+            f"<td>{esc(roles_label(e['up_roles'])) or '—'}</td>"
+            f"<td>{esc(roles_label(e['dn_roles'])) or '—'}</td>"
+            f"<td>{'<br>'.join(esc(n) for n in e['notes'])}</td>"
+            "</tr>"
+        )
+    table = ""
+    if rows_html:
+        table = (
+            '<table class="attr-table cm-rel-table">\n'
+            "      <thead><tr><th>上流</th><th>下流</th><th>関係（rel）</th>"
+            "<th>上流側の役割</th><th>下流側の役割</th><th>注記</th></tr></thead>\n"
+            "      <tbody>\n        " + "\n        ".join(rows_html) + "\n      </tbody>\n"
+            "    </table>"
+        )
+    return f"<h3>コンテキストマップ</h3>\n  {svg}\n  {legend}\n  {table}"
 
 
 def _render_attr_table(rows: list[dict], header_class: str = "") -> str:
@@ -1348,49 +2185,56 @@ def _render_state_diagram(agg: dict, glossary_index: dict[str, str]) -> str:
             CALCULATED --> EXPIRED : ExpireQuote
 
     transitions が無い AGG は空文字を返す（HTML 側で何も描画されない）。
+    v10: `transitions[].from` の配列（どの状態からでも同じ CMD で移る）は from ごとに 1 本ずつ描く。
+    `aggregates[].initial`（範囲外で生まれる集約の初期状態）は `[*] --> 初期状態` で描く。
+    状態のラベルは `lang.states` の `Agg.STATE` を優先して引く。
     """
     transitions = agg.get("transitions") or []
     states = agg.get("states") or []
     if not transitions:
         return ""
+    agg_name = agg.get("name") or ""
 
     lines: list[str] = ["stateDiagram-v2"]
 
-    # 状態に日本語ラベルを与える
-    declared: set[str] = set()
-    for s in states:
-        s_name = str(s)
-        jp = localize(s_name, glossary_index)
-        label = jp if jp and jp != s_name else s_name
+    def _decl(s_name: str) -> None:
+        label = state_label(agg_name, s_name, glossary_index)
         # ラベル/識別子は信頼できない DML 由来。esc() で HTML エスケープし、
         # <pre class="mermaid"> からの要素脱出（</pre> 注入による stored XSS）を防ぐ
         lines.append(f'    state "{esc(label)}" as {esc(s_name)}')
         declared.add(s_name)
 
+    # 状態に日本語ラベルを与える
+    declared: set[str] = set()
+    for s in states:
+        _decl(str(s))
+
+    initial = str(agg.get("initial") or "").strip()
+    if initial:
+        if initial not in declared:
+            _decl(initial)
+        lines.append(f"    [*] --> {esc(initial)}")
+
     # 遷移行（from -> to : via）
     for t in transitions:
         if not isinstance(t, dict):
             continue
-        frm = str(t.get("from", "")).strip()
-        to = t.get("to", "")
+        froms = as_state_list(t.get("from"))
+        targets = as_state_list(t.get("to"))
         via = str(t.get("via", "")).strip()
-        if not frm or not to:
+        if not froms or not targets:
             continue
-        targets = to if isinstance(to, list) else [to]
-        for tgt in targets:
-            tgt = str(tgt).strip()
-            if not tgt:
-                continue
-            for needed in (frm, tgt):
-                if needed and needed not in declared:
-                    lines.append(f'    state "{esc(needed)}" as {esc(needed)}')
-                    declared.add(needed)
-            if via:
-                via_jp = localize(via, glossary_index)
-                via_label = via_jp if via_jp and via_jp != via else via
-                lines.append(f"    {esc(frm)} --> {esc(tgt)} : {esc(via_label)}")
-            else:
-                lines.append(f"    {esc(frm)} --> {esc(tgt)}")
+        for frm in froms:
+            for tgt in targets:
+                for needed in (frm, tgt):
+                    if needed and needed not in declared:
+                        _decl(needed)
+                if via:
+                    via_jp = localize(via, glossary_index)
+                    via_label = via_jp if via_jp and via_jp != via else via
+                    lines.append(f"    {esc(frm)} --> {esc(tgt)} : {esc(via_label)}")
+                else:
+                    lines.append(f"    {esc(frm)} --> {esc(tgt)}")
 
     return (
         '<div class="state-diagram">\n'
@@ -1434,9 +2278,9 @@ def render_agg_cards_from_dml(
                 "属性未記述（DML aggregates[].attrs[] 追記）</em></div>"
             )
 
-        def _state_label(state: str) -> str:
+        def _state_label(state: str, _agg: str = a["name"]) -> str:
             """状態を「日本語 (CODE)」形式に整形（日本語名を左、英語名を右に）。"""
-            jp = localize(state, glossary_index)
+            jp = state_label(_agg, state, glossary_index)
             if jp and jp != state:
                 return f'{esc(jp)} <code class="state-code">{esc(state)}</code>'
             return f'<code>{esc(state)}</code>'
@@ -1450,12 +2294,18 @@ def render_agg_cards_from_dml(
                 + " → ".join(_state_label(s) for s in a["states"])
                 + "</div>"
             )
+        if a.get("initial"):
+            states_html += (
+                '<div class="agg-subsection"><strong>初期状態:</strong> '
+                + _state_label(str(a["initial"]))
+                + ' <span class="why">（モデルの範囲外で生まれる集約。この状態から始まる）</span></div>'
+            )
 
         transitions_html = ""
         if a["transitions"]:
             items = []
             for t in a["transitions"]:
-                frm_html = _state_label(str(t.get("from", "")))
+                frm_html = " | ".join(_state_label(x) for x in as_state_list(t.get("from"))) or "?"
                 to = t.get("to", "")
                 to_html = (
                     " | ".join(_state_label(str(x)) for x in to)
@@ -1550,6 +2400,7 @@ def render_agg_cards_from_dml(
         ]
         agg_label_ja = glossary_index.get(a["name"], "")
         heading = _slug_heading(agg_label_ja if agg_label_ja != a["name"] else "", a["name"])
+        heading += decided_by_badge(a.get("decided_by"), what="集約の切り方")
         out.append(
             f'<div class="bc-card">\n'
             f'    <h3>{heading}</h3>\n'
@@ -1633,7 +2484,9 @@ def render_decisions(model: dict, glossary_index: dict[str, str]) -> str:
         )
         by = d.get("decided_by")
         by_html = ""
-        if by == "ai-persona":
+        if by == "ai-assumed":
+            by_html = ' <span class="ai-badge" title="AI が仮に置いた値です。本人の確認が必要です">仮置き（要確認）</span>'
+        elif by == "ai-persona":
             by_html = ' <span class="ai-badge" title="自動実行で AI が顧客像に沿って選びました。本人の確認が必要です">AI が選択（要確認）</span>'
         elif by == "ai-default":
             by_html = ' <span class="ai-badge is-default" title="「おまかせ」で AI が選びました">AI が選択（おまかせ）</span>'
@@ -1647,6 +2500,335 @@ def render_decisions(model: dict, glossary_index: dict[str, str]) -> str:
             f"  </div>"
         )
     return "\n  ".join(out)
+
+
+def _ident_html(identifier: str, glossary_index: dict[str, str]) -> str:
+    """識別子を「日本語 <code>English</code>」で出す（ラベルが無ければ code だけ）。"""
+    if not identifier:
+        return ""
+    ja = localize(identifier, glossary_index)
+    if ja and ja != identifier:
+        return f'{esc(ja)} <code class="opt-id">{esc(identifier)}</code>'
+    return f"<code>{esc(identifier)}</code>"
+
+
+def _trigger_html(pol: dict, glossary_index: dict[str, str]) -> str:
+    """POLICY のきっかけ（trg / trgs と mode）の 1 行。"""
+    if pol.get("trg"):
+        return _ident_html(str(pol["trg"]), glossary_index)
+    trgs = pol.get("trgs") if isinstance(pol.get("trgs"), dict) else None
+    if not trgs:
+        return "—"
+    evts = [str(e) for e in trgs.get("evts") or []]
+    mode = str(trgs.get("mode") or "all")
+    joined = " と ".join(_ident_html(e, glossary_index) for e in evts)
+    if mode in TRGS_ANY_MODES:
+        joined = " か ".join(_ident_html(e, glossary_index) for e in evts)
+        return f'{joined} <span class="rel-chip">OR どれか 1 つで起動</span>'
+    return f'{joined} <span class="rel-chip">Σ 全部そろったら起動</span>'
+
+
+def _rules_html(rules) -> str:
+    items = []
+    for r in rules or []:
+        if not isinstance(r, dict):
+            continue
+        why = r.get("why") or ""
+        items.append(
+            f"<li>{esc(r.get('rule', ''))}"
+            + (f' <span class="why">— {esc(why)}</span>' if why else "")
+            + "</li>"
+        )
+    if not items:
+        return ""
+    return "<ul>" + "".join(items) + "</ul>"
+
+
+def render_policy_cards(model: dict, glossary_index: dict[str, str]) -> str:
+    """`policies[]` を 1 枚ずつのカードにする（きっかけ・命令・期限 ⏱・前提・ガード・AI の印）。"""
+    pols = [p for p in (model or {}).get("policies") or [] if isinstance(p, dict)]
+    if not pols:
+        return '<div class="todo-placeholder">自動処理（policies[]）はまだありません</div>'
+    out: list[str] = []
+    for p in pols:
+        name = str(p.get("name") or "")
+        ja = localize(name, glossary_index)
+        heading = _slug_heading(ja if ja != name else "", name)
+        heading += decided_by_badge(p.get("decided_by"), what="この自動処理")
+        rows: list[str] = [
+            f'<div><strong>きっかけ:</strong> {_trigger_html(p, glossary_index)}</div>'
+        ]
+        act = []
+        if p.get("cmd"):
+            act.append(_ident_html(str(p["cmd"]), glossary_index))
+        if p.get("evt"):
+            act.append("→ " + _ident_html(str(p["evt"]), glossary_index))
+        if act:
+            agg = f' <span class="why">（集約 {_ident_html(str(p["agg"]), glossary_index)}）</span>' if p.get("agg") else ""
+            rows.append(f'<div><strong>すること:</strong> {" ".join(act)}{agg}</div>')
+        elif not p.get("cmd"):
+            rows.append('<div><strong>すること:</strong> <span class="why">通知などの副作用のみ（命令なし）</span></div>')
+        if p.get("qry"):
+            rows.append(f'<div><strong>参照:</strong> {_ident_html(str(p["qry"]), glossary_index)}</div>')
+        if p.get("bulk"):
+            rows.append('<div><strong>一括:</strong> 対象ごとに × N 回</div>')
+        badges = policy_time_badges(p, glossary_index)
+        if badges:
+            rows.append(f'<div class="card-badges">{badges_html(badges)}</div>')
+        timer = p.get("timer") if isinstance(p.get("timer"), dict) else None
+        if timer and timer.get("note"):
+            rows.append(f'<div class="why">⏱ {esc(timer["note"])}</div>')
+        req = requires_text(p.get("requires"), glossary_index)
+        if req:
+            rows.append(f'<div class="req-line"><strong>前提:</strong> {esc(req)}'
+                        ' <span class="why">（満たさないときは起動しない）</span></div>')
+        rules = _rules_html(p.get("rules"))
+        if rules:
+            rows.append(f'<div class="constraints-section"><strong>ガード（いつ起動する・しない）:</strong>{rules}</div>')
+        if p.get("note"):
+            rows.append(f'<div class="decision-note">{esc(p["note"])}</div>')
+        ctx = f' <code class="ctx-code">{esc(p.get("ctx", ""))}</code>' if p.get("ctx") else ""
+        out.append(
+            f'<div class="bc-card policy-card">\n'
+            f'    <h3><span class="h3-main">{heading}</span>{ctx}</h3>\n    '
+            + "\n    ".join(rows)
+            + "\n  </div>"
+        )
+    return "\n  ".join(out)
+
+
+def render_scenario_cards(model: dict, glossary_index: dict[str, str]) -> str:
+    """`scenarios[]` を 1 枚ずつのカードにする（分岐・期限 ⏱・前提・行き先・AI の印）。
+
+    rules / errs は §7 集約カードに出るので、ここでは件数だけ添える。"""
+    scs = [s for s in (model or {}).get("scenarios") or [] if isinstance(s, dict)]
+    if not scs:
+        return ""
+    out: list[str] = []
+    for sc in scs:
+        name = str(sc.get("name") or "")
+        heading = f'<span class="label-ja">{esc(name)}</span>'
+        if sc.get("pivotal"):
+            heading += ' <span class="nb nb-pivotal">⭐ 節目</span>'
+        heading += decided_by_badge(sc.get("decided_by"), what="このシナリオ")
+        rows: list[str] = []
+        who = []
+        if sc.get("actor"):
+            who.append(f'<strong>だれが:</strong> {_ident_html(str(sc["actor"]), glossary_index)}')
+        if sc.get("cmd"):
+            who.append(f'<strong>命令:</strong> {_ident_html(str(sc["cmd"]), glossary_index)}')
+        if sc.get("agg"):
+            who.append(f'<strong>集約:</strong> {_ident_html(str(sc["agg"]), glossary_index)}')
+        if who:
+            rows.append("<div>" + " · ".join(who) + "</div>")
+        req = requires_text(sc.get("requires"), glossary_index)
+        if req:
+            rows.append(f'<div class="req-line"><strong>前提:</strong> {esc(req)}'
+                        ' <span class="why">（満たさないときは断る）</span></div>')
+        if sc.get("evt"):
+            rows.append(f'<div><strong>起きること:</strong> {_ident_html(str(sc["evt"]), glossary_index)}</div>')
+        brs = [b for b in sc.get("brs") or [] if isinstance(b, dict)]
+        if brs:
+            mode = str(sc.get("brMode") or "exclusive")
+            mode_ja = {"exclusive": "どれか 1 つ（X）", "concurrent": "全部同時に（+）",
+                       "inclusive": "当てはまるものすべて（O）"}.get(mode, mode)
+            items = []
+            for br in brs:
+                bits = []
+                if br.get("cond"):
+                    bits.append(f'<span class="br-cond">{esc(br["cond"])}</span>')
+                if br.get("evt"):
+                    bits.append("→ " + _ident_html(str(br["evt"]), glossary_index))
+                if br.get("err"):
+                    bits.append(f'→ <code class="err-code">{esc(br["err"])}</code>')
+                bb = branch_badges(br, glossary_index)
+                if bb:
+                    bits.append(badges_html(bb))
+                tos = as_state_list(br.get("to"))
+                if tos:
+                    bits.append('<span class="why">状態 → '
+                                + "／".join(esc(state_label(sc.get("agg"), t, glossary_index)) for t in tos)
+                                + "</span>")
+                if br.get("next"):
+                    bits.append(f'<span class="why">次: {esc(br["next"])}</span>')
+                if br.get("terminal"):
+                    bits.append(f'<span class="why">この分岐で「{esc(br["terminal"])}」の流れが終わる</span>')
+                if br.get("note"):
+                    bits.append(f'<span class="why">— {esc(br["note"])}</span>')
+                bits.append(decided_by_badge(br.get("decided_by"), what="この分岐の値"))
+                items.append("<li>" + " ".join(b for b in bits if b) + "</li>")
+            rows.append(f'<div><strong>分岐（{esc(mode_ja)}）:</strong><ul>{"".join(items)}</ul></div>')
+        nxt = sc.get("next")
+        if isinstance(nxt, str) and nxt:
+            rows.append(f'<div class="why">次: {esc(nxt)}</div>')
+        elif isinstance(nxt, dict) and nxt:
+            rows.append('<div class="why">次（流れごと）: '
+                        + " · ".join(f"{esc(k)} → {esc(v)}" for k, v in nxt.items()) + "</div>")
+        n_rules = len(sc.get("rules") or [])
+        n_errs = len(sc.get("errs") or [])
+        if n_rules or n_errs:
+            rows.append(f'<div class="why">決まり {n_rules} 件・エラー {n_errs} 件（§7 集約カード）</div>')
+        if sc.get("note"):
+            rows.append(f'<div class="decision-note">{esc(sc["note"])}</div>')
+        ctx = f' <code class="ctx-code">{esc(sc.get("ctx", ""))}</code>' if sc.get("ctx") else ""
+        out.append(
+            f'<div class="bc-card scenario-detail-card">\n'
+            f'    <h3><span class="h3-main">{heading}</span>{ctx}</h3>\n    '
+            + "\n    ".join(rows)
+            + "\n  </div>"
+        )
+    return "\n  ".join(out)
+
+
+CHECK_OVERALL_JA: dict[str, tuple[str, str]] = {
+    "verified": ("網羅して違反なし", "ok"),
+    "bounded": ("決めた手数まで網羅（打ち切り・保証ではない）", "partial"),
+    "counterexample": ("反例あり", "ng"),
+    "incomplete": ("確かめきれていない", "partial"),
+    "error": ("検査の実行に失敗", "ng"),
+}
+
+
+def _cond_text(cond, glossary_index: dict[str, str]) -> str:
+    """stateCondition 1 つを「支払が 支払済」の形に。"""
+    if not isinstance(cond, dict):
+        return ""
+    agg = str(cond.get("agg") or "")
+    states = cond.get("in") or []
+    if isinstance(states, str):
+        states = [states]
+    return (f"{localize(agg, glossary_index)}が "
+            + "／".join(state_label(agg, s, glossary_index) for s in states))
+
+
+def _check_result_class(result: str) -> str:
+    r = (result or "").lower()
+    if r in ("ok", "pass", "passed", "verified", "holds", "satisfied"):
+        return "ok"
+    if r in ("counterexample", "violated", "fail", "failed", "ng"):
+        return "ng"
+    return "partial"
+
+
+def render_invariants(
+    model: dict | None,
+    glossary_index: dict[str, str],
+    check_result: dict | None = None,
+    check_path: str = "",
+    check_error: str = "",
+) -> str:
+    """`invariants[]`（集約をまたぐ決まり）と、モデル検査の結果要約を描画する。
+
+    safety は「同時に成り立ってはならない」、liveness は「〜なら、いずれ〜」と日本語で書く。
+    検査の結果は `dist/verify/<session>.check.json` を読めたときだけ出し、無ければ「未検査」。
+    """
+    invs = [i for i in (model or {}).get("invariants") or [] if isinstance(i, dict)]
+    # --- 検査結果の帯 ---
+    per_inv: dict[str, dict] = {}
+    if check_result is not None:
+        overall = str(check_result.get("overall") or "")
+        ja, cls = CHECK_OVERALL_JA.get(overall, (overall or "不明", "partial"))
+        at = check_result.get("checked_at") or ""
+        summary = check_result.get("summary") or ""
+        banner = (
+            f'<div class="check-banner is-{cls}"><strong>モデル検査: {esc(ja)}</strong>'
+            + (f' <span class="why">（{esc(at)}）</span>' if at else "")
+            + (f'<div class="check-summary">{esc(summary)}</div>' if summary else "")
+            + (f'<div class="why">結果ファイル: <code>{esc(check_path)}</code></div>' if check_path else "")
+            + "</div>"
+        )
+        for r in check_result.get("invariants") or []:
+            if isinstance(r, dict) and r.get("name"):
+                per_inv[str(r["name"])] = r
+    elif check_error:
+        banner = (
+            f'<div class="check-banner is-partial"><strong>モデル検査: 結果を読めません</strong>'
+            f'<div class="why">{esc(check_error)}</div></div>'
+        )
+    else:
+        hint = f"（<code>{esc(check_path)}</code> がありません）" if check_path else ""
+        banner = (
+            '<div class="check-banner is-none"><strong>モデル検査: 未検査</strong> '
+            f'<span class="why">{hint} <code>dmlctl quint &lt;file&gt; --check</code> で検査できます</span></div>'
+        )
+    if not invs:
+        body = ('<div class="todo-placeholder">集約をまたぐ決まり（invariants[]）はまだありません。'
+                "フェーズ 5 で「同時に起きてはいけない組み合わせ」「〜なら必ず〜になる」を書くと、ここに出ます</div>")
+        return banner + "\n  " + body
+    cards: list[str] = []
+    for inv in invs:
+        name = str(inv.get("name") or "")
+        kind = inv.get("kind")
+        if kind == "safety":
+            conds = [c for c in (_cond_text(x, glossary_index) for x in inv.get("never") or []) if c]
+            kind_html = '<span class="inv-kind is-safety">安全性（safety）</span>'
+            stmt = (" かつ ".join(f"「{esc(c)}」" for c in conds)
+                    + ' — <strong>この組み合わせが同時に成り立ってはならない</strong>')
+        elif kind == "liveness":
+            w = _cond_text(inv.get("when"), glossary_index)
+            ev = _cond_text(inv.get("eventually"), glossary_index)
+            kind_html = '<span class="inv-kind is-liveness">いずれ必ず（liveness）</span>'
+            stmt = f"「{esc(w)}」なら、<strong>いずれ</strong>「{esc(ev)}」になる"
+        else:
+            kind_html = f'<span class="inv-kind">{esc(str(kind or "?"))}</span>'
+            stmt = ""
+        res = per_inv.get(name)
+        if res:
+            raw = str(res.get("result") or "")
+            rc = CHECK_OVERALL_JA.get(raw, ("", _check_result_class(raw)))[1]
+            shown = f"{CHECK_OVERALL_JA[raw][0]}（{raw}）" if raw in CHECK_OVERALL_JA else raw
+            res_html = (f'<div class="check-line is-{rc}"><strong>検査:</strong> {esc(shown)}'
+                        + (f' — {esc(str(res.get("detail") or ""))}' if res.get("detail") else "")
+                        + "</div>")
+        elif check_result is not None:
+            res_html = '<div class="check-line is-partial"><strong>検査:</strong> 結果ファイルにこの決まりがありません</div>'
+        else:
+            res_html = '<div class="check-line is-none"><strong>検査:</strong> 未検査</div>'
+        note = inv.get("note") or ""
+        cards.append(
+            f'<div class="bc-card invariant-card">\n'
+            f'    <h3><span class="h3-main"><span class="slug">{esc(name)}</span> {kind_html}'
+            f'{decided_by_badge(inv.get("decided_by"), what="この決まりの選び方")}</span></h3>\n'
+            f'    <div class="inv-statement">{stmt}</div>\n'
+            + (f'    <div class="decision-note">{esc(note)}</div>\n' if note else "")
+            + f"    {res_html}\n"
+            f"  </div>"
+        )
+    return banner + "\n  " + "\n  ".join(cards)
+
+
+def load_check_result(session_stem: str, out_dir: Path | None = None) -> tuple[dict | None, str, str]:
+    """モデル検査の結果要約 `dist/verify/<session>.check.json` を探して読む。
+
+    探す場所: `<out_dir>/../verify/`（既定の out_dir なら dist/verify/）→ リポジトリの dist/verify/。
+    返り値: (結果 dict or None, 表示用パス, 読めなかった理由)。ファイルが無ければ (None, 既定のパス, "")。
+    想定する形は RENDER_SPEC.md「モデル検査の結果ファイル」。
+    """
+    import json
+
+    candidates: list[Path] = []
+    if out_dir is not None:
+        candidates.append(Path(out_dir).parent / "verify" / f"{session_stem}.check.json")
+    candidates.append(PROJECT_ROOT / "dist" / "verify" / f"{session_stem}.check.json")
+    seen: set[Path] = set()
+    for cand in candidates:
+        try:
+            key = cand.resolve()
+        except OSError:
+            key = cand
+        if key in seen:
+            continue
+        seen.add(key)
+        if not cand.is_file():
+            continue
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            return None, _display_path(cand), f"{_display_path(cand)} を JSON として読めません: {e}"
+        if not isinstance(data, dict):
+            return None, _display_path(cand), f"{_display_path(cand)} の中身が object ではありません"
+        return data, _display_path(cand), ""
+    return None, _display_path(candidates[0]), ""
 
 
 def render_qry_cards(qrys: list[dict]) -> str:
@@ -2030,15 +3212,23 @@ def build_body_html(
         )
         agg_cards_html = render_agg_cards_from_dml(doc.model, glossary_index)
         decisions_html = render_decisions(doc.model, glossary_index)
+        policy_cards_html = render_policy_cards(doc.model, glossary_index)
+        scenario_cards_html = render_scenario_cards(doc.model, glossary_index)
+        invariants_html = render_invariants(
+            doc.model, glossary_index, doc.check_result, doc.check_path, doc.check_error
+        )
     else:
         flows_html = (
             '<div class="todo-placeholder">'
-            "DML 解析不可（PyYAML 不在 / 未記述）— §10 を参照"
+            "DML 解析不可（PyYAML 不在 / 未記述）— §11 を参照"
             "</div>"
         )
         agg_cards_html = (
-            '<div class="todo-placeholder">DML 解析不可 — §10 を参照</div>'
+            '<div class="todo-placeholder">DML 解析不可 — §11 を参照</div>'
         )
+        policy_cards_html = agg_cards_html
+        scenario_cards_html = ""
+        invariants_html = render_invariants(None, {}, doc.check_result, doc.check_path, doc.check_error)
 
     context_map_html = render_context_map(bc_cards)
     bc_cards_html = render_bc_cards(bc_cards)
@@ -2046,6 +3236,16 @@ def build_body_html(
     questions_html = render_questions(doc.questions)
     actions_html = render_actions(doc.actions, status)
     dml_html = render_dml(doc.dml_text, doc.dml_errors)
+
+    scenario_block = ""
+    if scenario_cards_html:
+        n_sc = len([x for x in (doc.model or {}).get("scenarios") or [] if isinstance(x, dict)])
+        scenario_block = (
+            f'<details class="scenario-details" open>\n'
+            f'    <summary><strong>シナリオ（{n_sc} 件）</strong> '
+            f'<span class="why">— 分岐・期限 ⏱・前提・行き先</span></summary>\n'
+            f"  {scenario_cards_html}\n  </details>"
+        )
 
     # §5 意思決定ログ（v8 で §1/§2 統合・全体繰り上げ後の番号）。
     # decisions[] が空なら見出しごと非表示
@@ -2086,11 +3286,19 @@ def build_body_html(
   <h2>7. 集約候補</h2>
   {agg_cards_html}
 
-  <h2>8. リードモデル候補</h2>
+  <h2>8. 自動処理（POLICY）とシナリオ</h2>
+  <h3>自動処理（POLICY）</h3>
+  {policy_cards_html}
+  {scenario_block}
+
+  <h2>9. 集約をまたぐ決まり（不変条件）とモデル検査</h2>
+  {invariants_html}
+
+  <h2>10. リードモデル候補</h2>
   {qry_cards_html}
 
   <details class="dml-details">
-    <summary><h2>9. DML</h2></summary>
+    <summary><h2>11. DML</h2></summary>
     {dml_html}
   </details>
 """.strip()
@@ -2142,29 +3350,58 @@ def build(
     *,
     artifact: bool = False,
 ) -> Path:
-    """`*.dml.yaml` 1 つから HTML を生成する（YAML-only パイプライン）。"""
+    """`*.dml.yaml` 1 つから HTML を生成する（YAML-only パイプライン）。
+
+    artifact=True なら Artifact 版（`<session>-artifact.html`）だけ、False なら通常版だけを書く。
+    両方を 1 回で書くときは `build_variants()`。
+    """
+    return build_variants(yaml_path, out_dir, artifact=artifact, page=not artifact)[0]
+
+
+def render_page_from_path(yaml_path: Path, out_dir: Path | None = None) -> str:
+    """`*.dml.yaml` を読み、検証とモデル検査の結果の読み込みまで済ませた HTML（通常版）を返す。"""
+    yaml_text = yaml_path.read_text(encoding="utf-8")
+    doc = load_dml_document(yaml_text)
+    # JSON Schema 検証（警告のみ・non-blocking）。違反は §11 バナーと stderr に出すが
+    # ビルドは止めない（編集途中の不完全 DML でも HTML プレビューを保つ）。
+    doc.dml_errors = _validate_dml_warn(yaml_text, yaml_path)
+    doc.check_result, doc.check_path, doc.check_error = load_check_result(
+        _session_stem(yaml_path), out_dir
+    )
+    return render_html(doc)
+
+
+def build_variants(
+    yaml_path: Path,
+    out_dir: Path,
+    *,
+    page: bool = True,
+    artifact: bool = True,
+) -> list[Path]:
+    """1 回の描画から、通常版 `<session>.html` と Artifact 版 `<session>-artifact.html` の
+    両方（または片方）を書き出す。書いたパスを page → artifact の順で返す。
+
+    dmlctl の自動ビルドが Artifact 版も更新したいとき用（S2-#3）。CLI の
+    `eventstorming_build.py <dml> [--artifact]` のインタフェースは変えない。
+    """
     if not yaml_path.name.endswith(".dml.yaml"):
         raise ValueError(
             f"入力は *.dml.yaml である必要があります（received: {yaml_path.name}）。"
             " v5 以降 `.md` 入力はサポートされません。"
         )
-    yaml_text = yaml_path.read_text(encoding="utf-8")
-    doc = load_dml_document(yaml_text)
-    # JSON Schema 検証（警告のみ・non-blocking）。違反は §10 バナーと stderr に出すが
-    # ビルドは止めない（編集途中の不完全 DML でも HTML プレビューを保つ）。
-    doc.dml_errors = _validate_dml_warn(yaml_text, yaml_path)
-    html = render_html(doc)
-
-    if artifact:
-        html = strip_for_artifact(html)
-        suffix = "-artifact.html"
-    else:
-        suffix = ".html"
-
+    html = render_page_from_path(yaml_path, out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / (_session_stem(yaml_path) + suffix)
-    out_path.write_text(html, encoding="utf-8")
-    return out_path
+    stem = _session_stem(yaml_path)
+    written: list[Path] = []
+    if page:
+        p = out_dir / (stem + ".html")
+        p.write_text(html, encoding="utf-8")
+        written.append(p)
+    if artifact:
+        p = out_dir / (stem + "-artifact.html")
+        p.write_text(strip_for_artifact(html), encoding="utf-8")
+        written.append(p)
+    return written
 
 
 GRILL_PANEL_PATH = SKILL_ROOT / "templates" / "grill-panel.html"

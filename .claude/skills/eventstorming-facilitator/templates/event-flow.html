@@ -789,6 +789,112 @@
     .toc-list a:hover, .toc-list a:focus { background: #ECEFF1; outline: none; }
     .toc-list a.toc-h3 { padding-left: 28px; font-size: 0.875rem; color: #546E7A; }
     .toc-list a .toc-num { color: #90A4AE; margin-right: 6px; }
+    /* === v10: 付箋の小さな印（⏱ 期限・前提・取り消し・繰り返し） === */
+    .note-badges { display: flex; flex-wrap: wrap; justify-content: center; gap: 3px; margin-top: 5px; }
+    .nb {
+      display: inline-block; padding: 1px 6px; border-radius: 9px; line-height: 1.45;
+      font-size: 0.6875rem; font-weight: 700; text-align: left;
+      background: #FFFFFF; color: #37474F; border: 1px solid #B0BEC5;
+    }
+    .nb-timer   { background: #E1F5FE; color: #01579B; border-color: #4FC3F7; }
+    .nb-assumed { background: #FFF8E1; color: #8D6E00; border: 1px dashed #FFB300; }
+    .nb-cancel  { background: #FBE9E7; color: #BF360C; border-color: #FF8A65; }
+    .nb-repeat, .nb-loop { background: #EDE7F6; color: #4527A0; border-color: #9575CD; }
+    .nb-req     { background: #ECEFF1; color: #37474F; border-color: #90A4AE; font-weight: 600; }
+    .nb-gw      { background: #263238; color: #FFFFFF; border-color: #263238; }
+    .nb-pivotal { background: #FFF3E0; color: #E65100; border-color: #FFB74D; }
+    .note .note-badges .nb { max-width: 100%; overflow-wrap: anywhere; }
+    .legend .nb { font-size: 0.75rem; }
+    /* 前提で分かれる POLICY（requires が排他）= 分岐 X */
+    .note.gateway {
+      background: #FFFFFF; border: 2px solid #263238; color: #263238;
+      text-align: left; font-size: 0.75rem; font-weight: 600; max-width: 200px;
+      border-radius: 4px; box-shadow: 3px 3px 0 #263238;
+    }
+    .note.gateway .kind { color: #263238; }
+    .legend .note-mini.gateway-mini { background: #FFFFFF; border-color: #263238; color: #263238; }
+    /* trgs.mode: any / or = OR 合流（Σ の全部そろったらではない） */
+    .sync-bar.or-merge::before { background: repeating-linear-gradient(180deg, #6D4C41 0 8px, transparent 8px 12px); width: 4px; }
+    .sync-bar.or-merge.down::after { border-top-color: #6D4C41; }
+    .sync-bar.or-merge.up::after { border-bottom-color: #6D4C41; }
+    .sync-bar.or-merge .async-label { background: #EFEBE9; color: #4E342E; border: 1px solid #A1887F; }
+    .legend-sync.legend-or { background: #EFEBE9; color: #4E342E; border: 2px dashed #6D4C41; }
+    .flow-warning {
+      margin: 4px 0 8px 0; padding: 6px 10px; border-radius: 4px; font-size: 0.8125rem;
+      background: #FFF8E1; color: #5D4037; border-left: 4px solid #FFA000;
+    }
+    /* === v10: AI が決めた／仮置きの印（決定ログ以外の要素） === */
+    .ai-mark {
+      display: inline-block; margin-left: 8px; padding: 1px 10px; vertical-align: middle;
+      font-size: 0.75rem; font-weight: 700; border-radius: 999px; white-space: nowrap;
+      background: #FFEBEE; color: #B71C1C; border: 1px solid #EF9A9A;
+    }
+    .ai-mark.is-default { background: #FCE4EC; color: #880E4F; border-color: #F48FB1; }
+    .ai-mark.is-assumed { background: #FFF8E1; color: #8D6E00; border: 1px dashed #FFB300; }
+    /* === v10: BC カードの種類・外部・サブドメイン・注記 === */
+    .bc-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px 0; }
+    .bc-chip {
+      display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 0.75rem; font-weight: 700;
+      background: #ECEFF1; color: #37474F; border: 1px solid #B0BEC5;
+    }
+    .bc-chip.is-external { background: #FFF3E0; color: #E65100; border: 1px dashed #E65100; }
+    .bc-chip.is-core { background: #FFF3E0; color: #BF360C; border-color: #FF8A65; }
+    .bc-chip.is-supporting { background: #E3F2FD; color: #0D47A1; border-color: #90CAF9; }
+    .bc-chip.is-generic { background: #F5F5F5; color: #616161; border-color: #BDBDBD; }
+    .bc-card.is-external { border: 2px dashed #90A4AE; background: #FCFCFC; }
+    .bc-note, .bc-vision {
+      margin: 8px 0; padding: 8px 12px; border-radius: 4px; font-size: 0.9375rem;
+      background: #FAFAFA; border-left: 4px solid #90A4AE; color: #37474F;
+    }
+    .bc-deps > div { margin: 2px 0; }
+    .rel-chip {
+      display: inline-block; padding: 0 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 700;
+      background: #E8EAF6; color: #283593; border: 1px solid #9FA8DA;
+    }
+    .cm-legend { font-size: 0.8125rem; color: #546E7A; margin: 6px 0 10px 0; }
+    .cm-legend-ext { border: 1px dashed #78909C; padding: 0 6px; border-radius: 4px; background: #FFF; }
+    .cm-rel-table td, .cm-rel-table th { font-size: 0.8125rem; vertical-align: top; }
+    /* === v10: §8 POLICY・シナリオのカード === */
+    .policy-card { border-left: 4px solid #7B1FA2; }
+    .policy-card, .scenario-detail-card, .invariant-card { padding: 10px 14px; margin: 8px 0; }
+    .policy-card h3, .scenario-detail-card h3, .invariant-card h3 {
+      font-size: 1.0625rem; margin-bottom: 6px; padding-bottom: 6px; border-bottom-width: 1px;
+    }
+    .bc-card h3 .h3-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+    .bc-card h3 .h3-main .slug { font-size: 0.8125rem; }
+    .policy-card > div, .scenario-detail-card > div { margin: 4px 0; font-size: 0.9375rem; }
+    .scenario-detail-card { border-left: 4px solid #1565C0; }
+    .bc-card h3 .ctx-code { font-size: 0.75rem; color: #607D8B; font-weight: 500; }
+    .card-badges .note-badges { justify-content: flex-start; }
+    .card-badges .nb { font-size: 0.8125rem; }
+    .scenario-detail-card ul { margin: 4px 0; padding-left: 20px; }
+    .scenario-detail-card li { margin: 3px 0; }
+    .scenario-detail-card .note-badges { display: inline-flex; margin: 0 0 0 4px; }
+    .scenario-details > summary { cursor: pointer; margin: 16px 0 6px 0; font-size: 1.0625rem; }
+    .req-line { color: #37474F; }
+    .br-cond { color: #37474F; }
+    .why { color: #607D8B; font-size: 0.8125rem; }
+    /* === v10: §9 不変条件とモデル検査 === */
+    .check-banner {
+      margin: 10px 0; padding: 10px 14px; border-radius: 6px; font-size: 0.9375rem;
+      border-left: 5px solid #90A4AE; background: #ECEFF1; color: #37474F;
+    }
+    .check-banner.is-ok { background: #E8F5E9; border-left-color: #2E7D32; color: #1B5E20; }
+    .check-banner.is-ng { background: #FFEBEE; border-left-color: #C62828; color: #B71C1C; }
+    .check-banner.is-partial { background: #FFF8E1; border-left-color: #FFA000; color: #5D4037; }
+    .check-summary { margin-top: 4px; white-space: pre-wrap; }
+    .invariant-card { border-left: 4px solid #2E7D32; }
+    .inv-kind {
+      display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 0.75rem; font-weight: 700;
+      background: #E8F5E9; color: #1B5E20; border: 1px solid #A5D6A7; white-space: nowrap;
+    }
+    .inv-kind.is-liveness { background: #E3F2FD; color: #0D47A1; border-color: #90CAF9; }
+    .inv-statement { font-size: 1rem; margin: 4px 0 8px 0; }
+    .check-line { font-size: 0.875rem; padding: 4px 8px; border-radius: 4px; background: #ECEFF1; }
+    .check-line.is-ok { background: #E8F5E9; color: #1B5E20; }
+    .check-line.is-ng { background: #FFEBEE; color: #B71C1C; }
+    .check-line.is-partial { background: #FFF8E1; color: #5D4037; }
+    .check-line.is-none { color: #78909C; }
     /* === スマホ幅: ページ本体を横スクロールさせない（表は自分の枠内でスクロール） === */
     @media (max-width: 700px) {
       body { padding: 16px; }
