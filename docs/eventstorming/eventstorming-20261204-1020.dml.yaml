@@ -228,20 +228,20 @@ decisions:
     note: 情シス部長の目線で AI が選んだ。dmlctl rename --from=shipping --to=logistics-gateway --ctx= で一括変更
   - id: D9
     topic: 部署ごとに意味が違う「締め」を、図のラベルにどう書くか
-    chosen: qualified-labels
+    chosen: department-words
     decided_by: ai-persona
     options:
       - name: qualified-labels
         label: 「請求を締める」「月次決算を締める」のように何の締めかを付けて書き分け、部署の言い方は境界の説明に書く
-        adopted: true
-        why: 図の付箋だけを見た人が、どの締めの話か取り違えない。構造チェック（同じ日本語ラベルに別の識別子）も通る
+        why_not: チェックを通すために部署の言葉をラベルから外すことになり、部長の目的（部署ごとの言葉の違いを地図に載せて、どこで翻訳するかを決める、T2）に合わない
       - name: department-words
-        label: 各部署の言い方どおり「締め処理する」「締めた」と書く
-        why_not: 図の上で 2 つの締めが同じ言葉に見える。構造チェックが error で止まり、注記を書いても消えない
+        label: 各部署の言い方どおり「締め処理する」「締めた」と書き、その境界での意味は境界の note に書く
+        adopted: true
+        why: 部長の目的は部署ごとに違う「出荷」「確定」「締め」の意味を地図で合意すること（T2）。同じ「締め」が請求と会計パッケージで別の意味を持つのは境界が正しく引けているしるしで、各境界の lang に部署の言葉そのものを書くほうが目的に合う（AI の判断）
     affects:
       - billing
       - accounting-package
-    note: 情シス部長の目線で AI が選んだ。部長の目的（部署ごとの言葉の違いを地図に載せる）からは department-words にも理がある。構造チェックが error にすることが選択を後押しした点に注意
+    note: '情シス部長の目線で AI が選んだ。選び直し: qualified-labels → department-words（2026-12-04、v10 移行）。最初の選択は、構造チェック bc_vocabulary_collision が BC をまたぐ同じラベルを error で止め、注記を書いても消えなかったことに後押しされていた。v10 で BC をまたぐ食い違いは warn（外部の境界は対象外）になり、playbook §9 も「チェックを通すために部署の言葉をラベルから外さない」としたので、部署の言葉に戻した。各境界での意味は contexts[name=billing].note と contexts[name=accounting-package].note に書いた'
 narratives:
   - id: happy
     kind: happy
@@ -489,8 +489,7 @@ scenarios:
 contexts:
   - name: partner-edi
     label_ja: 取引先EDI（業界VAN）
-    type: SYSTEM
-    note: '[外部] 取引先と業界 VAN が持つ EDI。電文の形式は業界標準（取引先ごとの方言あり）。自社では変えられない'
+    note: '取引先と業界 VAN が持つ EDI。電文の形式は業界標準（取引先ごとの方言あり）。自社では変えられない（外部であることは external: true で表す。v10 移行で type: SYSTEM と note の [外部] から置き換え）'
     up: []
     dn:
       - ctx: edi-gateway
@@ -501,7 +500,7 @@ contexts:
         prRoles:
           - D
           - ACL
-    sub: bought-systems
+    external: true
   - name: edi-gateway
     label_ja: 取引先EDI連携
     up:
@@ -658,8 +657,7 @@ contexts:
       - ShippingOrder
   - name: tpl-wms
     label_ja: 3PLの倉庫システム
-    type: SYSTEM
-    note: '[外部] 物流会社の WMS。連携 CSV の形式・ステータスコードは 3PL 指定。2 年前の WMS 入れ替えで形式が変わった'
+    note: '物流会社の WMS。連携 CSV の形式・ステータスコードは 3PL 指定。2 年前の WMS 入れ替えで形式が変わった（T10）'
     up: []
     dn:
       - ctx: logistics-gateway
@@ -669,10 +667,10 @@ contexts:
         prRoles:
           - D
           - ACL
-    sub: bought-systems
+    external: true
   - name: billing
     label_ja: 請求
-    note: 営業事務はこれを単に「締め」と呼ぶ（請求締め＝取引先ごとの締め日）。経理の「締め」（月次決算締め、会計パッケージ側）とは別概念。D9
+    note: 営業事務はこれを単に「締め」と呼ぶ（請求締め＝取引先ごとの締め日、T5）。lang の「締め処理する」「締めた」は、この境界では請求締めの意味。会計パッケージの「締め」（経理の月次決算締め）とは同じ言葉で別の意味で、部署の言葉のまま両方の lang に書いている（D9 の選び直し）。bc_vocabulary_collision の warn はこの意図的な書き分けによるもの
     up:
       - ctx: order-entry
         rel: Customer-Supplier
@@ -714,13 +712,13 @@ contexts:
         ItAdmin: 情シス
       cmds:
         RecognizeRevenue: 売上を計上する
-        CloseBillingCycle: 請求を締める
+        CloseBillingCycle: 締め処理する
         IssueInvoice: 請求書を発行する
         LockRevenuePeriod: 前月の売上を締め済にする
         OpenRevenuePeriod: 新しい月の売上を受け付け始める
       evts:
         RevenueRecognized: 売上を計上した
-        BillingCycleClosed: 請求締めした
+        BillingCycleClosed: 締めた
         InvoiceIssued: 請求書を発行した
         RevenuePeriodLocked: 前月の売上を締め済にした
         RevenuePeriodOpened: 新しい月を受け付け始めた
@@ -785,8 +783,7 @@ contexts:
       - JournalBatch
   - name: accounting-package
     label_ja: 会計パッケージ
-    type: SYSTEM
-    note: '[外部] 市販の会計パッケージ。取込形式・勘定科目体系はパッケージ仕様。経理は月次決算締めを単に「締め」、締めた月の売上を「売上確定」と呼ぶ（営業の「確定」＝納期回答とは別）。D9'
+    note: '市販の会計パッケージ。取込形式・勘定科目体系はパッケージ仕様（T11）。経理は月次決算締めを単に「締め」、締めた月の売上を「売上確定」と呼ぶ（T4・T5。営業の「確定」＝納期回答とは別）。lang の「締め処理する」「締めた」は、この境界では月次決算の締めの意味（請求の「締め」とは別。D9 の選び直し）'
     up: []
     dn:
       - ctx: accounting-link
@@ -807,10 +804,10 @@ contexts:
       actors:
         Accountant: 経理
       cmds:
-        CloseFiscalMonth: 月次決算を締める
+        CloseFiscalMonth: 締め処理する
       evts:
-        FiscalMonthClosed: 月次締めした
-    sub: bought-systems
+        FiscalMonthClosed: 締めた
+    external: true
 policies:
   - name: SendReplyOnOrderConfirmed
     ctx: edi-gateway
@@ -855,9 +852,6 @@ domains:
       - name: partner-integration
         type: SUPPORTING_SUBDOMAIN
         vision: 取引先 EDI・3PL・会計パッケージの言葉を社内の言葉に翻訳する窓口
-      - name: bought-systems
-        type: GENERIC_SUBDOMAIN
-        vision: 自社では作らず、他社の仕様に従う外部の仕組み
 aggregates:
   - name: SalesOrder
     ctx: order-entry
