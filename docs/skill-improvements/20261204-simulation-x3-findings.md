@@ -1,5 +1,29 @@
 # 通しシミュレーション 3 本の横断整理（2026-12-04）
 
+> **対応状況（2026-12-04・同日に修正）** — schema v10 と、文書・dmlctl/view/構造チェック・HTML ビルダー・モデル検査変換の修正で、T1〜T10 と P3 はすべて手を入れた。テストは `scripts/tests` 全体で 298 passed（TLC を使うものを含めると dml_to_quint 104 件も通過）、smoke 37/37、既存 DML 8 件はすべて通常版・Artifact 版ともビルドできる。
+>
+> | テーマ | 状態 | 主な変更 |
+> |---|---|---|
+> | T1 自動と人の書き分け | ✅ | `policies[].rules`（ガードの置き場）。POLICY と同じ CMD の人でない actor のシナリオは、モデル検査で POLICY の配送としてだけ扱う（S1 の System シナリオ版: 180 秒で打ち切り・約 800 万状態 → 18 秒で網羅・約 63 万状態）。playbook §6 を書き換え |
+> | T2 時間・期限 | ✅ | `policies[].timer`（after / cancel_on / repeat）、`transitions[].from` の配列、HTML の ⏱ 印、Quint のタイマー（起点の後に保留・取り消し・拒否で消えない）、session-guide に聞き方 |
+> | T3 HTML に出ない | ✅ | §8 自動処理とシナリオ、§9 不変条件とモデル検査結果（`check.json`）、BC カード（外部・サブドメイン・note）、コンテキストマップの描き直し |
+> | T4 代替の流れの図 | ✅ | `narratives[].via`（POLICY 名も可）、`happy_path_truncated` / `alt_narrative_without_via`、排他 POLICY の分岐 X、EVT の二重描画の解消、OR 合流、繰り返しの印 |
+> | T5 モデル検査 | ✅（制約あり） | 不変条件ごとの合否一覧、打ち切り時の要因の診断、拒否の理由、出し手ごとの前提、`brs[].requires`、`aggregates[].initial`、状態の削減、強すぎる前提の警告 |
+> | T6 部署の言葉・外部 | ✅ | `contexts[].external`、`Separate-Ways`、`bc_vocabulary_collision` は BC をまたぐと warn、`context_relation_symmetry`、playbook §9 にコンテキストマップの指針 |
+> | T7 AI の印 | ✅ | `decided_by` を要素単位に（`ai-assumed` 追加）、`ai-decided` view に要素も並ぶ、SKILL.md に「事実は聞く・選ぶのは AI」の線引き |
+> | T8 dmlctl | ✅ | dry-run の文言、hint、`view --name`、rename（ラベル・invariants・requires・`--agg`）、html_link、`--unset-key`、`purge`、`--item-file` のリスト、merge-yaml の警告、`--no-postprocess` でも検証、Artifact 版の自動再ビルド |
+> | T9 view とチェック | ✅ | flow-causality に schema の全キー（回帰テストで固定）・`exclusive_with`、`next_bypasses_policy` の actor、`policy_cycle` の停止条件、`lang_ctx_mismatch`、フェーズに応じて error を warn に |
+> | T10 文書の食い違い | ✅ | `session.phase` の意味、1 ターン 1 問、Agent の無い環境での意味チェック、`$(cat)` の道、選び直しの記録先 |
+> | P3 | ✅ | grill_pending の切り詰め、description の改行、`_.Xxx` 表示 |
+>
+> **残った制約**（直しきれないもの・判断として残したもの）
+> - 期限の多いモデル（S2・S3）では、safety は 180 秒でまだ網羅しきれない（25〜33 手まで。修正前は 20〜23 手）。打ち切り時に要因と減らす手がかりを出すところまで
+> - 各集約 1 インスタンスの抽象は変えていない（強すぎる前提の警告と、代わりの書き方の提示まで）。タイマーの長さ・タイマー同士の順序は表さない。人でない actor の自発操作は liveness で「人の操作のあいだに各 1 回」と近似
+> - 自動の主体の判定は actor 名による（System / Scheduler / Timer / Batch、名前が Robot / Agent / Bot で終わるもの）
+> - HTML の図は選ばれなかった分岐（sidetrack）を描かない（view には出る）
+> - S1〜S3 の DML は、シミュレーション当時の記録として書き換えていない（S3 で外したラベル、S2 の `Detect…` の擬似コマンドなどは、新しい書き方で直せる状態。チェックは `alt_narrative_without_via` などで知らせる）
+> - M1（ペルソナと意味チェックを独立させたシミュレーションのやり直し）は手順の提案で、まだ実施していない
+
 3 つの題材でフェーズ 1〜7 を最後まで通し、見つかった課題を根っこ（原因）ごとにまとめ直した。既存の改善メモ 10 本の棚卸しと突き合わせ、新しく見つかったもの・直したはずが再発したもの・見送りを見直すべきものに分けた。**このメモは整理まで。修正には手を付けていない。**
 
 - 一次証拠（ターンログ）: [S1](20261204-sim-S1-log.md) ／ [S2](20261204-sim-S2-log.md) ／ [S3](20261204-sim-S3-log.md)
