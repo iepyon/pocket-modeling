@@ -52,8 +52,8 @@
 session:
   id: eventstorming-20261204-1000
   domain: クリニックの診察予約
-  phase: '4'
-  status: Phase 4.5 完了
+  phase: '7'
+  status: Phase 7 完了（構造 0 件・意味チェック 6 観点・モデル検査 網羅して違反なし）
   goal: 予約システムの入れ替えに向けて、予約枠の確保・取消・キャンセル待ち繰り上げ・当日受付・無断キャンセルの流れと、二重予約が起きない決まりを整理する
   started_at: 2026-12-04T10:00
   html_link: ../../dist/eventstorming/eventstorming-20261204-1000.html
@@ -76,13 +76,8 @@ narratives:
   - id: alt-cancel-after-arrival
     title: 代替 — 来院済みなのにアプリから取消が届く
     kind: alt
-    prose: "受付で受付済みにした直後に、同じ患者のスマホから取消が届くことがある（家族が気を利かせて押した等）。\n今の仕組みだと枠が空いて別の人が予約できてしまい、待合室で同じ時間の患者が 2 人になる。\n"
+    prose: "受付で受付済みにした直後に、同じ患者のスマホから取消が届くことがある（家族が気を利かせて押した等）。\n以前の仕組みでは枠が空いて別の人が予約でき、待合室で同じ時間の患者が 2 人になった。\n入れ替え後は、受付済みの患者の取消は断る（D4）。受付のあとに帰った人は受付で処理し、枠は空けない。\n"
     entry: 受付スタッフが来院した患者を受け付ける
-  - id: alt-decline
-    kind: alt
-    title: 代替 — 繰り上げを辞退する
-    entry: 患者がキャンセル待ちに登録する
-    prose: 繰り上げで予約が入った患者が「やっぱりいい」と辞退すると、その枠はまた空き、次のキャンセル待ちの人に回る。
   - id: alt-phone
     kind: alt
     title: 代替 — 電話で予約する
@@ -102,6 +97,22 @@ questions:
   - id: Q2
     topic: 繰り上げで自動的に予約を入れてよいか（本人の了承が要るか）
     why: D1 の前提。了承が要るなら繰り上げに返事待ちの状態と期限が加わる
+    status: closed
+    decision_id: D1
+  - id: Q3
+    topic: Web 予約を止める無断キャンセルの回数（3 回か、半年で 2 回か）
+    why: 停止の自動判定のしきい値になる
+    status: open
+    note: '[有識者相談推奨] 院長に「無断キャンセルが半年で 2 回あったら Web 予約を止める、で良いですか？ それとも通算 3 回ですか？」と聞く'
+  - id: Q4
+    topic: 受付済みのあとに届いた取消を受け付けるか
+    why: 受け付けると枠が空き、別の人が同じ時刻に予約できてしまう。受付で帰った人の取消をどう扱うかも絡む
+    status: closed
+    note: 受付責任者:「受けちゃダメ…でも受付してから帰る人は受付で取消にしたい」（H1）
+    decision_id: D4
+  - id: Q5
+    topic: 取消の分岐「キャンセル待ちの人がいる」を、取消の時点でどう判定するか（予約枠がキャンセル待ちの列を持つべきか）
+    why: 今は別の記録（WaitlistEntry）を見て分岐しており、モデル検査では分岐の条件として扱えず、戻す自動処理を対で置いた。枠ごとに列を持てば 1 回の操作で決まる
     status: open
 contexts:
   - name: reservation
@@ -110,7 +121,6 @@ contexts:
       actors:
         Patient: 患者
         ReceptionStaff: 受付スタッフ
-        System: システム
       cmds:
         PublishSlot: 予約枠を公開する
         BookSlot: 予約枠を確保する
@@ -118,9 +128,11 @@ contexts:
         CancelBooking: 予約を取り消す
         PromoteWaitlistEntry: キャンセル待ちを繰り上げる
         AssignSlotToWaitlisted: 繰り上げた患者に枠を割り当てる
-        DeclinePromotion: 繰り上げを辞退する
         CloseSlotsForAbsence: 休診で枠を閉じる
         SuspendOnlineBooking: Web 予約を停止する
+        CompletePromotion: 繰り上げを完了にする
+        ReleaseHeldSlot: 保留した枠を空き枠に戻す
+        ReinstateOnlineBooking: Web 予約を再開する
       evts:
         SlotPublished: 予約枠が公開された
         SlotBooked: 予約枠が確保された
@@ -128,15 +140,20 @@ contexts:
         BookingCancelled: 予約が取り消された
         WaitlistEntryPromoted: キャンセル待ちが繰り上げられた
         SlotAssignedFromWaitlist: 繰り上げ枠が割り当てられた
-        PromotionDeclined: 繰り上げが辞退された
         SlotsClosedForAbsence: 休診で枠が閉じられた
         OnlineBookingSuspended: Web 予約が停止された
+        PromotionCompleted: 繰り上げが完了した
+        SlotHeldForWaitlist: 取消された枠がキャンセル待ち用に保留された
+        HeldSlotReleased: 保留した枠が空き枠に戻った
+        OnlineBookingReinstated: Web 予約が再開された
       pols:
-        PromoteWaitlistOnCancel: 取消が出たらキャンセル待ちを繰り上げる
+        PromoteWaitlistOnCancel: 取消枠が保留されたらキャンセル待ちを繰り上げる
         AssignSlotOnPromotion: 繰り上げたら枠を割り当てる
-        ReleaseSlotOnDecline: 辞退されたら枠を空ける
         SuspendAfterRepeatedNoShow: 無断キャンセルが重なったら Web 予約を止める
         NotifyBooking: 予約が取れたら確認メールを送る
+        CompletePromotionOnAssignment: 枠を割り当てたら繰り上げを完了にする
+        ReleaseHeldSlotWhenNobodyWaits: 待っている人がいなければ保留した枠を戻す
+        NotifyPromotedPatient: 繰り上げで予約が入ったら本人に知らせる
       aggs:
         Slot: 予約枠
         WaitlistEntry: キャンセル待ち
@@ -147,9 +164,12 @@ contexts:
         CLOSED: 閉じた
         WAITING: 待ち
         PROMOTED: 繰り上げ済み
-        DECLINED: 辞退
+        FULFILLED: 繰り上げ完了
         ACTIVE: 利用可
         SUSPENDED: 停止中
+        HELD: キャンセル待ち用に保留中
+      qrys:
+        OpenSlotCalendar: 空き枠カレンダー
     description: "**予約枠の持ち主**。医師ごとに 15 分刻みで公開する枠、その枠を誰が押さえているか、キャンセル待ちの順番、Web 予約を使えるかどうかを扱う。\n- 境界の理由: 「枠」「確保」「繰り上げ」は予約の言葉で、受付の「来院」「受付済み」とは関心が違う\n- 二重予約を防ぐ決まりはすべてここで守る（CORE）\n- 無断キャンセルの記録は受付から届く出来事として受け取る\n"
     sub: appointment-booking
     up: []
@@ -166,18 +186,21 @@ contexts:
     lang:
       actors:
         ReceptionStaff: 受付スタッフ
-        System: システム
       cmds:
         CheckInPatient: 来院した患者を受け付ける
         MarkNoShow: 無断キャンセルと判定する
       evts:
         PatientCheckedIn: 患者が受け付けられた
         NoShowMarked: 無断キャンセルと判定された
+        LateArrivalRefused: 遅刻で受付を断った
       aggs:
         Visit: 来院
       states:
         ARRIVED: 受付済み
         NO_SHOW: 無断キャンセル
+        TURNED_AWAY: 遅刻でお断り
+      qrys:
+        TodaysArrivalBoard: 当日の来院ボード
     description: "**当日の窓口**。来院した患者の受付と、来なかった患者の無断キャンセル判定を扱う。\n- 境界の理由: 当日の窓口の仕事で、予約の取り方とは別の人（受付スタッフ）が別のタイミングで判断する\n- 予約枠の状態（確保されているか）は予約から読む\n"
     sub: front-desk
     up:
@@ -193,6 +216,7 @@ scenarios:
     cmd: PublishSlot
     evt: SlotPublished
     next: 患者が Web で予約枠を確保する
+    agg: Slot
   - name: 患者が Web で予約枠を確保する
     ctx: reservation
     actor: Patient
@@ -200,71 +224,134 @@ scenarios:
     evt: SlotBooked
     pivotal: true
     next: 受付スタッフが来院した患者を受け付ける
+    agg: Slot
+    requires:
+      - agg: BookingEligibility
+        in:
+          - ACTIVE
+    rules:
+      - rule: A slot holds at most one booking regardless of channel (web or phone)
+        why: Web と電話の台帳が分かれていたせいで待合室に同じ時刻の患者が 2 人並んだ。入れ替えでいちばん防ぎたいこと
+      - rule: Online booking requires the patient to be eligible (not suspended)
+        why: 無断キャンセルを繰り返す人が Web で取り続けると、来る人が取れない
+    errs:
+      - cond: slot is not OPEN
+        err: SlotAlreadyTaken
+        when: 画面を開いている間に他の人が取った。キャンセル待ちを案内する
+      - cond: eligibility is SUSPENDED
+        err: OnlineBookingSuspendedForPatient
+        when: Web 予約を止められている。電話なら取れると案内する
+    qry:
+      - OpenSlotCalendar
   - name: 受付スタッフが電話で予約枠を確保する
     ctx: reservation
     actor: ReceptionStaff
     cmd: BookSlot
     evt: SlotBooked
+    agg: Slot
+    errs:
+      - cond: slot is not OPEN
+        err: SlotAlreadyTaken
+        when: 電話中に Web から取られた
   - name: 患者がキャンセル待ちに登録する
     ctx: reservation
     actor: Patient
     cmd: JoinWaitlist
     evt: WaitlistJoined
     next: 患者が予約を取り消す
+    agg: WaitlistEntry
   - name: 患者が予約を取り消す
     ctx: reservation
     actor: Patient
     cmd: CancelBooking
-    evt: BookingCancelled
-    next: システムがキャンセル待ちを繰り上げる
-  - name: システムがキャンセル待ちを繰り上げる
-    ctx: reservation
-    actor: System
-    cmd: PromoteWaitlistEntry
-    evt: WaitlistEntryPromoted
-    next: システムが繰り上げた患者に枠を割り当てる
-  - name: システムが繰り上げた患者に枠を割り当てる
-    ctx: reservation
-    actor: System
-    cmd: AssignSlotToWaitlisted
-    evt: SlotAssignedFromWaitlist
-    next:
-      alt-decline: 繰り上げられた患者が辞退する
-  - name: 繰り上げられた患者が辞退する
-    ctx: reservation
-    actor: Patient
-    cmd: DeclinePromotion
-    evt: PromotionDeclined
+    agg: Slot
+    rules:
+      - rule: A cancelled slot is held for the waitlist when someone is waiting, otherwise it becomes OPEN
+        why: 空いた枠を待っている人に先に回さないと、キャンセル待ちに登録した意味がない（D5）
+    requires:
+      - agg: Visit
+        in:
+          - NONE
+      - agg: WaitlistEntry
+        in:
+          - NONE
+          - WAITING
+          - FULFILLED
+    errs:
+      - cond: patient already checked in
+        err: CancellationAfterCheckIn
+        when: 受付済みのあとにスマホから届いた取消。受付で帰った人は受付で処理する
+      - cond: a promotion for this slot is still in progress
+        err: CancellationDuringPromotion
+        when: 繰り上げの割り当てが終わるまでの数秒間は取消を待ってもらう（D7）
+    brs:
+      - cond: キャンセル待ちの人がいる
+        evt: SlotHeldForWaitlist
+        to: HELD
+      - cond: キャンセル待ちがいない
+        evt: BookingCancelled
+        to: OPEN
   - name: 受付スタッフが来院した患者を受け付ける
     ctx: reception
     actor: ReceptionStaff
     cmd: CheckInPatient
-    evt: PatientCheckedIn
     pivotal: true
     next:
       alt-cancel-after-arrival: 患者が予約を取り消す
+    agg: Visit
+    requires:
+      - agg: Slot
+        in:
+          - BOOKED
+    brs:
+      - cond: 予約時刻どおり、または遅刻を医師が了承
+        evt: PatientCheckedIn
+        to: ARRIVED
+      - cond: 大幅な遅刻で当日は診られない
+        evt: LateArrivalRefused
+        to: TURNED_AWAY
+        note: 無断キャンセルの回数には数えない（受付責任者）
+    errs:
+      - cond: slot is not BOOKED
+        err: NoBookingForPatient
+        when: 予約が取り消されているか別の日の予約
   - name: 受付スタッフが無断キャンセルと判定する
     ctx: reception
     actor: ReceptionStaff
     cmd: MarkNoShow
     evt: NoShowMarked
     pivotal: true
-    next: システムが Web 予約を停止する
-  - name: システムが Web 予約を停止する
-    ctx: reservation
-    actor: System
-    cmd: SuspendOnlineBooking
-    evt: OnlineBookingSuspended
+    next: 受付スタッフが Web 予約を再開する
+    agg: Visit
+    requires:
+      - agg: Slot
+        in:
+          - BOOKED
+    rules:
+      - rule: No-show can be marked only after the grace period from the booked time has passed
+        why: 早すぎると、駐車場で迷っている患者まで無断キャンセルにしてしまう（判定時間は Q1）
+    qry:
+      - TodaysArrivalBoard
   - name: 受付スタッフが休診で枠をまとめて閉じる
     ctx: reservation
     actor: ReceptionStaff
     cmd: CloseSlotsForAbsence
     evt: SlotsClosedForAbsence
+    agg: Slot
+  - name: 受付スタッフが Web 予約を再開する
+    ctx: reservation
+    actor: ReceptionStaff
+    cmd: ReinstateOnlineBooking
+    evt: OnlineBookingReinstated
+    agg: BookingEligibility
+    rules:
+      - rule: Online booking is reinstated only by staff after the director talks with the patient
+        why: 院長が本人と話して、次は来ると確かめてから戻す（受付責任者）
 decisions:
   - id: D1
     topic: キャンセル待ちを繰り上げたとき、本人に確認してから予約を入れるか
     chosen: auto-assign
-    decided_by: ai-default
+    decided_by: user
     options:
       - name: auto-assign
         label: 自動で予約を入れて知らせる
@@ -275,7 +362,7 @@ decisions:
         why_not: 返事を待つ間その枠が誰のものでもなくなり、返事の期限と催促を誰かが管理しなければならない
     affects:
       - reservation
-    note: 受付責任者は「おまかせします」と回答。本人の了承が要るかは未確認（Q2）
+    note: フェーズ 6 の棚卸しで受付責任者が確認。通知に「不要なら取消してください」と書く（NotifyPromotedPatient）。取消すれば次の人へ回る（D6）
   - id: D2
     topic: Web 予約を止める判断（利用資格）をどちらの BC に置くか
     chosen: in-reservation
@@ -306,10 +393,72 @@ decisions:
         why_not: どの枠が 2 人まで入れるかを医師ごとに管理することになり、二重予約との見分けがつかなくなる
     affects:
       - Slot
+  - id: D4
+    topic: 受付済みのあとに届いた取消を受け付けるか
+    chosen: reject-after-checkin
+    decided_by: user
+    options:
+      - name: reject-after-checkin
+        label: 受付済みなら取消を断る
+        adopted: true
+        why: 受けると枠が空き、同じ時刻に別の患者が予約できて待合室に 2 人並ぶ。帰った人は受付で処理すれば枠を空けずに済む（時刻はもう過ぎている）
+      - name: accept-and-reopen
+        label: 取消を受けて枠を空ける
+        why_not: モデル検査の反例（受付→取消→枠が空き）がそのまま現場の事故になる
+    affects:
+      - Slot
+      - Visit
+  - id: D5
+    topic: 取消が出た枠を、キャンセル待ちに回す前に Web に出すか
+    chosen: hold-for-waitlist
+    decided_by: user
+    options:
+      - name: hold-for-waitlist
+        label: キャンセル待ちがいれば、その場で押さえて Web に出さない
+        adopted: true
+        why: 取消から割り当てまでの間に Web で他の人に取られ、繰り上げた人に「取れました」と言えなくなるのを防ぐ（モデル検査の反例）
+      - name: open-then-promote
+        label: いったん空き枠に戻してから繰り上げる
+        why_not: 空き枠に戻った瞬間に Web の人が取れてしまい、キャンセル待ちの順番が意味を失う
+    affects:
+      - Slot
+      - WaitlistEntry
+  - id: D6
+    topic: 繰り上げを断る操作（辞退）を取消と分けるか
+    chosen: same-as-cancel
+    decided_by: user
+    options:
+      - name: same-as-cancel
+        label: 辞退は普通の取消と同じ
+        adopted: true
+        why: 受付責任者:「辞退ボタンなんて患者さんは分からない。取消と同じでいい」。取消なら次の人に自動で回る
+      - name: separate-decline
+        label: 辞退の操作を別に設ける
+        why_not: 患者にとって取消との違いが分からず、問い合わせが増える
+    affects:
+      - WaitlistEntry
+      - Slot
+    note: T10 では「断ることもある」と別扱いの口ぶりだったが、T26 で取消と同じと整理
+  - id: D7
+    topic: 繰り上げの割り当てが終わりきる前に届いた取消をどうするか
+    chosen: wait-until-promotion-done
+    decided_by: ai-default
+    options:
+      - name: wait-until-promotion-done
+        label: 割り当てが終わるまで取消を待ってもらう
+        adopted: true
+        why: 繰り上げ途中で取消を受けると、繰り上げた人の記録が「繰り上げ中」のまま枠だけ空き枠に戻る（モデル検査の反例）。数秒待ってもらうだけで済む
+      - name: accept-immediately
+        label: すぐ受ける
+        why_not: 繰り上げの記録と枠の状態が食い違い、受付が電話で確認する手間が残る
+    affects:
+      - Slot
+      - WaitlistEntry
+    note: 受付責任者は「よく分からない、おまかせします」。1 枠 1 キャンセル待ちに単純化した検査のための前提でもあり、実際は「その枠の繰り上げ中」に限る（Q5）
 policies:
   - name: PromoteWaitlistOnCancel
     ctx: reservation
-    trg: BookingCancelled
+    trg: SlotHeldForWaitlist
     cmd: PromoteWaitlistEntry
     agg: WaitlistEntry
     evt: WaitlistEntryPromoted
@@ -319,22 +468,39 @@ policies:
     cmd: AssignSlotToWaitlisted
     agg: Slot
     evt: SlotAssignedFromWaitlist
-  - name: ReleaseSlotOnDecline
-    ctx: reservation
-    trg: PromotionDeclined
-    cmd: CancelBooking
-    agg: Slot
-    evt: BookingCancelled
   - name: SuspendAfterRepeatedNoShow
     ctx: reservation
     trg: NoShowMarked
     cmd: SuspendOnlineBooking
-    agg: PatientStanding
+    agg: BookingEligibility
     evt: OnlineBookingSuspended
+    note: 無断キャンセルの回数がしきい値（Q3）に届いたときだけ止める。届かなければ何もしない
   - name: NotifyBooking
     ctx: reservation
     trg: SlotBooked
     note: 確認メールを送る（副作用のみ）
+  - name: CompletePromotionOnAssignment
+    ctx: reservation
+    trg: SlotAssignedFromWaitlist
+    cmd: CompletePromotion
+    agg: WaitlistEntry
+    evt: PromotionCompleted
+  - name: ReleaseHeldSlotWhenNobodyWaits
+    ctx: reservation
+    trg: SlotHeldForWaitlist
+    cmd: ReleaseHeldSlot
+    agg: Slot
+    evt: HeldSlotReleased
+    requires:
+      - agg: WaitlistEntry
+        in:
+          - NONE
+          - FULFILLED
+    note: 取消の分岐「キャンセル待ちの人がいる」は他の集約の状態で決まるが brs には前提を書けないため、いなかった場合に押さえた枠を戻す自動処理を対で置く
+  - name: NotifyPromotedPatient
+    ctx: reservation
+    trg: SlotAssignedFromWaitlist
+    note: 繰り上げで予約が入ったことと「不要なら取消してください」を知らせる（副作用のみ。D1）
 domains:
   - name: clinic-appointment
     vision: 二重予約と取りこぼしのない予約で、受付の電話対応を減らす
@@ -352,11 +518,88 @@ aggregates:
     background: Web と電話で台帳が別になっていて、同じ枠が二重に取れ、待合室で同じ時刻の患者が 2 人になることがある
     constraints:
       - 1 枠に予約できる患者は 1 人（兄弟の同時受診は同伴者として 1 件の予約に付ける）
-      - 枠は医師ごとに 15 分刻みで公開する
     states:
       - OPEN
       - BOOKED
+      - HELD
       - CLOSED
+    transitions:
+      - from: NONE
+        to: OPEN
+        via: PublishSlot
+      - from: OPEN
+        to: BOOKED
+        via: BookSlot
+      - from: HELD
+        to: BOOKED
+        via: AssignSlotToWaitlisted
+      - from: BOOKED
+        to:
+          - HELD
+          - OPEN
+        via: CancelBooking
+      - from: OPEN
+        to: CLOSED
+        via: CloseSlotsForAbsence
+      - from: BOOKED
+        to: CLOSED
+        via: CloseSlotsForAbsence
+      - from: HELD
+        to: CLOSED
+        via: CloseSlotsForAbsence
+      - from: HELD
+        to: OPEN
+        via: ReleaseHeldSlot
+    terminalStates:
+      - CLOSED
+    events:
+      - name: SlotPublished
+      - name: SlotBooked
+        params:
+          - name: slotId
+            type: SlotId
+            required: true
+          - name: patientId
+            type: PatientId
+            required: true
+          - name: channel
+            type: string
+            required: true
+      - name: BookingCancelled
+      - name: SlotAssignedFromWaitlist
+      - name: SlotsClosedForAbsence
+      - name: SlotHeldForWaitlist
+        params:
+          - name: slotId
+            type: SlotId
+            required: true
+          - name: cancelledPatientId
+            type: PatientId
+            required: true
+      - name: HeldSlotReleased
+    attrs:
+      - name: slotId
+        type: SlotId
+        required: true
+      - name: doctorId
+        type: DoctorId
+        required: true
+      - name: startsAt
+        type: datetime
+        required: true
+        note: 15 分刻み
+      - name: patientId
+        type: PatientId
+        required: false
+        note: BOOKED / HELD のとき
+      - name: companions
+        type: string[]
+        required: false
+        note: 兄弟の同時受診（D3）
+      - name: channel
+        type: string
+        required: false
+        note: web / phone / waitlist
   - name: WaitlistEntry
     ctx: reservation
     purpose: 埋まっている枠を待つ患者の登録順と、繰り上げ済みかどうかを持つ唯一の記録
@@ -366,7 +609,40 @@ aggregates:
     states:
       - WAITING
       - PROMOTED
-      - DECLINED
+      - FULFILLED
+    transitions:
+      - from: NONE
+        to: WAITING
+        via: JoinWaitlist
+      - from: WAITING
+        to: PROMOTED
+        via: PromoteWaitlistEntry
+      - from: PROMOTED
+        to: FULFILLED
+        via: CompletePromotion
+    terminalStates:
+      - FULFILLED
+    events:
+      - name: WaitlistJoined
+      - name: WaitlistEntryPromoted
+      - name: PromotionCompleted
+    attrs:
+      - name: entryId
+        type: WaitlistEntryId
+        required: true
+      - name: patientId
+        type: PatientId
+        required: true
+      - name: doctorId
+        type: DoctorId
+        required: true
+      - name: desiredDate
+        type: date
+        required: true
+      - name: registeredAt
+        type: datetime
+        required: true
+        note: 繰り上げの順番
   - name: BookingEligibility
     ctx: reservation
     purpose: 患者が Web で予約してよいかどうかを、無断キャンセルの重なりから判断する唯一の記録
@@ -376,6 +652,27 @@ aggregates:
     states:
       - ACTIVE
       - SUSPENDED
+    transitions:
+      - from: ACTIVE
+        to: SUSPENDED
+        via: SuspendOnlineBooking
+      - from: SUSPENDED
+        to: ACTIVE
+        via: ReinstateOnlineBooking
+    events:
+      - name: OnlineBookingSuspended
+      - name: OnlineBookingReinstated
+    attrs:
+      - name: patientId
+        type: PatientId
+        required: true
+      - name: noShowCount
+        type: int
+        required: true
+        note: しきい値は Q3
+      - name: suspendedAt
+        type: datetime
+        required: false
   - name: Visit
     ctx: reception
     purpose: 予約した患者が当日来たのか来なかったのかの事実を記録し、受付済みと無断キャンセルを確定させる単位
@@ -385,3 +682,128 @@ aggregates:
     states:
       - ARRIVED
       - NO_SHOW
+      - TURNED_AWAY
+    transitions:
+      - from: NONE
+        to:
+          - ARRIVED
+          - TURNED_AWAY
+        via: CheckInPatient
+      - from: NONE
+        to: NO_SHOW
+        via: MarkNoShow
+    terminalStates:
+      - ARRIVED
+      - NO_SHOW
+      - TURNED_AWAY
+    events:
+      - name: PatientCheckedIn
+      - name: LateArrivalRefused
+      - name: NoShowMarked
+        params:
+          - name: visitId
+            type: VisitId
+            required: true
+          - name: patientId
+            type: PatientId
+            required: true
+          - name: slotStartsAt
+            type: datetime
+            required: true
+    attrs:
+      - name: visitId
+        type: VisitId
+        required: true
+      - name: slotId
+        type: SlotId
+        required: true
+      - name: patientId
+        type: PatientId
+        required: true
+      - name: arrivedAt
+        type: datetime
+        required: false
+      - name: outcome
+        type: string
+        required: true
+        note: ARRIVED / NO_SHOW
+invariants:
+  - name: ArrivedPatientKeepsSlot
+    kind: safety
+    never:
+      - agg: Visit
+        in:
+          - ARRIVED
+      - agg: Slot
+        in:
+          - OPEN
+    note: 受付済みの患者の枠が空き枠に戻ると、別の患者が同じ時刻に予約できて待合室に 2 人並ぶ
+  - name: PromotedPatientNotLeftWithOpenSlot
+    kind: safety
+    never:
+      - agg: WaitlistEntry
+        in:
+          - PROMOTED
+      - agg: Slot
+        in:
+          - OPEN
+    note: 繰り上げ済みなのに枠が空いたままだと、その間に他の人に取られ繰り上げた人が枠を失う
+  - name: PromotionEndsWithBooking
+    kind: liveness
+    when:
+      agg: WaitlistEntry
+      in:
+        - PROMOTED
+    eventually:
+      agg: WaitlistEntry
+      in:
+        - FULFILLED
+    note: 繰り上げたら自動処理で必ず枠の割り当てと繰り上げ完了まで運ぶ
+  - name: HeldSlotIsResolved
+    kind: liveness
+    when:
+      agg: Slot
+      in:
+        - HELD
+    eventually:
+      agg: Slot
+      in:
+        - BOOKED
+        - OPEN
+        - CLOSED
+    note: キャンセル待ち用に押さえた枠が、宙に浮いたまま誰も予約できない状態で残らない
+queries:
+  - name: OpenSlotCalendar
+    ctx: reservation
+    purpose: 患者と受付が空き枠を医師ごと・日ごとに一覧で選ぶ
+    users: 患者・受付スタッフ
+    sources:
+      - Slot
+    formula: status = OPEN の枠を医師・日付で並べる（HELD は出さない）
+  - name: TodaysArrivalBoard
+    ctx: reception
+    purpose: 当日の予約者と受付済み・無断キャンセルを 1 画面で見て、判定時刻を過ぎた人を拾う
+    users: 受付スタッフ
+    sources:
+      - Slot
+      - Visit
+    formula: 当日の BOOKED 枠 × Visit の有無。予約時刻＋猶予（Q1）を過ぎて Visit が無い人を強調
+actions:
+  - id: A1
+    text: 院長に Web 予約停止のしきい値を確認する（Q3）
+    done: false
+  - id: A2
+    text: 医師 2 人に、無断キャンセル判定までの時間を確認する（Q1）
+    done: false
+  - id: A3
+    text: AI が選んだ決定（D2・D7）を受付責任者に確認してもらう
+    done: false
+  - id: A4
+    text: 受付後に帰った患者の「受付取消」を次回モデル化する
+    done: false
+  - id: A5
+    text: 予約枠がキャンセル待ちの列を持つ形を検討する（Q5）
+    done: false
+  - id: A6
+    text: 休診で閉じた枠の予約者への連絡と、その日のキャンセル待ちの扱いをモデル化する
+    done: false
