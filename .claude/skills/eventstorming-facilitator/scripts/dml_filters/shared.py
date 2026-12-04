@@ -46,3 +46,22 @@ def policy_triggers(pol: dict) -> tuple[list[str], str]:
         mode = "any" if str(trgs.get("mode") or "all").lower() in ("any", "or") else "all"
         return [e for e in trgs["evts"] if e], mode
     return [], "all"
+
+
+def from_states(tr: dict) -> list[str]:
+    """transitions[].from を状態名のリストで（v10: 文字列 or 配列）。"""
+    return to_list(tr.get("from")) if isinstance(tr, dict) else []
+
+
+def phase_index(phase: Any) -> int | None:
+    """session.phase の並び順の位置（未設定・enum 外は None）。"""
+    p = str(phase) if phase is not None else None
+    return PHASES.index(p) if p in PHASES else None
+
+
+def external_contexts(model: dict) -> set[str]:
+    """`contexts[].external: true` の BC 名の集合。"""
+    return {
+        c["name"] for c in model.get("contexts") or []
+        if isinstance(c, dict) and c.get("external") is True and c.get("name")
+    }

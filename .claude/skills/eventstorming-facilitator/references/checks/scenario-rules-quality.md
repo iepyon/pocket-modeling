@@ -7,7 +7,7 @@
 事前に DML から該当スライスを取得する：
 
 ```bash
-python3 scripts/dmlctl.py view <session>.dml.yaml --view=scenarios [--ctx <bc-name>]
+python3 scripts/dmlctl.py view <session>.dml.yaml --view=scenarios [--ctx <bc-name>] [--name <シナリオ名 or CMD 名>]
 ```
 
 返り値の `scenarios[]` の各要素を 1 件ずつ評価対象とする。LLM へは **rules[] / errs[] を持つ scenario のみ**

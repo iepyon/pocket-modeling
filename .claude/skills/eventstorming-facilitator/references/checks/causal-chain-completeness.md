@@ -22,6 +22,16 @@ view 出力の読み方（brs 分岐対応版）:
 - **非選択分岐の行き先はフローの `sidetracks[]` に展開される**。`{from: 分岐元 scenario 名, cond, evt,
   steps: [...]}` で、steps の形式はメインパスと同一（policy 挿入・さらなる分岐もある）
 - `kind: scenario-ref` は既出 scenario への **合流**（重複展開を避けた参照）。連鎖の途切れではない
+- flow の `via`（v10）は narrative が指定した「通る分岐」（{シナリオ名: brs[].evt}）。メインパスはこれを最優先で選ぶ
+- scenario step には scenario のキーがほぼそのまま出る（`actor` / `agg` / `requires` / `rules` / `errs` / `pivotal` …）。
+  `requires`（他集約の状態の前提）を満たさないときは**断られる**ので、「前提が揃っていない状態から進んでいる」と
+  読む前に `requires` と `errs` を確かめる。branches[] にも `requires` / `after` / `to` が出る
+- policy step には policy のキーがすべて出る（`trg` / `trgs{evts, mode}` / `requires` / `timer{after, cancel_on, repeat}` /
+  `rules` / `within`）。`trgs.mode: any` は「どれか 1 つで起動」、`all` は「すべて揃ったら起動」。
+  `requires` が相補的な 2 本の POLICY は**排他**（同じ EVT で両方が動くわけではない）。`timer` 付きは
+  `after` だけ待って起動し、`cancel_on` のイベントが先に起きたら起動しない（時間の経過は step に現れない）
+- policy step の `runs: [シナリオ名]` は「この POLICY の CMD はそのシナリオが実行する」印。EVT は `evt_at` に移り、
+  **そのシナリオの step に 1 回だけ**出る（同じ EVT が 2 回並ぶのは誤り、ではなく同じ出来事）。続きはそのシナリオへ進む
 - `terminal` は分岐がそのフローを終端させるときのみ現れる（値は flow-id）。**next 省略による暗黙終端は
   正当な終端であり、terminal フィールドが無いことは不備ではない**（terminal は schema 上 `brs[]` にのみ
   存在するため、「scenario に terminal を宣言せよ」という修正提案はしないこと）

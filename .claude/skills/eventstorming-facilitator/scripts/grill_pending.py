@@ -103,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Artifact グリルの未反映の回答を一覧する")
     ap.add_argument("out_dir", help="ArtifactData の out_dir（answers/ と grill/progress.json を含む）")
     ap.add_argument("--json", action="store_true", help="JSON で出す")
+    ap.add_argument("--width", type=int, default=0,
+                    help="自由記述を何文字で切るか（既定 0 = 切らない。切ったときは「…（全 N 字）」と明示する）")
     args = ap.parse_args(argv)
     root = Path(args.out_dir)
     if not root.is_dir():
@@ -129,7 +131,11 @@ def main(argv: list[str] | None = None) -> int:
         if choices:
             parts.append("選択: " + " / ".join(map(str, choices)))
         if r.get("text"):
-            parts.append("記述: " + str(r["text"]).replace("\n", " ")[:120])
+            text = str(r["text"]).replace("\n", " ")
+            if args.width and len(text) > args.width:
+                # 黙って切らない（回答の後半を落として DML に反映する事故を防ぐ。S2-#15）
+                text = text[: args.width] + f"…（全 {len(text)} 字。--width=0 か --json で全文）"
+            parts.append("記述: " + text)
         prev = r.get("prev")
         if isinstance(prev, dict) and prev.get("choices"):
             parts.append("前の回答: " + " / ".join(map(str, prev["choices"])))

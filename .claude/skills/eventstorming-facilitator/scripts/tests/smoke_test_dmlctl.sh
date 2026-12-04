@@ -250,6 +250,13 @@ else
   ng "test_session_findings failed"
 fi
 
+echo "== simulation x3 / schema v10 (2026-12-04) unit tests =="
+if python3 "$REPO_ROOT/.claude/skills/eventstorming-facilitator/scripts/tests/test_v10_ctl.py" >/dev/null 2>&1; then
+  ok "test_v10_ctl passes"
+else
+  ng "test_v10_ctl failed"
+fi
+
 echo ""
 echo "==================="
 echo " PASS: $PASS  FAIL: $FAIL"

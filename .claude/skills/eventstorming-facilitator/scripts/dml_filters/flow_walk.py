@@ -9,10 +9,12 @@ view スライス（flow-causality）と HTML レーン描画で完全に一致�
 from __future__ import annotations
 
 
-def pick_active_branch(sc: dict, flow_id: str) -> dict | None:
+def pick_active_branch(sc: dict, flow_id: str, via: dict | None = None) -> dict | None:
     """指定フロー上で「いまアクティブな」brs[] エントリを 1 つ選ぶ。
 
     優先順位:
+      0. `via`（narratives[].via: {scenario名: brs[].evt}）がこの scenario を指定していれば、
+         その evt の brs（v10。見つからなければ以下にフォールバック）
       1. `terminal == flow_id` の brs（このフローはここで終わる宣言）
       2. `terminal` を持たない brs（happy 系・デフォルト分岐）
       3. fallback: 最初の brs
@@ -21,6 +23,11 @@ def pick_active_branch(sc: dict, flow_id: str) -> dict | None:
     brs = sc.get("brs") or []
     if not brs:
         return None
+    if isinstance(via, dict) and sc.get("name") in via:
+        want = via[sc["name"]]
+        for br in brs:
+            if isinstance(br, dict) and br.get("evt") == want:
+                return br
     for br in brs:
         if isinstance(br, dict) and br.get("terminal") == flow_id:
             return br
@@ -44,3 +51,11 @@ def index_policies_by_trg(model: dict) -> dict[str, list[dict]]:
             for ev in trgs.get("evts") or []:
                 idx.setdefault(ev, []).append(p)
     return idx
+
+
+def narrative_via(model: dict, flow_id: str) -> dict:
+    """narratives[id=flow_id].via（無ければ空 dict）。"""
+    for n in model.get("narratives") or []:
+        if isinstance(n, dict) and n.get("id") == flow_id and isinstance(n.get("via"), dict):
+            return n["via"]
+    return {}

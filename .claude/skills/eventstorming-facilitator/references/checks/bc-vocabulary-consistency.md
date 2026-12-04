@@ -12,7 +12,19 @@
 python3 scripts/dmlctl.py view <session>.dml.yaml --view=bc-language
 ```
 
-全 BC の `lang` 辞書（カテゴリ別 EN→JP 対応）を取得。
+全 BC の `lang` 辞書（カテゴリ別 EN→JP 対応）を `langs` に、各 BC の文脈（`label_ja` / `type` / `external` /
+`description` / `note` / `up` / `dn`）を `contexts` に取得する（v10）。
+
+読み方:
+
+- `up` / `dn` の `rel` が ACL / Conformist / Published-Language / Separate-Ways の組、または `note` に書き分けの意図が
+  書かれている BC どうしの食い違いは、**意図的な翻訳**であって表記ゆれではない（指摘しない。書かれていなければ指摘してよい）
+- `external: true` の BC は自社で変えられない相手（3PL・会計パッケージ・取引先 EDI 等）の言葉。内部の BC と
+  呼び方をそろえる提案はしない（ACL での翻訳を勧めるのはよい）
+- BC をまたぐ同じ言葉の意味の違いは DDD では正しいことが多い。問題にするのは、同じ BC の中の食い違いと、
+  BC をまたいで**同じ概念**なのに呼び方が揺れているものに絞る
+- 同名異義・異名同義は**日本語の言葉の側から**呼ぶ（構造チェック `bc_vocabulary_collision` と同じ）:
+  同名異義＝同じ日本語が別の概念（別の識別子）を指す／異名同義＝同じ概念（同じ識別子）に別の日本語が付く
 
 ## LLM へのプロンプト
 
@@ -21,9 +33,10 @@ python3 scripts/dmlctl.py view <session>.dml.yaml --view=bc-language
 語彙の一貫性を評価してください。
 
 評価観点:
-1. **異名同義**: 同じ日本語ラベルが複数 BC で異なる英語識別子に対応していないか
-   （例: `注文` が store-front では `Order` だが trade-in では `Purchase` になっているなど）
-2. **同名異義**: 同じ英語識別子が複数 BC で異なる日本語ラベルに対応していないか
+1. **同名異義**: 同じ日本語ラベルが異なる英語識別子（別の概念）に対応していないか
+   （例: `締め` が sales では `MonthEndClosed` だが accounting では `PeriodClosed`。BC をまたぐなら正しいことが多いので、
+   contexts の note / rel に意図が無いときだけ、意図を書くよう提案する。同じ BC の中なら問題）
+2. **異名同義**: 同じ英語識別子（同じ概念）が複数 BC で異なる日本語ラベルに対応していないか
    （Conformist や Anti-Corruption Layer が必要なら note 推奨）
 3. **業務語彙の質**: 英語識別子が業務語彙として自然か（CRUD 風の Add/Update/Delete ではないか）
 

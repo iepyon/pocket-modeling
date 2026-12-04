@@ -126,6 +126,17 @@ def _short(schema: dict, node: dict, depth: int = 0) -> str:
     return t or "any"
 
 
+def _not_keys(node) -> list[str]:
+    """`not: {required: [a]}` / `not: {anyOf: [{required: [a]}, {required: [b]}]}` から禁止キーを取り出す。"""
+    if not isinstance(node, dict):
+        return []
+    out = list(node.get("required") or [])
+    for alt in node.get("anyOf") or []:
+        if isinstance(alt, dict):
+            out += [k for k in alt.get("required") or [] if k not in out]
+    return out
+
+
 def _conditional_and_exclusive(node: dict) -> tuple[list[str], list[str]]:
     """object ノードの allOf / node 直下 not から、条件付き必須と排他制約を抽出する。
 
@@ -147,20 +158,29 @@ def _conditional_and_exclusive(node: dict) -> tuple[list[str], list[str]]:
         then = sub.get("then") or {}
         cond_req = cond.get("required") or []
         then_req = then.get("required") or []
-        if not then_req:
+        then_not = _not_keys(then.get("not"))
+        if not then_req and not then_not:
             return
         cond_props = cond.get("properties") or {}
         parts = []
-        for k in cond_req:
+        # required に無くても properties の const は条件（例: invariant の kind: safety）
+        keys = list(cond_req) + [k for k in cond_props if k not in cond_req]
+        for k in keys:
             const = (cond_props.get(k) or {}).get("const")
             if const is None:
-                parts.append(k)
+                parts.append(f"{k} があるとき" if k in cond_req else k)
             elif isinstance(const, bool):
-                parts.append(f"{k}: {'true' if const else 'false'}")
+                parts.append(f"{k} が {'true' if const else 'false'}")
             else:
-                parts.append(f"{k}: {const}")
+                parts.append(f"{k} が {const}")
         trigger = " かつ ".join(parts) if parts else "条件成立時"
-        conditional.append(f"{trigger} のとき {', '.join(then_req)} 必須")
+        trigger = trigger.removesuffix("のとき").rstrip()
+        msg = f"{trigger} のとき"
+        if then_req:
+            msg += f" {', '.join(then_req)} 必須"
+        if then_not:
+            msg += ("、" if then_req else " ") + f"{' / '.join(then_not)} は書けない"
+        conditional.append(msg)
 
     for sub in node.get("allOf") or []:
         if not isinstance(sub, dict):
@@ -226,7 +246,7 @@ _REF_EXAMPLES = {
 
 
 def _literal(schema: dict, node: dict, depth: int = 0) -> str:
-    """YAML リテラル例（シェルクォート無し）を生成する。ネストは深さ 2 まで。"""
+    """YAML リテラル例（シェルクォート無し）を生成する。ネストは深さ 4 まで（必須キーだけ展開）。"""
     node, ref = _resolve(schema, node)
     if "oneOf" in node:
         # ネスト内の oneOf は先頭の分岐で代表させる（トップの oneOf は呼び出し側が展開）
@@ -247,15 +267,34 @@ def _literal(schema: dict, node: dict, depth: int = 0) -> str:
         return "1"
     if t == "array":
         items = node.get("items")
-        if isinstance(items, dict) and depth < 2:
+        if isinstance(items, dict) and depth < 5:
             return f"[{_literal(schema, items, depth + 1)}]"
         return "[...]"
     if t == "object" or "properties" in node:
-        req = node.get("required") or []
+        req = list(node.get("required") or [])
         props = node.get("properties") or {}
-        if req and depth < 2:
+        fixed: dict[str, str] = {}
+        # 条件付き必須（allOf の if-then）は先頭の分岐を例にとる（例: invariant は kind: safety → never 必須）
+        for sub in node.get("allOf") or []:
+            if not isinstance(sub, dict) or "if" not in sub or "then" not in sub:
+                continue
+            cprops = (sub["if"] or {}).get("properties") or {}
+            consts = {k: v.get("const") for k, v in cprops.items() if isinstance(v, dict) and "const" in v}
+            if not consts or any(k in fixed for k in consts):
+                continue
+            if any(isinstance(c, bool) for c in consts.values()):
+                continue  # bool の条件（bulk: true など）は任意機能なので例に含めない
+            for k, c in consts.items():
+                fixed[k] = str(c)
+                if k not in req:
+                    req.append(k)
+            for k in (sub["then"] or {}).get("required") or []:
+                if k not in req:
+                    req.append(k)
+            break
+        if req and depth < 5:
             inner = ", ".join(
-                f"{k}: {_literal(schema, props.get(k, {}), depth + 1)}" for k in req
+                f"{k}: {fixed[k] if k in fixed else _literal(schema, props.get(k, {}), depth + 1)}" for k in req
             )
             return f"{{{inner}}}"
         return "{key: value}"
@@ -337,12 +376,56 @@ _PATH_NOTES: dict[str, dict[str, str]] = {
         "correct": "{name: ReserveRoastOnLowStock, ctx: roasting, trg: StockRunLow, cmd: ScheduleRoast, agg: RoastBatch}",
     },
     "decisions[].decided_by": {
-        "meaning": "誰が選んだか。user=本人／ai-default=「おまかせ」で AI／ai-persona=自動実行で AI が顧客像に沿って代わりに選んだ。ai-* は本人未確認",
+        "meaning": "誰が選んだか。user=本人／ai-default=「おまかせ」で AI／ai-persona=自動実行で AI が顧客像に沿って代わりに選んだ／ai-assumed=AI の仮置き。ai-* は本人未確認",
         "correct": "decided_by: ai-persona",
     },
     "decisions[].options[].why_not": {
         "meaning": "不採用の理由（業務の言葉で、その案固有の不利点）。理由が分からなければ省略してよい（定型文で埋めない）",
         "correct": "why_not: 焙煎のたびに全量を量り直すことになり、朝の仕込みに 30 分余計にかかる",
+    },
+    "invariants": {
+        "meaning": "集約をまたぐ性質（モデル検査の対象）。kind: safety は never（同時に成り立ってはいけない状態の組）が必須で when / eventually は書けない。kind: liveness は when と eventually が必須で never は書けない",
+        "correct": "add --to=invariants --item='{name: NoDoubleBooking, kind: safety, never: [{agg: Slot, in: [BOOKED]}, {agg: Reservation, in: [CANCELLED]}]}'   /   add --to=invariants --item='{name: ClaimEventuallyClosed, kind: liveness, when: {agg: Claim, in: [SUBMITTED]}, eventually: {agg: Claim, in: [PAID, REJECTED]}}'",
+    },
+    "brs[].after": {
+        "meaning": "タイムアウト分岐の待ち時間（自然文）。「入金が無いまま 1 週間」のように、何も起きずに時間が過ぎたときの分岐に書く。AI が仮に置いた数字なら同じ分岐に decided_by: ai-assumed",
+        "correct": "{cond: 入金が無いまま期限を過ぎた, evt: PaymentOverdue, after: 請求から 14 日, decided_by: ai-assumed}",
+    },
+    "policies[].within": {
+        "meaning": "EVENTUAL-TX の遅れの上限（自然文・最大の遅れ）。「〜後に起動する」（最低の待ち）は within ではなく timer.after で書く",
+        "correct": "within: 翌営業日まで   # ✕ within: 30日後に督促（→ timer: {after: 30日}）",
+    },
+    "policies[].timer": {
+        "meaning": "時間で起きる POLICY。trg / trgs のイベントの後、after だけ待って起動する。cancel_on のイベントが先に起きたら起動しない。repeat: true は起動後も同じ条件で繰り返す（止める条件は cancel_on / requires）",
+        "correct": "{name: RemindDocumentsOnRequested, ctx: claims, trg: DocumentsRequested, cmd: RemindDocuments, timer: {after: 14日, cancel_on: [DocumentsReceived], repeat: true}}",
+    },
+    "policies[].timer.after": {
+        "meaning": "trg / trgs のイベントから起動までに待つ時間（自然文）。AI の仮置きなら timer.decided_by: ai-assumed",
+        "correct": "after: 請求完了から 30 日",
+    },
+    "policies[].timer.cancel_on": {
+        "meaning": "先に起きたらタイマーを取り消すイベント名（EVT・PascalCase）の配列",
+        "correct": "cancel_on: [DocumentsReceived, ClaimWithdrawn]",
+    },
+    "policies[].rules": {
+        "meaning": "POLICY のガード（いつ起動してよいか・しないか。自然文の {rule, why}）。機械検査に効かせるなら requires も書く",
+        "correct": "rules: [{rule: 支払い保留中は振り込まない, why: 保留は不正の疑いがあるとき}]",
+    },
+    "requires": {
+        "meaning": "実行の前提（他の集約の状態。読み取りのみ）。{agg, in: [状態]} の配列。モデル検査は前提を満たすときだけ配送・分岐する（scenarios / policies / brs[] に書ける）",
+        "correct": "requires: [{agg: Claim, in: [APPROVED]}]",
+    },
+    "narratives[].via": {
+        "meaning": "このフローが通る分岐の指定 {シナリオ名: その brs[].evt}。entry や途中のシナリオに分岐があるとき、どの分岐をたどるかを書く（書かないと先頭の分岐をたどり、代替の流れがハッピーパスと同じ道になる）",
+        "correct": "set --path='narratives[id=alt-overdue].via' --value='{システムが期限を確かめる: PaymentOverdue}'",
+    },
+    "contexts[].external": {
+        "meaning": "自社で変えられない外部システム・他社（3PL・会計パッケージ・取引先 EDI など）なら true。サブドメイン分類・集約・語彙の網羅チェックの対象外になり、HTML では外部として描く",
+        "correct": "add --to=contexts --item='{name: accounting-package, label_ja: 会計パッケージ, external: true, type: SYSTEM}'",
+    },
+    "decided_by": {
+        "meaning": "誰が決めたか（省略時は user）。user=本人／ai-default=「おまかせ」で AI／ai-persona=自動実行で AI が顧客像に沿って代わりに選んだ／ai-assumed=AI の仮置き（数字・期間など・本人未確認）。aggregates / scenarios / policies / invariants / contexts / brs[] / timer / decisions に書ける。ai-* は view --view=ai-decided に出る",
+        "correct": "decided_by: ai-assumed",
     },
     "contexts": {
         "meaning": "BC の宣言。日本語ラベルは lang（cmds/evts/actors/aggs/pols/states …）に登録する",
@@ -358,9 +441,12 @@ def _path_note(segments: list) -> dict[str, str] | None:
         norm += "[]" if seg is _ITEM else ("." if norm else "") + str(seg)
     if norm.endswith("[]"):
         norm = norm[:-2]
+    # `policies.timer` と `policies[].timer` を同じに扱う（[] の有無は問わない）
+    flat = norm.replace("[]", "")
     best = None
     for key, note in _PATH_NOTES.items():
-        if (norm == key or norm.endswith("." + key)) and (best is None or len(key) > len(best[0])):
+        k = key.replace("[]", "")
+        if (flat == k or flat.endswith("." + k)) and (best is None or len(key) > len(best[0])):
             best = (key, note)
     return best[1] if best else None
 
