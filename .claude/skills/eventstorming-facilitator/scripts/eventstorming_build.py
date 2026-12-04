@@ -2866,6 +2866,10 @@ def render_invariants(
             res_html = (f'<div class="check-line is-{rc}"><strong>検査:</strong> {esc(shown)}'
                         + (f' — {esc(str(res.get("detail") or ""))}' if res.get("detail") else "")
                         + "</div>")
+            sl = res.get("slice")
+            if isinstance(sl, dict) and sl.get("text"):  # 不変条件ごとの切り出し（dml_to_quint の Slicer）
+                res_html += f'<div class="why">{esc(str(sl["text"]))}</div>'
+
         elif check_result is not None:
             res_html = '<div class="check-line is-partial"><strong>検査:</strong> 結果ファイルにこの決まりがありません</div>'
         else:

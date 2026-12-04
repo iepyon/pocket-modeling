@@ -310,7 +310,9 @@ class CheckFlowTest(unittest.TestCase):
             'echo "Model checking completed. No error has been found."\n')
 
     def run_check(self, m: dict, slicing: bool = True) -> tuple[int, str, list[str], Gen, Path]:
-        d = Path(tempfile.mkdtemp())
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = Path(tmp.name)
         log = d / "calls"
         exe = fake_quint(d, f'echo "$@" >> {log}\n' + self.DONE)
         qnt = d / "out" / "m.qnt"
@@ -357,6 +359,17 @@ class CheckFlowTest(unittest.TestCase):
         self.assertNotIn("slice", gen.check_summary["invariants"][0])
 
 
+class HtmlTest(unittest.TestCase):
+    def test_slice_is_shown_on_the_invariant_card(self):
+        from eventstorming_build import render_invariants
+        m = chain_model()
+        res = {"overall": "verified", "invariants": [
+            {"name": "NoShipForCancelled", "kind": "safety", "result": "ok", "detail": "",
+             "slice": {"text": "切り出し: 集約 3/4・シナリオ 4/5・POLICY 1/3"}}]}
+        html = render_invariants(m, {}, res)
+        self.assertIn("切り出し: 集約 3/4", html)
+
+
 TLC = bool(os.environ.get("QUINT_BIN") and os.environ.get("QUINT_TLC"))
 SCRIPT = HERE.parent / "dml_to_quint.py"
 
@@ -378,6 +391,8 @@ class SliceTlcTest(unittest.TestCase):
         self.assertLess(r.distinct, full.distinct)  # 状態が減る
 
     def test_verdicts_on_every_broken_pattern_are_the_same_with_and_without_slicing(self):
+        """壊れたモデルの全パターンを、切り出しあり / --no-slice で --check にかけて判定を比べる
+        （到達確認・輪の検査を含む。3 並列で約 20 分。SLICE_TEST_JOBS で並列数を変える）。"""
         tmp = tempfile.TemporaryDirectory()
         d = Path(tmp.name)
 

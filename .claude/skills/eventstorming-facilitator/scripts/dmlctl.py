@@ -78,6 +78,7 @@ DML ファイルへの **唯一の I/O 経路** になる。
         集約・POLICY 連鎖を Quint の状態遷移系に変換し、invariants[] を検査する
         （dml_to_quint.py のラッパー。--check / --run / --verify は quint CLI が必要）。
         --check（標準）は TLC で網羅検査し、反例を手順に要約、各条件の到達も確かめる。
+        不変条件ごとに影響しうる部分だけを切り出して検査する（--no-slice で全体）。
 
 ## view / check 一覧
 
