@@ -410,7 +410,17 @@ def _ok(args, msg: str) -> None:
     if getattr(args, "dry_run", False):
         print(f"🔍 （dry-run）{msg.replace('しました', 'します')}", file=sys.stderr)
     else:
-        print(f"✅ {msg}", file=sys.stderr)
+        # 書き込みが schema 違反で止まったときに「更新しました」と出さないよう、保存の成功後に出す
+        _PENDING_OK.append(f"✅ {msg}")
+
+
+_PENDING_OK: list[str] = []
+
+
+def _flush_ok() -> None:
+    for m in _PENDING_OK:
+        print(m, file=sys.stderr)
+    _PENDING_OK.clear()
 
 
 def _match_indices(target_list, key, expected) -> list[int]:
@@ -434,8 +444,22 @@ def _save_and_postprocess(
     通常時は 0 を返す。"""
     if dry_run:
         return _dry_run_validate(yml, data, path)
+    # 書く前に検証し、もともと schema OK だったファイルを違反の状態にする編集は止める（S4-F4:
+    # `--set-key=note --value='T4: …'` が dict として読まれ、違反のまま書き込まれた）
+    rc, report = _validate_data(yml, data, path)
+    if rc != 0 and _file_is_valid(path):
+        sys.stderr.write(report)
+        print(
+            f"❌ この編集で {path.name} が schema 違反になるため、書き込みを止めました（ファイルは未変更）。"
+            "\n   値が `キー: 値` の形の文字列なら YAML の辞書として読まれます。全体をクォートで囲むか、"
+            "`--value-file=<path>`（生テキスト扱い）を使ってください",
+            file=sys.stderr,
+        )
+        _PENDING_OK.clear()
+        return 1
     with path.open("w", encoding="utf-8") as f:
         yml.dump(data, f)
+    _flush_ok()
     if no_postprocess:
         return _validate_only(path)
     _run_postprocess(path, data)
@@ -461,8 +485,9 @@ def _validate_only(path: Path) -> int:
     return 0
 
 
-def _dry_run_validate(yml, data, path: Path) -> int:
-    """編集後の data を一時ファイルへ dump し、schema 検証だけ実行する。"""
+def _validate_data(yml, data, path: Path) -> tuple[int, str]:
+    """編集後の data を一時ファイルへ dump して schema 検証する。(終了コード, 出力) を返す。
+    出力中の一時ファイルのパスは本体のファイル名に置き換える（S4-F1）。"""
     import tempfile
 
     with tempfile.NamedTemporaryFile(
@@ -471,29 +496,37 @@ def _dry_run_validate(yml, data, path: Path) -> int:
         yml.dump(data, tf)
         tmp = Path(tf.name)
     try:
-        result = subprocess.run(
-            ["python3", str(VALIDATE_SCRIPT), str(tmp)],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if result.stdout:
-            sys.stderr.write(result.stdout)
-        if result.stderr:
-            sys.stderr.write(result.stderr)
-        if result.returncode == 0:
-            print(
-                f"✅ [dry-run] {path.name}: 編集後も schema OK（ファイルは未変更）",
-                file=sys.stderr,
+        try:
+            result = subprocess.run(
+                ["python3", str(VALIDATE_SCRIPT), str(tmp)], check=False, capture_output=True, text=True
             )
-        else:
-            print(
-                f"⚠ [dry-run] {path.name}: 上記の schema 違反あり（ファイルは未変更）",
-                file=sys.stderr,
-            )
-        return result.returncode
+        except FileNotFoundError:
+            return 0, ""
+        out = (result.stdout or "") + (result.stderr or "")
+        return result.returncode, out.replace(str(tmp), path.name)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _file_is_valid(path: Path) -> bool:
+    """書き込み前のファイルが schema OK か（存在しない・空も OK 扱い）。"""
+    if not path.exists() or not VALIDATE_SCRIPT.exists():
+        return True
+    result = subprocess.run(
+        ["python3", str(VALIDATE_SCRIPT), str(path)], check=False, capture_output=True, text=True
+    )
+    return result.returncode == 0
+
+
+def _dry_run_validate(yml, data, path: Path) -> int:
+    """編集後の data を一時ファイルへ dump し、schema 検証だけ実行する。"""
+    rc, out = _validate_data(yml, data, path)
+    sys.stderr.write(out)
+    if rc == 0:
+        print(f"✅ [dry-run] {path.name}: 編集後も schema OK（ファイルは未変更）", file=sys.stderr)
+    else:
+        print(f"⚠ [dry-run] {path.name}: 上記の schema 違反あり（ファイルは未変更）", file=sys.stderr)
+    return rc
 
 
 def _run_postprocess(path: Path, data=None) -> None:
@@ -1524,7 +1557,10 @@ def main() -> int:
             parser.error(f"unrecognized arguments: {' '.join(extra)}")
         args.extra = extra  # dml_to_quint.py の新しい引数（未知の引数はそのまま転送）
     try:
-        return args.func(args)
+        try:
+            return args.func(args)
+        finally:
+            _flush_ok()
     except _PathError as e:
         target = getattr(args, "path", None) or getattr(args, "to", None) or ""
         print(f"❌ パス '{target}' を解決できません: {e}", file=sys.stderr)

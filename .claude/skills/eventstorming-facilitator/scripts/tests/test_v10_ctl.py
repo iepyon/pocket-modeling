@@ -675,10 +675,23 @@ class CtlTest(CtlTestBase):
         self.assertIn("rules（1 件 → 2 件）", r.stderr)
 
     def test_no_postprocess_still_validates(self):
+        before = self.load()["session"].get("phase")
         r = run_ctl("set", str(self.f), "--path=session.phase", "--value=3", "--no-postprocess")
         self.assertEqual(r.returncode, 1)
         self.assertIn("schema 違反", r.stderr)
-        self.assertEqual(self.load()["session"]["phase"], 3)  # 書き込みは行う
+        # もともと schema OK のファイルを違反にする編集は書かない（S4-F4）。「更新しました」も出さない
+        self.assertIn("書き込みを止めました", r.stderr)
+        self.assertNotIn("✅", r.stderr)
+        self.assertEqual(self.load()["session"].get("phase"), before)
+
+    def test_invalid_file_can_still_be_edited(self):
+        # すでに違反のあるファイルは、直すための編集ができるよう書き込みを止めない
+        run_ctl("set", str(self.f), "--path=session.phase", "--value=3", "--no-postprocess")
+        text = self.f.read_text(encoding="utf-8").replace("session:", "session:\n  phase: 3", 1)
+        self.f.write_text(text, encoding="utf-8")
+        r = run_ctl("set", str(self.f), "--path=session.status", "--value=x", "--no-postprocess")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.load()["session"]["status"], "x")
 
     def test_bracket_value_hint(self):
         r = run_ctl("set", str(self.f), "--path=session.status", "--value=[外部] 会計: 取込", "--no-postprocess")
