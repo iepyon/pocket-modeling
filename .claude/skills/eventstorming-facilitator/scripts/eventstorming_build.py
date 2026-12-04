@@ -643,6 +643,8 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
         visited_scenarios: list[str] = []
         visited_policies: set[str] = set()
         excluded_cmds: set[str] = set()  # 排他の分岐 X で選ばなかった POLICY の CMD
+        # (POLICY の Lane, POLICY, 引き継ぎ先のシナリオ名) — 引き継ぎ先へ進まなかった POLICY の結果を描くため
+        pending_results: list[tuple[Lane, dict, list[str]]] = []
 
         def emit_policies(evt: str, chain: tuple[str, ...] = ()) -> list[str]:
             """evt をきっかけとする policy を再帰的に挿入し、引き継ぎ先のシナリオ名を返す。
@@ -654,6 +656,7 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
             handoffs: list[str] = []
             if not evt:
                 return handoffs
+
             for group in group_exclusive_policies(policies_by_trg.get(evt, [])):
                 pol = group[0]
                 gateway: Note | None = None
@@ -700,12 +703,34 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                 ctx_box[0] = pol_ctx
                 if runs:
                     handoffs.extend(r for r in runs if r not in handoffs)
+                    if pol.get("evt"):
+                        # 引き継ぎ先へ進まなければ、あとで POLICY の付箋の後ろに evt を描き足す（M1）
+                        pending_results.append((flow.lanes[-1], pol, runs))
                 elif pol.get("evt"):
                     # 再帰: この policy が emit する evt で更に triggering policies を辿る
                     handoffs.extend(
                         h for h in emit_policies(pol["evt"], chain + (pol_name,)) if h not in handoffs
                     )
             return handoffs
+
+        def _flush_unfollowed_results(next_name: str | None) -> None:
+            """引き継ぎ先のシナリオへ進まなかった POLICY に、その結果（evt）の付箋を描き足す。
+
+            POLICY の CMD を実行するシナリオがあると POLICY の付箋には evt を描かない（EVT を 1 回に
+            するため）が、フローが別のシナリオ（next）へ進むと、その結果がどこにも描かれず
+            前提の吹き出しだけが残る（M1: 分納の図で売上計上が消えた）。"""
+            for lane, pol, runs in pending_results:
+                if next_name in runs:
+                    continue
+                ev = pol["evt"]
+                note = _note("event", ev, glossary_index, is_pivotal=ev in pivotal_evts)
+                if pol.get("bulk"):
+                    note.is_fanout = True
+                note.is_async = bool(lane.notes and lane.notes[-1].is_async)
+                if lane.notes:
+                    lane.notes[-1].is_async = False
+                lane.notes.append(note)
+            pending_results.clear()
 
         current = entry
         while current:
@@ -790,7 +815,9 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                 next_name = None
             if not next_name and handoffs:
                 next_name = handoffs[0]
+            _flush_unfollowed_results(next_name)
             current = next_name
+        _flush_unfollowed_results(None)  # terminal などで途中で止まったとき
 
         if flow.lanes:
             out.append(flow)
