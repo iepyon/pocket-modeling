@@ -737,6 +737,13 @@ scenarios:
     rules:
       - rule: A denial notice states the reason in writing
         why: 不服申立ての根拠になる
+    requires:
+      - agg: Payment
+        in:
+          - NONE
+          - DETERMINED
+          - APPROVAL_PENDING
+          - APPROVED
   - name: システムが時効の接近と完成を検知する
     ctx: claim-handling
     actor: System
