@@ -84,6 +84,8 @@ Claude Code のセッション開始時には SessionStart フック（`.claude/
 npm i -g @informalsystems/quint
 ```
 
+標準の検査（`--check`）は TLC を使う。TLC は Quint が初回に取得する Apalache の配布物に入っているので、別に入れるものは無い（Java 21 以上が要る）。
+
 4. 動作確認:
 
 ```sh
@@ -145,8 +147,8 @@ python3 $SKILL/dmlctl.py check <file> --check=<name>             # 個別観点
 # 新規 DML 作成（テンプレートから session 入りの空 DML を生成）
 python3 $SKILL/dmlctl.py init <file> --session-id=<id> --domain=<name> [--goal=...]
 
-# 【試験的】集約またぎの不変条件検査（DML の invariants[] を Quint に変換。quint CLI 必須）
-python3 $SKILL/dmlctl.py quint <file> --run
+# 【試験的】集約またぎの不変条件検査（DML の invariants[] を Quint に変換し TLC で網羅検査。quint CLI 必須）
+python3 $SKILL/dmlctl.py quint <file> --check
 
 # 検証 / ビルド（dmlctl の書き込み系は自動実行。手動は補助用途）
 python3 $SKILL/validate_dml.py <file>.dml.yaml
@@ -172,6 +174,7 @@ python3 $SKILL/eventstorming_build.py --watch                    # 監視モー�
   - `kind: safety` … `never` に並べた状態の組が同時に成り立ってはいけない
   - `kind: liveness` … `when` が成り立ったら、いずれ `eventually` が成り立つ
 - `scenarios[].requires` / `policies[].requires` — 他集約の状態への実行前提（`{agg, in: [状態]}` の配列）。配送の条件として検査に反映される（自然文の `errs` / `rules` は読めない）
+- `scenarios[].brs[].to` — その分岐で集約が移る状態。1 つの CMD に遷移先が 2 つ以上あるときに書く。書かないと分岐と遷移先を出現順で推測し（変換時に警告）、推測が外れると偽の反例が出る
 
 ```yaml
 invariants:
@@ -187,17 +190,34 @@ invariants:
 
 ```sh
 python3 $SKILL/dmlctl.py quint <file>            # .qnt を出力するだけ（既定 dist/verify/<name>.qnt）
-python3 $SKILL/dmlctl.py quint <file> --run      # ランダムシミュレーションで検査（通常はこれ）
+python3 $SKILL/dmlctl.py quint <file> --check    # TLC による網羅検査（標準）
+python3 $SKILL/dmlctl.py quint <file> --run      # ランダムシミュレーション（補助。保証ではない）
 python3 $SKILL/dmlctl.py quint <file> --verify   # Apalache による有界の網羅検査（遅い。9 ステップで約 2 分）
 ```
 
-`--duplicates` でメッセージの重複配信を許す。`--max-steps` / `--max-samples`（既定 6000）/ `--verify-steps` で探索量を調整する。
+`--check` がすること:
+
+1. safety と liveness（静止検査）を TLC で網羅的に調べる。状態が多くて `--timeout`（既定 120 秒）で終わらなければ打ち切り、TLC が探索し終えた深さを「N 手までのすべての経路で違反なし」と報告する
+2. 反例が出たら、破れた不変条件の名前と、「誰が何を出し、何が配送されて、どの集約の状態がどう変わったか」の手順に直して表示する
+3. 不変条件に出てくる各状態に**到達できるか**を確かめる（`--reach-timeout` 既定 30 秒／条件、`--no-reach` で省略）。届かない条件を含む不変条件は「空振り」と警告する（違反なしでも何も確かめていない）
+
+結果の文言は次の 4 つを区別する:
+
+| 文言 | 意味 |
+|---|---|
+| 網羅して違反なし | TLC が全状態を探索し終えた。この変換モデルの範囲では保証 |
+| N 手まで網羅して違反なし | 打ち切り。それより深い経路は未確認 |
+| 反例あり | 違反する経路がある（変換の過大近似による偽反例はありうる） |
+| ランダム検査で違反なし | `--run`。保証ではない |
+
+`--run` は既定（`--backend=auto`）で Rust 評価器を使い、取得できない環境（GitHub に届かないクラウドのセッションなど）では TypeScript 評価器に切り替える。`--duplicates` でメッセージの重複配信を許す。`--max-steps` / `--max-samples`（既定 6000）/ `--verify-steps` で探索量を調整する。
 
 **既知の制約**:
 
 - 各集約 1 インスタンスの抽象化。「申込 N 件のうち 1 件」のような多重度は表せない
-- EVT と遷移先の対応づけは過大近似（対応づけられないときは全分岐の EVT を許す）ため、偽の反例が出ることがある
-- `--run` はランダム検査なので稀な経路を見逃しうる
+- 分岐（`brs`）が遷移先より少なく対応づけられないときは、どの遷移先でもどの分岐 EVT も起きうる扱い（過大近似・警告）になり、偽の反例が出ることがある。`brs[].to` で明示すると防げる
+- `--check` は状態をすべて数えるので、集約・自動処理が多いモデルでは終わらない（ミートアップのモデルで 75 秒・約 430 万状態、26 手まで）
+- `--run` はランダム検査なので稀な経路を見逃しうる（事業計画書のモデルでは 6000 通りで見逃した反例を、TLC が 14 秒で見つけた）
 - liveness は Apalache の temporal 検査が規模的に実用外のため、「システム側の遷移が尽きた静止状態で `when` なら `eventually`」という safety に落として検査する（配送が次の利用者操作より先に起きる前提。競合は safety 側で見る）
 
 変換モデルの詳細は `scripts/dml_to_quint.py` 冒頭のコメントを参照。
