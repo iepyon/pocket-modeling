@@ -457,9 +457,9 @@ class Model:
                 for t in self.pend_tokens[i] + ([self.again_token[i]] if i in self.again_token else []):
                     self.tok_corr[t] = corr
             elif tgt in self.multi:
-                self.notes.append(f"POLICY {self.pol_names[i]}: 起点の EVT が {tgt} 以外からも出るので、{tgt} のどの件に"
-                                  "向くかを引き継げません。配送のときに受け付けられる件を非決定に選びます（どれも"
-                                  "受け付けなければ拒否）")
+                self.notes.append(f"POLICY {self.pol_names[i]}: 起点の EVT（{', '.join(evs) or '—'}）が {tgt} だけから出るもの"
+                                  f"ではないので、{tgt} のどの件に向くかを引き継げません。配送のときに受け付けられる件を"
+                                  "非決定に選びます（どれも受け付けなければ拒否）")
 
     def svar(self, agg: str, i: int | None = None) -> str:
         """集約の状態変数名。多重の集約は件ごとに st_<Agg>_<i>（i = 0..N-1）。"""
@@ -1484,14 +1484,14 @@ def reject_reasons(msg: Msg | None, state: dict[str, str], gen: Gen, which: int 
         froms = uniq(f for f, _ in trs)
         alts = [(m.svar(agg, tgt[1]), froms)] if tgt[1] is not None else [(v, froms) for v in m.svars(agg)]
         if not holds_any(state, alts):
-            who = agg if agg not in m.multi else m.var_label(alts[0][0]) if len(alts) == 1 else f"どの {agg} も"
-            out.append(f"{who} が {' / '.join(froms)} でない（いま {now(alts)}）")
+            who = f"{agg} が" if agg not in m.multi else f"{m.var_label(alts[0][0])} が" if len(alts) == 1 else f"どの {agg} も"
+            out.append(f"{who} {' / '.join(froms)} でない（いま {now(alts)}）")
     for c in msg.reqs:
         alts = gen.alts(c, tgt)
         if not holds_any(state, alts):
-            who = c["agg"] if c["agg"] not in m.multi else \
-                m.var_label(alts[0][0]) if len(alts) == 1 else f"どの {c['agg']} も"
-            out.append(f"前提 requires: {who} が {' / '.join(alts[0][1])} でない（いま {now(alts)}）")
+            who = f"{c['agg']} が" if c["agg"] not in m.multi else \
+                f"{m.var_label(alts[0][0])} が" if len(alts) == 1 else f"どの {c['agg']} も"
+            out.append(f"前提 requires: {who} {' / '.join(alts[0][1])} でない（いま {now(alts)}）")
     if not out:
         _, brs = m.branches(msg.key)
         if brs and all(r for *_, r in brs) and \

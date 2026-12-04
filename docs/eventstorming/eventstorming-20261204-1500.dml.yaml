@@ -52,11 +52,11 @@
 session:
   id: eventstorming-20261204-1500
   domain: 市立図書館の貸出・予約・延滞
-  status: Phase 5 完了（不変条件・エラー・属性）
+  status: Phase 6 完了（意思決定ログ棚卸し）
   started_at: '2026-12-04T15:00:00+09:00'
   html_link: ../../dist/eventstorming/eventstorming-20261204-1500.html
   goal: 窓口の運用ルール（予約の順番・取り置き期限の数え方と扱い）を整理して職員の間でそろえる。図書館システムはパッケージ製品で自館では直せないため、運用側で解く。新任職員への説明にも使う。システム更新の要望は副次。督促・相互貸借は次点
-  phase: '5'
+  phase: '6'
 questions:
   - id: Q1
     topic: 取り置き期限「連絡から7日」の数え方（連絡当日を含むか・休館日を数えるか・連絡手段で起点が変わるか）
@@ -75,15 +75,17 @@ questions:
   - id: Q4
     topic: 期限切れで次の人に回した直後に前の人から「今から取りに行く」と連絡が来たとき、どちらに渡すかの統一ルール
     why: 現状は職員によって対応がまちまちで、後から次の人に謝ることになり揉めている
-    status: open
+    status: closed
+    decision_id: D5
   - id: Q5
     topic: 予約と取り消しがどの経路（窓口・ネット・電話）から来るかの割合
     why: 取り置き中の取り消しが棚の本に伝わらない問題の対策を、どの経路に置くかを決めるため
     status: open
   - id: Q6
-    topic: 「連絡済み」とみなす時点（メールを出した時点か・電話がつながった時点か）と、電話がつながらなかったときの期限の起点
+    topic: 電話がつながらない利用者の「連絡済み」の決まり（留守電に入れたら連絡済みか・何回かけるか）と、そのときの期限の起点
     why: 期限の起点（D4）と遅れの受け取りの線引き（D5）の両方がこれで決まるため
     status: open
+    note: '[館内相談] 「連絡済み」の基本は D7（メールは送信時点・電話は本人に伝わった時点）で決定。つながらない場合は本人だけでは決められず館内で相談する。相談で使える質問文: 「電話がつながらない方は、留守電に入れた日を連絡した日として 7 開館日を数えてよいですか？（はい／いいえ）」'
   - id: Q7
     topic: 図書館システムに「取り消された取り置き」や「取り置き中一覧」を出す画面・帳票があるか
     why: 朝の突き合わせ（D6）の手段が変わるため
@@ -121,10 +123,10 @@ decisions:
   - id: D2
     topic: 取り置き期限が切れた人の予約をどう扱うか
     chosen: cancel-on-expiry
-    decided_by: ai-default
+    decided_by: user
     affects:
       - narratives.alt-expired
-    note: 本人から「決めていただけると助かる」と依頼。システム（パッケージ）が実際にどう扱っているかは未確認（Q3）。システムが別の扱いをしているなら、運用をシステムに合わせるか再検討する
+    note: T10 で本人が確認（「最後尾に並び直すと文句を言う方もいるが、200 人待ちの本ではそうしないと不公平。窓口で説明できるようにする」）。システム（パッケージ）が実際にどう扱っているかは未確認（Q3）
     options:
       - name: cancel-on-expiry
         label: 期限切れで予約を取り消す（並び直しは新しい予約として最後尾から）
@@ -151,10 +153,10 @@ decisions:
   - id: D4
     topic: 取り置き期限の起点（何日目から数えるか）とメール・電話の扱い
     chosen: next-open-day-is-day1
-    decided_by: ai-default
+    decided_by: user
     affects:
       - narratives.happy
-    note: 起点の日は本人が「皆が同じに数えられればどちらでもよい」としておまかせ。メールと電話で同じ起点にするのは本人の希望。電話がつながらなかったときの起点は未決（Q6）
+    note: T10 で本人が確認（夕方に連絡すると 1 日損をするとよく言われていた）。電話がつながらなかったときの起点は未決（Q6）
     options:
       - name: next-open-day-is-day1
         label: 連絡した日の翌開館日を 1 日目とする（メール・電話共通）
@@ -198,6 +200,25 @@ decisions:
       - name: rely-on-system-screen
         label: システムの「取り消された取り置き」の画面・帳票に頼る
         why_not: その画面があるかどうか分からない（Q7）
+  - id: D7
+    topic: 「連絡済み」とみなす時点（期限の起点 D4 と、遅れの受け取りの線引き D5 に効く）
+    chosen: mail-sent-or-phone-reached
+    decided_by: user
+    affects:
+      - decisions.D4
+      - decisions.D5
+      - scenarios.職員が取り置きを利用者に連絡する
+    note: 電話がつながらないとき（留守電で連絡済みにするか、何回かけるか）の決まりは館内で相談する（Q6 は open のまま）
+    options:
+      - name: mail-sent-or-phone-reached
+        label: メールは送った時点、電話は本人に伝わった時点
+        adopted: true
+        why: 本人に伝わった時点を基準にするのが基本だと考えるため
+      - name: staff-operation-time
+        label: メールも電話も職員が連絡の操作をした時点（電話がつながらなくてもかけた時点）
+      - name: separate-unreachable-rule
+        label: 電話がつながらないときの決まりを別に作る
+        note: 採用案と併用。中身は館内で相談（Q6）
 narratives:
   - id: happy
     kind: happy
@@ -325,6 +346,7 @@ contexts:
         note: 県のシステムの「到着連絡」を自館の「受取待ち」に読み替える。連絡の遅れを吸収する
     dn: []
     sub: interlibrary-loan
+    description: 他館から取り寄せた本を、頼んだ本人のために受け取り待ちにする。県の相互貸借システムの到着連絡を自館の「受取待ち」に読み替える。他館への返送期限は他館の決まりで自館では決められない。受取期限の起点は未決（Q8・Q10）。集約は確認待ちのため未定義
   - name: prefectural-ill-system
     label_ja: 県の相互貸借システム
     external: true
@@ -624,13 +646,59 @@ aggregates:
         note: 連絡した日の翌開館日から数えて 7 開館日目
     events:
       - name: ReservationPlaced
+        params:
+          - name: reservationId
+            type: string
+          - name: patronId
+            type: string
+          - name: titleId
+            type: string
+          - name: queuePosition
+            type: integer
       - name: HoldPlaced
+        params:
+          - name: reservationId
+            type: string
+          - name: copyId
+            type: string
       - name: HoldNotified
+        params:
+          - name: reservationId
+            type: string
+          - name: notifyChannel
+            type: string
+          - name: notifiedOn
+            type: date
+          - name: pickupDeadline
+            type: date
       - name: HoldExpired
+        params:
+          - name: reservationId
+            type: string
+          - name: copyId
+            type: string
       - name: ReservationCancelled
+        params:
+          - name: reservationId
+            type: string
+          - name: cancelChannel
+            type: string
+          - name: wasOnHold
+            type: boolean
       - name: LatePickupAccepted
+        params:
+          - name: reservationId
+            type: string
       - name: LatePickupDeclined
+        params:
+          - name: reservationId
+            type: string
       - name: ReservationFulfilled
+        params:
+          - name: reservationId
+            type: string
+          - name: copyId
+            type: string
   - name: Copy
     ctx: circulation
     purpose: 1 冊の現物の本が、貸出中・返却済み（次の行き先待ち）・取り置き棚のどこにあるかを示し、取り消された取り置きの本が棚に残り続けないようにする
@@ -669,9 +737,21 @@ aggregates:
         note: 取り置き棚にあるときだけ
     events:
       - name: ItemReturned
+        params:
+          - name: copyId
+            type: string
       - name: ItemCheckedOut
+        params:
+          - name: copyId
+            type: string
       - name: HeldItemPulled
+        params:
+          - name: copyId
+            type: string
       - name: HeldItemShelved
+        params:
+          - name: copyId
+            type: string
 invariants:
   - name: NoHeldItemOnShelfAfterPickup
     kind: safety
@@ -719,3 +799,28 @@ queries:
       - Copy
     formula: 状態が取り置き（連絡済み）で期限日 < 今日の開館日、または取り置き後に取り消し
     note: D6。システムで出せるかは Q7
+actions:
+  - id: A1
+    text: 電話がつながらない利用者の「連絡済み」の決まり（留守電・かける回数）と期限の起点を館内で相談して決める（Q6）
+    owner: 窓口担当
+    done: false
+  - id: A2
+    text: 図書館システムのベンダーに確認する — お知らせメールの送信タイミング（Q2）、期限切れ・取り消し時の予約の扱い（Q3）、取り置き中一覧・取り消された取り置きの画面や帳票の有無（Q7）
+    owner: 窓口担当
+    done: false
+  - id: A3
+    text: 相互貸借の受取期限の起点（本の到着日か県システムの連絡日か）・他館の返送期限との関係・他人の予約が付くかを確認する（Q8〜Q10）
+    owner: 相互貸借担当
+    done: false
+  - id: A4
+    text: 期限の数え方（7 開館日・連絡した日の翌開館日が 1 日目）・期限切れの予約は取り消し・遅れの申し出は次の方に未連絡なら渡す、を窓口の説明文にまとめて全職員にそろえる（D2〜D5・D7）
+    owner: 窓口担当
+    done: false
+  - id: A5
+    text: 予約・取り消しの経路（窓口・ネット・電話）の割合を調べる（Q5）
+    owner: 窓口担当
+    done: false
+  - id: A6
+    text: 構造チェック・モデル検査・HTML ビルドを実行し結果を確認する（フェーズ 7）
+    owner: ファシリテーター
+    done: false
