@@ -275,7 +275,7 @@ narratives:
     kind: alt
     title: 代替 — 書類が届かず督促を重ねる
     prose: "案内から30日経っても書類が届かなければ1回目の督促、さらに30日で2回目の督促を出す。2回督促しても届かなければ「書類未着保留」にして置いておく。打ち切りはしない（時効があるため勝手に閉じられない）。時効が近づいたら案内を出すはずだが、実際は出ていないかもしれない [?]。\n"
-    entry: システムが書類の提出期限切れを検知する
+    entry: 支払担当者が必要書類を案内する
   - id: alt-payment-extension
     kind: alt
     title: 代替 — 照会が要るので支払期限を延ばす
@@ -284,12 +284,12 @@ narratives:
   - id: alt-deadline-exceeded
     kind: alt
     title: 代替 — 支払期限を過ぎて遅延利息が付く
-    entry: システムが支払期限の接近と超過を検知する
+    entry: 支払担当者が書類を確認する
     prose: 請求完了日から30日が近づくと7日前に担当者と課長へ知らせる。支払も延長の通知もされないまま30日を過ぎると、超過した日数分の遅延利息を支払額に上乗せする（上乗せの方法はおまかせで AI が選んだ）。
   - id: alt-limitation
     kind: alt
     title: 代替 — 書類が届かないまま時効を迎える
-    entry: システムが時効の接近と完成を検知する
+    entry: 支払担当者が必要書類を案内する
     prose: 書類未着保留のまま時が過ぎると、時効完成の前に契約者へ案内を出し、それでも請求がなければ時効の完成で請求を閉じる。起算日（Q1）と案内の実態（Q3）は未確認。
   - id: alt-denial
     kind: alt
@@ -369,7 +369,7 @@ contexts:
         DetectDocumentOverdue: 書類の提出期限切れを検知する
         SendDocumentReminder: 書類を督促する
         HoldForMissingDocuments: 書類未着で保留にする
-        DetectPaymentDeadline: 支払期限の接近と超過を検知する
+        MarkPaymentDeadlineExceeded: 支払期限の接近と超過を検知する
         ExtendPaymentDeadline: 支払期限を延長する
         DetectLimitation: 時効の接近と完成を検知する
         CloseClaimByLimitation: 時効で請求を閉じる
@@ -593,46 +593,6 @@ scenarios:
       - cond: 時効で閉じた請求の書類
         err: ClaimAlreadyTimeBarred
         when: 時効完成後に書類が届いた
-  - name: システムが書類の提出期限切れを検知する
-    ctx: claim-handling
-    actor: System
-    cmd: DetectDocumentOverdue
-    brs:
-      - cond: 期限までに書類が届かない
-        after: 案内から30日（差し戻しの場合は14日）
-        evt: DocumentSubmissionOverdue
-        next: システムが書類を督促する
-    requires:
-      - agg: Claim
-        in:
-          - AWAITING_DOCUMENTS
-          - DOCUMENTS_RETURNED
-          - REMINDED_ONCE
-          - REMINDED_TWICE
-          - ON_HOLD
-    note: タイマー。書類が届いて請求完了になれば requires が外れて発火しない（タイマーの取り消し）
-  - name: システムが書類を督促する
-    ctx: claim-handling
-    actor: System
-    cmd: SendDocumentReminder
-    evt: DocumentReminderSent
-    agg: Claim
-    rules:
-      - rule: At most two reminders are sent per claim
-        why: 2回で保留の判断に回す（D6）
-    errs:
-      - cond: 督促2回済み
-        err: ReminderLimitReached
-        when: 3回目の期限切れ
-  - name: システムが書類未着で保留にする
-    ctx: claim-handling
-    actor: System
-    cmd: HoldForMissingDocuments
-    evt: ClaimHeldForMissingDocuments
-    agg: Claim
-    rules:
-      - rule: After the second reminder expires the claim is put on hold automatically; the handler may call the policyholder afterwards
-        why: D6（選び直し）
   - name: 支払担当者が警察・鑑定に照会する
     ctx: damage-assessment
     actor: ClaimHandler
@@ -663,23 +623,6 @@ scenarios:
     evt: InquiryResultReceived
     next: 支払担当者が支払額を確定する
     agg: Assessment
-  - name: システムが支払期限の接近と超過を検知する
-    ctx: claim-handling
-    actor: System
-    cmd: DetectPaymentDeadline
-    brs:
-      - cond: 支払期限の7日前になった
-        after: 請求完了日（延長後は延長後の期限）から23日
-        evt: PaymentDeadlineApproaching
-      - cond: 支払も延長もされずに期限を過ぎた
-        after: 請求完了日から30日
-        evt: PaymentDeadlineExceeded
-        next: システムが遅延利息を計上する
-        to: EXCEEDED
-    agg: PaymentDeadline
-    note: タイマー。延長されたら延長後の期限で見張り直す
-    qry:
-      - DeadlineWatchList
   - name: 支払担当者が支払額を確定する
     ctx: payment
     actor: ClaimHandler
@@ -707,7 +650,6 @@ scenarios:
     brs:
       - cond: 支払額が500万円以下
         evt: PaymentApproved
-        next: システムが保険金を振り込む
         to: APPROVED
       - cond: 支払額が500万円を超える
         evt: PaymentApprovalRequested
@@ -717,17 +659,6 @@ scenarios:
     rules:
       - rule: Approve no later than the business day before the last transfer batch (Mon/Wed/Fri) before the payment deadline
         why: 振込は月水金のバッチなので、期限前日の承認では間に合わないことがある
-  - name: システムが保険金を振り込む
-    ctx: payment
-    actor: System
-    cmd: ExecutePayment
-    evt: InsurancePaid
-    pivotal: true
-    agg: Payment
-    requires:
-      - agg: Claim
-        in:
-          - COMPLETED
   - name: 支払担当者が支払わないと決める
     ctx: payment
     actor: ClaimHandler
@@ -744,53 +675,12 @@ scenarios:
           - DETERMINED
           - APPROVAL_PENDING
           - APPROVED
-  - name: システムが時効の接近と完成を検知する
-    ctx: claim-handling
-    actor: System
-    cmd: DetectLimitation
-    brs:
-      - cond: 時効完成の6か月前
-        after: 時効の起算日から2年6か月
-        evt: LimitationApproaching
-      - cond: 時効完成の3か月前（2回目の案内）
-        after: 時効の起算日から2年9か月
-        evt: LimitationApproaching
-      - cond: 時効が完成した
-        after: 時効の起算日から3年
-        evt: LimitationExpired
-        next: システムが時効で請求を閉じる
-    requires:
-      - agg: Claim
-        in:
-          - AWAITING_DOCUMENTS
-          - DOCUMENTS_RETURNED
-          - REMINDED_ONCE
-          - REMINDED_TWICE
-          - ON_HOLD
   - name: 支払課長が高額の支払いを承認する
     ctx: payment
     actor: ClaimsManager
     cmd: ApproveHighValuePayment
     evt: PaymentApproved
-    next: システムが保険金を振り込む
     agg: Payment
-  - name: システムが遅延利息を計上する
-    ctx: claim-handling
-    actor: System
-    cmd: AccrueLateInterest
-    evt: LateInterestAccrued
-    agg: PaymentDeadline
-    requires:
-      - agg: PaymentDeadline
-        in:
-          - EXCEEDED
-    note: 利息は支払額の確定前に期限を過ぎることもあるので支払ではなく支払期限に積む。支払額の確定時に上乗せする（意味チェックの指摘で移動）
-  - name: システムが時効で請求を閉じる
-    ctx: claim-handling
-    actor: System
-    cmd: CloseClaimByLimitation
-    evt: ClaimClosedByLimitation
-    agg: Claim
   - name: 支払担当者が承認を取り消して支払いを止める
     ctx: payment
     actor: ClaimHandler
@@ -805,85 +695,133 @@ scenarios:
         err: PaymentAlreadyTransferred
         when: 振込済みの支払いを止めようとした
 policies:
-  - name: StartDocumentTimerOnRequest
+  - name: RemindWhenDocumentsOverdue
     ctx: claim-handling
-    trg: DocumentRequestSent
-    cmd: DetectDocumentOverdue
-    note: タイマー起点。案内を出した時点で提出期限（30日）の見張りを始める
-    requires:
-      - agg: Claim
-        in:
-          - AWAITING_DOCUMENTS
-          - DOCUMENTS_RETURNED
-          - REMINDED_ONCE
-          - REMINDED_TWICE
-          - ON_HOLD
-  - name: StartDocumentTimerOnReturn
-    ctx: claim-handling
-    trg: DocumentsReturnedForCorrection
-    cmd: DetectDocumentOverdue
-    note: タイマー起点。差し戻しの返送期限は14日
-    requires:
-      - agg: Claim
-        in:
-          - AWAITING_DOCUMENTS
-          - DOCUMENTS_RETURNED
-          - REMINDED_ONCE
-          - REMINDED_TWICE
-          - ON_HOLD
-  - name: RemindOnDocumentOverdue
-    ctx: claim-handling
-    trg: DocumentSubmissionOverdue
+    trgs:
+      evts:
+        - DocumentRequestSent
+        - DocumentReminderSent
+      mode: any
     cmd: SendDocumentReminder
     evt: DocumentReminderSent
-    within: 期限切れの翌営業日
-    note: 督促は2回まで。2回目の期限切れの後は HoldOnThirdOverdue が保留にする
     agg: Claim
+    timer:
+      after: 案内（督促の後は前回の督促）から30日
+      cancel_on:
+        - DocumentsReturnedForCorrection
+        - ClaimCompleted
+    within: 期限切れの翌営業日
+    rules:
+      - rule: Remind only while documents are still missing; stop once the claim is completed
+        why: 書類がそろえば督促しない（q-05）
+      - rule: At most two reminders are sent per claim; after the second the claim is put on hold instead
+        why: 2回で保留の判断に回す（D6）
+      - rule: A return for correction replaces this deadline with the 14-day return deadline
+        why: 差し戻しの返送期限は14日（q-07）
     requires:
       - agg: Claim
         in:
           - AWAITING_DOCUMENTS
           - DOCUMENTS_RETURNED
           - REMINDED_ONCE
-  - name: RestartDocumentTimerOnReminder
+  - name: RemindWhenReturnedDocumentsOverdue
+    ctx: claim-handling
+    trg: DocumentsReturnedForCorrection
+    cmd: SendDocumentReminder
+    evt: DocumentReminderSent
+    agg: Claim
+    timer:
+      after: 差し戻しから14日
+      cancel_on:
+        - ClaimCompleted
+    within: 期限切れの翌営業日
+    rules:
+      - rule: If returned documents do not come back within 14 days, remind the same way as an overdue request
+        why: 差し戻しの返送期限が切れたら督促と同じ扱い（q-07）
+      - rule: At most two reminders are sent per claim
+        why: D6
+    requires:
+      - agg: Claim
+        in:
+          - AWAITING_DOCUMENTS
+          - DOCUMENTS_RETURNED
+          - REMINDED_ONCE
+  - name: HoldWhenStillMissing
     ctx: claim-handling
     trg: DocumentReminderSent
-    cmd: DetectDocumentOverdue
-    note: 督促から30日でもう一度見張る
+    cmd: HoldForMissingDocuments
+    evt: ClaimHeldForMissingDocuments
+    agg: Claim
+    timer:
+      after: 2回目の督促から30日
+      cancel_on:
+        - DocumentReminderSent
+        - DocumentsReturnedForCorrection
+        - ClaimCompleted
+    within: 期限切れの翌営業日
+    rules:
+      - rule: Put the claim on hold only after the second reminder has also expired; the handler may call the policyholder afterwards
+        why: D6（選び直し。電話はつながらないことが多いので自動で保留）
+      - rule: Each new reminder restarts this wait, so the first reminder never leads straight to a hold
+        why: 1回目の督促から30日で保留にしない（2回目の督促と同じ日に保留が重ならない）
+      - rule: A claim on hold is never closed by us; only the limitation closes it
+        why: D2
     requires:
       - agg: Claim
         in:
-          - AWAITING_DOCUMENTS
-          - DOCUMENTS_RETURNED
-          - REMINDED_ONCE
           - REMINDED_TWICE
-          - ON_HOLD
   - name: StartPaymentDeadlineOnClaimCompleted
     ctx: claim-handling
     trg: ClaimCompleted
     cmd: StartPaymentDeadline
-    note: 請求完了日から法定の支払期限（30日）の見張りを始める
     evt: PaymentDeadlineStarted
     agg: PaymentDeadline
     within: 当日中
-  - name: RestartPaymentDeadlineOnExtension
+    note: 請求完了日から法定の支払期限（30日）の見張りを始める
+  - name: AlertBeforePaymentDeadline
     ctx: claim-handling
-    trg: PaymentDeadlineExtended
-    cmd: DetectPaymentDeadline
-    note: 延長後の期限で見張り直す
+    trgs:
+      evts:
+        - PaymentDeadlineStarted
+        - PaymentDeadlineExtended
+      mode: any
+    timer:
+      after: 支払期限の7日前（請求完了日から23日。延長後は延長後の期限の7日前）
+      cancel_on:
+        - PaymentDeadlineExtended
+        - PaymentDeadlineResolved
+    rules:
+      - rule: Alert both the handler and the manager; do not alert once the payment deadline is resolved
+        why: 7日前に担当者と課長の両方が気づきたい（q-08）。月初の一覧では間に合わない
+    note: 副作用のみ（通知）。延長されたら延長後の期限で数え直す
+  - name: MarkDeadlineExceededWhenDue
+    ctx: claim-handling
+    trgs:
+      evts:
+        - PaymentDeadlineStarted
+        - PaymentDeadlineExtended
+      mode: any
+    cmd: MarkPaymentDeadlineExceeded
+    evt: PaymentDeadlineExceeded
     agg: PaymentDeadline
-  - name: AlertOnPaymentDeadlineApproaching
-    ctx: claim-handling
-    trg: PaymentDeadlineApproaching
-    within: 当日中
-    note: 副作用のみ。担当者と課長の両方に知らせる
+    timer:
+      after: 請求完了日から30日（延長後は延長後の期限）
+      cancel_on:
+        - PaymentDeadlineExtended
+        - PaymentDeadlineResolved
+    rules:
+      - rule: Mark the deadline exceeded only if neither payment nor denial has resolved it; an extension restarts the wait with the new due date
+        why: 支払・不払いで見張りが終われば超過にしない。延長後は延長後の期限で見張り直す
   - name: AccrueLateInterestOnDeadlineExceeded
     ctx: claim-handling
     trg: PaymentDeadlineExceeded
     cmd: AccrueLateInterest
     evt: LateInterestAccrued
-    within: 超過の翌営業日
     agg: PaymentDeadline
+    within: 超過の翌営業日
+    rules:
+      - rule: Accrue late interest on the payment deadline, not on the payment, because the deadline can pass before the payment amount is determined
+        why: 支払額の確定時に上乗せする（D7・意味チェック S5 の指摘で移動）
     requires:
       - agg: PaymentDeadline
         in:
@@ -902,17 +840,25 @@ policies:
     trg: PaymentApproved
     cmd: ExecutePayment
     evt: InsurancePaid
-    within: 月・水・金の振込バッチ（承認後の最初のバッチ）
     agg: Payment
+    within: 月・水・金の振込バッチ（承認後の最初のバッチ）
+    rules:
+      - rule: Transfer only when the claim is still completed (not denied)
+        why: 不払いと決めた請求に振り込まない（D14・モデル検査の反例 NotPaidAfterDenial）
     requires:
       - agg: Claim
         in:
           - COMPLETED
-  - name: StartLimitationClockOnRequest
+  - name: NotifyBeforeLimitation
     ctx: claim-handling
     trg: DocumentRequestSent
-    cmd: DetectLimitation
-    note: 起算日は未確認（Q1）。最初は AccidentRegistered を起点にしたが、その時点では請求（Claim）が無く requires で配送が拒否され、時効の見張りが二度と始まらないモデルになった（quint の到達確認で発覚）。書類の案内を起点に変更
+    timer:
+      after: 時効完成の6か月前（できれば3か月前にもう一度）
+      cancel_on:
+        - ClaimCompleted
+    rules:
+      - rule: Notify the policyholder only while the claim is still waiting for documents or on hold
+        why: 請求完了後は時効の心配がない
     requires:
       - agg: Claim
         in:
@@ -921,23 +867,29 @@ policies:
           - REMINDED_ONCE
           - REMINDED_TWICE
           - ON_HOLD
-  - name: NotifyOnLimitationApproaching
+    note: 副作用のみ。契約者に時効完成前の案内を送る（実際に出ているかは Q3）。本当の起点は時効の起算日（Q1 未確認）だが、モデルでは書類の案内を起点に置いている
+  - name: CloseClaimWhenLimitationExpires
     ctx: claim-handling
-    trg: LimitationApproaching
-    within: 1週間以内
-    note: 副作用のみ。契約者に時効完成前の案内を送る（実際に出ているかは Q3）
-  - name: CloseClaimOnLimitationExpired
-    ctx: claim-handling
-    trg: LimitationExpired
+    trg: DocumentRequestSent
     cmd: CloseClaimByLimitation
     evt: ClaimClosedByLimitation
     agg: Claim
-  - name: WatchPaymentDeadlineOnStart
-    ctx: claim-handling
-    trg: PaymentDeadlineStarted
-    cmd: DetectPaymentDeadline
-    agg: PaymentDeadline
-    note: タイマー起点
+    timer:
+      after: 時効の起算日から3年
+      cancel_on:
+        - ClaimCompleted
+    rules:
+      - rule: Close by limitation only a claim still waiting for documents or on hold; never close it before the limitation
+        why: 時効まで請求権は生きている（D2）
+    requires:
+      - agg: Claim
+        in:
+          - AWAITING_DOCUMENTS
+          - DOCUMENTS_RETURNED
+          - REMINDED_ONCE
+          - REMINDED_TWICE
+          - ON_HOLD
+    note: 起算日は未確認（Q1）。最初は AccidentRegistered を起点にしたが、その時点では請求（Claim）が無いので書類の案内を起点にしている
   - name: ResolvePaymentDeadlineOnDecision
     ctx: claim-handling
     trgs:
@@ -956,17 +908,6 @@ policies:
     cmd: SettleClaim
     evt: ClaimSettled
     agg: Claim
-  - name: HoldOnThirdOverdue
-    ctx: claim-handling
-    trg: DocumentSubmissionOverdue
-    cmd: HoldForMissingDocuments
-    evt: ClaimHeldForMissingDocuments
-    agg: Claim
-    requires:
-      - agg: Claim
-        in:
-          - REMINDED_TWICE
-    within: 期限切れの翌営業日
   - name: CancelPaymentOnDenial
     ctx: payment
     trg: ClaimDenied
@@ -1178,10 +1119,10 @@ aggregates:
         when: 照会が増えたとき
       - from: RUNNING
         to: EXCEEDED
-        via: DetectPaymentDeadline
+        via: MarkPaymentDeadlineExceeded
       - from: EXTENDED
         to: EXCEEDED
-        via: DetectPaymentDeadline
+        via: MarkPaymentDeadlineExceeded
       - from: RUNNING
         to: RESOLVED
         via: ResolvePaymentDeadline

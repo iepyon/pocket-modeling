@@ -251,6 +251,7 @@ $defs:
         type: array                             # state_dead_end の除外に使う
         items: { $ref: "#/$defs/upperSnake" }
       initial: { $ref: "#/$defs/upperSnake" }   # v10・モデルの範囲外で生まれる集約の初期状態（from: NONE の生成遷移を書かない場合に使う。モデル検査の初期値）
+      instances: { type: integer, minimum: 1, maximum: 3 }  # モデル検査で同時に扱う件数（既定 1）。2 以上は状態数が急増する（dml_to_quint.py 冒頭「多重の集約」）
       decided_by: { $ref: "#/$defs/decidedBy" } # v10・この集約の切り方を誰が決めたか（AI が決めたら ai-*）
       attrs:
         type: array
