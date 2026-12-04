@@ -14,7 +14,7 @@ from .flow_walk import (
     index_policies_by_trg as _index_policies_by_trg,
     pick_active_branch as _pick_active_branch,
 )
-from .shared import policy_triggers
+from .shared import policies_exclusive, policy_triggers
 
 
 # ============================================================
@@ -175,13 +175,19 @@ def _emit_policy_chain(
     if not evt:
         return handoffs
     by_cmd = by_cmd or {}
-    for pol in policies_by_trg.get(evt, []):
+    siblings = policies_by_trg.get(evt, [])
+    for pol in siblings:
         pname = pol.get("name")
         if not pname or pname in visited_pol:
             continue
         visited_pol.add(pname)
         runs = by_cmd.get(pol.get("cmd"), []) if pol.get("cmd") else []
-        steps.append(_policy_step(pol, runs))
+        step = _policy_step(pol, runs)
+        # 同じきっかけで requires が排他な POLICY（どちらか 1 つしか起動しない＝分岐 X。HTML と同じ判定）
+        excl = [q.get("name") for q in siblings if q is not pol and q.get("name") and policies_exclusive(pol, q)]
+        if excl:
+            step["exclusive_with"] = excl
+        steps.append(step)
         if runs:
             handoffs.extend(r for r in runs if r not in handoffs)
         elif pol.get("evt"):

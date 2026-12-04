@@ -65,3 +65,18 @@ def external_contexts(model: dict) -> set[str]:
         c["name"] for c in model.get("contexts") or []
         if isinstance(c, dict) and c.get("external") is True and c.get("name")
     }
+
+
+def policies_exclusive(p: dict, q: dict) -> bool:
+    """2 つの POLICY の requires が排他か（同じ集約について、許す状態が 1 つも重ならない）。"""
+    for rp in p.get("requires") or []:
+        if not isinstance(rp, dict):
+            continue
+        for rq in q.get("requires") or []:
+            if not isinstance(rq, dict) or rq.get("agg") != rp.get("agg"):
+                continue
+            a = set(rp.get("in") or [])
+            b = set(rq.get("in") or [])
+            if a and b and not (a & b):
+                return True
+    return False

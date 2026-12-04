@@ -28,7 +28,7 @@ view 出力の読み方（brs 分岐対応版）:
   読む前に `requires` と `errs` を確かめる。branches[] にも `requires` / `after` / `to` が出る
 - policy step には policy のキーがすべて出る（`trg` / `trgs{evts, mode}` / `requires` / `timer{after, cancel_on, repeat}` /
   `rules` / `within`）。`trgs.mode: any` は「どれか 1 つで起動」、`all` は「すべて揃ったら起動」。
-  `requires` が相補的な 2 本の POLICY は**排他**（同じ EVT で両方が動くわけではない）。`timer` 付きは
+  `requires` が相補的な 2 本の POLICY は**排他**（同じ EVT で両方が動くわけではない。policy step の `exclusive_with: [POLICY名]` がその印で、HTML では「分岐 X」と描かれる。並んでいても「同じ EVT で競合」と指摘しない）。`timer` 付きは
   `after` だけ待って起動し、`cancel_on` のイベントが先に起きたら起動しない（時間の経過は step に現れない）
 - policy step の `runs: [シナリオ名]` は「この POLICY の CMD はそのシナリオが実行する」印。EVT は `evt_at` に移り、
   **そのシナリオの step に 1 回だけ**出る（同じ EVT が 2 回並ぶのは誤り、ではなく同じ出来事）。続きはそのシナリオへ進む

@@ -29,7 +29,7 @@ from pathlib import Path
 
 from dml_filters.checks import language_coverage
 from dml_filters.flow_walk import index_policies_by_trg, narrative_via, pick_active_branch
-from dml_filters.shared import external_contexts, from_states, to_list
+from dml_filters.shared import external_contexts, from_states, policies_exclusive, to_list
 
 try:
     # DML を構造化して読むためのオプション依存（validate_dml.py と同じ依存）。
@@ -413,21 +413,6 @@ def badges_html(badges) -> str:
         for cls, text, title in badges
     )
     return f'<span class="note-badges">{items}</span>'
-
-
-def policies_exclusive(p: dict, q: dict) -> bool:
-    """2 つの POLICY の requires が排他か（同じ集約について、許す状態が 1 つも重ならない）。"""
-    for rp in p.get("requires") or []:
-        if not isinstance(rp, dict):
-            continue
-        for rq in q.get("requires") or []:
-            if not isinstance(rq, dict) or rq.get("agg") != rp.get("agg"):
-                continue
-            a = set(rp.get("in") or [])
-            b = set(rq.get("in") or [])
-            if a and b and not (a & b):
-                return True
-    return False
 
 
 def group_exclusive_policies(pols: list[dict]) -> list[list[dict]]:
