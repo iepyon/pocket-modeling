@@ -352,6 +352,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 
 ### 設計判断ルール
 
+- **目的が「システムを作る」でなく「運用ルールをそろえる」で、自社の業務システムが変えられないパッケージのとき**: パッケージを `external: true` の BC として置き、その動き（「取り消しても棚の本はそのまま」など）は外部 BC の出来事・`description` に書く。自社の BC には人（職員）の業務を置き、運用ルールは人の actor のシナリオの `rules[]` と `decisions[]` に書く（§6「人が担う運用ルールは POLICY にしない」）。パッケージの動きと運用の差（人が埋める隙間）は、人のシナリオの `rules[]` か `questions[]` に残し、パッケージの制約を自社の集約の `constraints[]` に書き込まない。パッケージが実際にどう動くかが分からない点は業務の事実なので、AI が決めずに `questions[]` に残す。
 - **`contexts[].lang` / `up` / `dn` は HTML §6 の LANGUAGE / 依存方向、および glossary_index（英→日変換）の唯一の真実源**（別の用語集は持たない）。境界の理由・含むシナリオ・目的・背景・制約の散文は `contexts[].description` に書く。
 - **同じ識別子が複数 BC で出る場合は最初の登録を優先**（後勝ちにすると flow 描画ラベルが BC 順序依存になり不安定）。
 - **関係タイプ（`rel`）**: 8 種から選ぶ。
@@ -369,7 +370,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 
   `roles` / `prRoles` は、1 つの関係に複数の役割（例: 上流が OHS + PL、下流が ACL）が重なるときに CML の略号で書く。`rel` で 1 つに言い切れるなら `rel` だけでよい。
 - **ACL を置く場所**: ACL は**下流の BC の中**に置く（外部の言葉を下流の言葉に変える責任は下流にある）。変換の要点（どの言葉をどう変えるか）は下流 BC の `up[].note` に書く。変換を専用の POLICY（例: `TranslateShipmentStatus`）で表すなら、その POLICY の `ctx` を下流 BC にする。
-- **双方向の流れ**（例: 受注 → 物流へ出荷指示、物流 → 受注へ出荷実績）: 関係は 1 本の上流・下流として書き、逆向きの流れは `note` に書く。「どちらの都合に合わせるか」で向きを決める（外部の 3PL に合わせるなら 3PL が上流）。
+- **双方向の流れ**（例: 受注 → 物流へ出荷指示、物流 → 受注へ出荷実績）: 関係は 1 本の上流・下流として書き、逆向きの流れは `note` に書く。「どちらの都合に合わせるか」で向きを決める（外部の 3PL に合わせるなら 3PL が上流）。互いを上流にも下流にも書く（up を持ち合う）と `context_relation_symmetry` が warn を出す。対等に合わせ合う関係なら `rel: Partnership` と書く。
 - **同じ言葉が BC ごとに違う意味**（例: 営業の「締め」＝受注の締切、経理の「締め」＝月次決算）: これは境界が正しく引けているしるし。各 BC の `lang` にその BC での意味のラベルを書き、意図を `contexts[].note` に残す。構造チェック `bc_vocabulary_collision` は、BC をまたぐ食い違いは warn（確認を促すだけ）、同じ BC の中の食い違いは error にする。**チェックを通すために部署の言葉をラベルから外さない**。
 - **インフラ系ドメインの BC 昇格 vs POLICY 留置**: 業務ドメインと独立した技術基盤（通知・バッチ・外部 API 連携・決済・メール等）は毎回どちらか判定する（正典。session-guide はここへ委譲）。
 
@@ -496,7 +497,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 
 ### 検証観点
 
-- 構造: `flow_chain_resolution`（entry/next/terminal/via の解決）、`happy_path_truncated`（ハッピーパスが terminal で途中終了）、`alt_narrative_without_via`（代替フローが分岐で先頭をたどり、ハッピーパスと同じ道になる）、`narrative_entry_consistency`（共有 entry で next が dict 分岐していない）、`narrative_happy_unique`（happy が 2 件以上）、`alt_narrative_entry`（entry の無い代替 narrative・warn）、`unreachable_scenario`（どの entry からも next / brs[].next / policy で辿れないシナリオ・warn。独立した操作なら、それを entry にした `kind: alt` の narrative を足す）。
+- 構造: `flow_chain_resolution`（entry/next/terminal/via の解決）、`happy_path_truncated`（ハッピーパスが terminal で途中終了）、`prose_open_marker`（フェーズ 6 以降、散文に「[?]」「仮決め」が残る。open の質問を指すものは除く）、`alt_narrative_without_via`（代替フローが分岐で先頭をたどり、ハッピーパスと同じ道になる）、`narrative_entry_consistency`（共有 entry で next が dict 分岐していない）、`narrative_happy_unique`（happy が 2 件以上）、`alt_narrative_entry`（entry の無い代替 narrative・warn）、`unreachable_scenario`（どの entry からも next / brs[].next / policy で辿れないシナリオ・warn。独立した操作なら、それを entry にした `kind: alt` の narrative を足す）。
 - 意味: [`checks/causal-chain-completeness.md`](./checks/causal-chain-completeness.md)、[`checks/saga-completeness.md`](./checks/saga-completeness.md)。
 
 ---

@@ -75,7 +75,7 @@ PostToolUse hook が `scripts/eventstorming_build.py` を起動して `dist/even
 | 4.5. BC 境界 | `contexts[].lang` 充実（文脈で意味が変わる言葉を記録）＋ **サブドメイン分類（`domains[].subs[]` の CORE/SUPPORTING/GENERIC ＋ `contexts[].sub` 割り当て）** |
 | **4.6. 目的・背景・制約** | **`aggregates[]` の `name`/`ctx`/`purpose`/`background`/`constraints[]`/`states` ＋ `contexts[].aggs` に AGG 名** |
 | **5. 不変条件・エラー＋属性・イベントペイロード** | **`scenarios[].rules[]`（rule/why）／`scenarios[].errs[]`（cond/err/when）／`aggregates[].transitions[]`／`aggregates[].attrs[]`／`aggregates[].events[].params[]` ＋ `queries[]`（リードモデル候補）＋ 集約をまたぐ決まりは `invariants[]` と `scenarios[]`・`policies[]` の `requires`、分岐が 2 つ以上あるシナリオの `brs[].to`**（§フェーズ別の書き出し規律） |
-| **6. 意思決定ログ（棚卸し）** | **`decisions[]` は随時記録が原則**（§毎ターンの行動）。このフェーズは*新規に書く*場ではなく、**書き溜めた `decisions[]` の棚卸し**をする場 — 記録漏れの補完、`why`/`why_not` が抽象用語だけになっている項目の書き直し、`questions[].status` を closed にして `decision_id` を紐付け |
+| **6. 意思決定ログ（棚卸し）** | **`decisions[]` は随時記録が原則**（§毎ターンの行動）。このフェーズは*新規に書く*場ではなく、**書き溜めた `decisions[]` の棚卸し**をする場 — 記録漏れの補完、`why`/`why_not` が抽象用語だけになっている項目の書き直し、`questions[].status` を closed にして `decision_id` を紐付け、**散文（narratives の prose・集約の purpose / background）を決定に合わせて読み直す**（決まったのに残った「[?]」「仮決め」は `prose_open_marker` が知らせる） |
 | 7. 整合性チェック → 出力 | `dmlctl check --all` で全構造観点を一括実行 → 観点別 LLM 評価 → **`invariants[]` があれば `dmlctl quint <file> --check`（TLC のモデル検査）** → `actions[].done` 更新 → 確定版 `.dml.yaml` |
 
 `.dml.yaml` の編集ごとに HTML は自動再生成されるが、**ブラウザの自動リロードはしない**（必要に応じて手動）。
@@ -236,7 +236,7 @@ DML は **`docs/eventstorming/<session>.dml.yaml`** 1 ファイルに **YAML 直
 - **節目イベントは `scenarios[].pivotal: true`** で宣言（1 モデルに 2〜4 個が目安。詳細: playbook §5）。タイムラインを大きく区切り BC 境界候補の手がかりになる EVT の発火元 scenario に付ける。HTML §3 で ⭐ バッジ＋強調枠で描画
 - **サブドメイン分類は `domains[].subs[]` ＋ `contexts[].sub`**（詳細: playbook §10）。`type` は `CORE_SUBDOMAIN` / `SUPPORTING_SUBDOMAIN` / `GENERIC_SUBDOMAIN`。未分類・CORE 不在・全件 CORE は `subdomain_classification` チェックが検出
 - **`policies` は EVENTUAL-TX 専用**。SAME-TX 分岐は発行元 scenario の `brs` で書く（詳細: playbook §6）
-- **POLICY のガード（いつ起動してよいか）は POLICY 自身の `rules[]`**、機械検査に効かせる条件は同じ POLICY の `requires`。時間で起きる POLICY は `timer`（`after` / `cancel_on` / `repeat`）。**POLICY の CMD に `System` など人でない actor のシナリオを置かない**（モデル検査が「いつでも出せる操作」と読んで偽の反例を出す。人が手で出す経路があるときだけ、人の actor でシナリオを置く。詳細: playbook §6）
+- **POLICY のガード（いつ起動してよいか）は POLICY 自身の `rules[]`**、機械検査に効かせる条件は同じ POLICY の `requires`。時間で起きる POLICY は `timer`（`after` / `cancel_on` / `repeat`）。**POLICY の CMD に `System` など人でない actor のシナリオを置かない**（モデル検査が「いつでも出せる操作」と読んで偽の反例を出す。人が手で出す経路があるときだけ、人の actor でシナリオを置く。詳細: playbook §6）。**POLICY は「システムが必ずそうする」の意味**（モデル検査も必ず起きる自動処理として扱う）。職員が見回り・判断で担う運用ルールは POLICY にせず、人の actor のシナリオの `rules[]` に書く（期限の判定を人が行うときの書き方も playbook §6）。運用ルールをそろえるのが目的で業務システムが変えられないパッケージなら、パッケージは `external: true` の BC にする（playbook §9）
 - **副作用専用 POLICY**（通知・メール送信など）は `cmd` 省略可（`trg`/`qry`/`bulk`/`evt` のみ）
 - **POLICY の `cmd` が AGG を変更するなら `agg` を併記する**（scenarios と対称化）。dangling_cmd チェックは `policies[].cmd` も declared として扱う
 - **`qry` は判断材料のみ**（コマンド実装内部のデータは含めない）
@@ -256,7 +256,7 @@ DML は **`docs/eventstorming/<session>.dml.yaml`** 1 ファイルに **YAML 直
 - **`aggregates[]`/`policies[]` を足したら lang にも同時登録**: 所属 BC の `contexts[].lang.aggs`／`lang.pols` にも英→日ラベルを同時登録する（`contexts[].aggs` の軽量名簿とは別物）。集約の `states` も `lang.states` に同時登録する（`CANCELLED` のような状態名は BC をまたいで重なりやすく、`cross_bc_state_name_collision` が警告する。ラベルで区別できる）。漏れは `dmlctl check --check=language_coverage` が検出する。
 - **集約の `events[]` はシナリオから補える**: シナリオの `evt` が集約の `events[]` に無いと `scenario_agg_consistency` が指摘する。手で数えず `dmlctl derive-agg-events <file> --agg=<Name> [--dry-run]` で不足分を足す（`params` は空で入るので、フェーズ 5 で埋める）。
 - **POLICY が起動する CMD へ `next` でつなぐのは、前のシナリオがその POLICY の `trg` を発行するときだけ**: ビルダーは「前の evt → POLICY → `next` のシナリオ」と描くので、`trg` を発行しないシナリオから直結すると「〜が起きたら〜する」という起動条件が図から消える。間に `trg` を発行するシナリオを挟むか、人が起動する経路なら人の `actor` でシナリオを分ける（行き先が人の actor なら `next_bypasses_policy` は警告しない）。POLICY のガードは POLICY の `rules[]` に書き、POLICY の CMD に人でない actor のシナリオは置かない。人の経路のシナリオを置くなら `evt` / `agg` を POLICY と揃える（`policy_scenario_overlap` が警告。詳細: playbook §6）。
-- **時間が絡む業務は、期限を散文に流さない**: 「〜日以内」「〜までに届かなければ」「毎週〜曜」が出たら、起点の出来事・待つ時間・やめる出来事・繰り返すかを聞き、`policies[].timer` に書く（`within` は最大の遅れ、`timer.after` は最低の待ち。聞き方は session-guide「時間・期限の聞き出し」、書き方は playbook §6）。「どの待ち状態からでも〜で閉じる」は `transitions[].from` に配列を書く。
+- **時間が絡む業務は、期限を散文に流さない**: 「〜日以内」「〜までに届かなければ」「毎週〜曜」が出たら、起点の出来事・待つ時間・やめる出来事・繰り返すかを聞き、`policies[].timer` に書く（`within` は最大の遅れ、`timer.after` は最低の待ち。聞き方は session-guide「時間・期限の聞き出し」、書き方は playbook §6）。「どの待ち状態からでも〜で閉じる」は `transitions[].from` に配列を書く。期限切れを判定するのが人（朝の見回りなど）なら、期限の数え方は人のシナリオの `rules[]` に、「期限が来た」EVT だけを出す timer POLICY を足すかは任意（状態を変えるのは人のシナリオ。playbook §6）。
 
 - **フェーズ 5 で、複数の集約にまたがる決まりは検査できる形でも書く**: 「答え待ちの相談があるあいだは提出できない」のように**他の集約の状態**が出てくる決まりは、`rules` の自然文だけだと何も検査されない。前提なら実行するシナリオ／ポリシーの `requires`（`{agg, in: [状態]}`）、「同時に成り立ってはいけない状態の組」なら `invariants[]`（`kind: safety` の `never`）にも書く。1 つの集約の中の決まりは `transitions`、属性・回数・権限は `rules`（検査されない）に書く。1 つの CMD に分岐が 2 つ以上あるシナリオでは、`brs[].to` で状態を変える分岐の遷移先も書く（書かないとモデル検査が出現順で推測し、外れると偽の反例が出る）。分岐ごとに選ばれる条件が他の集約の状態で決まるなら、`brs[].requires` に書く（モデル検査は前提を満たす分岐だけを選ぶ）。これらに出てくる集約は、生成を `from: NONE` の遷移で書く（モデルの範囲外で生まれる集約は、代わりに `aggregates[].initial` に初期状態を書く）。詳細: playbook §3「決まりの書き分け」・§8「transitions[] の初期化規約」。
 
