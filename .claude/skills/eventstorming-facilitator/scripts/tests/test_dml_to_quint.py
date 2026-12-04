@@ -20,11 +20,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from broken_models import PATTERNS, build_pattern  # noqa: E402
 from dml_filters.checks import invariant_refs  # noqa: E402
 from dml_to_quint import (  # noqa: E402
-    EXIT_INCOMPLETE, MODULE, build, check, find_quint, generate, main, parse_tlc, report_safety, run_sim, run_tlc,
-    verdict,
+    EXIT_INCOMPLETE, LOOP_MODULE, MODULE, build, check, check_loop, describe_trace, find_quint, generate, main,
+    parse_tlc, report_safety, run_sim, run_tlc, verdict, verify_cmd,
 )
+
+
+def guesses(gen) -> list[str]:
+    """model() に元からある「CancelOrder の遷移を出す CMD が無い」を除いた警告。"""
+    return [w for w in gen.m.warnings if "via: CancelOrder を出す" not in w]
 
 
 def model(**kw):
@@ -168,7 +176,7 @@ class RequiresTest(unittest.TestCase):
 
     def test_same_requires_on_every_sender_does_not_warn(self):
         _, gen = build(self.with_requires())
-        self.assertEqual(gen.m.warnings, [])
+        self.assertEqual(guesses(gen), [])
 
     def test_requires_refs_are_checked(self):
         m = self.with_requires()
@@ -207,6 +215,7 @@ def deliver_lines(q, base):
     """deliver_<base>_* アクションの (遷移先, 発行 EVT の集合) を返す。"""
     import re
     out = []
+    q = q.split(f"module {LOOP_MODULE}")[0]  # 輪の検査用の写しには同じアクションがもう 1 組ある
     for m in re.finditer(rf"action deliver_{base}_\d+_\d+(?:_\d+)? = all \{{(.*?)\n  \}}", q, re.S):
         body = m.group(1)
         to = re.search(r"st_Case' = \"(\w+)\"", body).group(1)
@@ -239,14 +248,14 @@ class BranchPairingTest(unittest.TestCase):
         m = decide_model([{"evt": "Approved"}])
         m["aggregates"][-1]["transitions"][1]["to"] = "APPROVED"
         _, gen = build(m)
-        self.assertEqual(gen.m.warnings, [])
+        self.assertEqual(guesses(gen), [])
 
     def test_explicit_to_wins_over_order(self):
         brs = [{"evt": "Rejected", "to": "REJECTED"}, {"evt": "Approved", "to": "APPROVED"}]
         q, gen = build(decide_model(brs))
         self.assertEqual(deliver_lines(q, "Case_Decide"),
                          [("APPROVED", {"Approved"}), ("REJECTED", {"Rejected"})])
-        self.assertEqual(gen.m.warnings, [])
+        self.assertEqual(guesses(gen), [])
 
     def test_explicit_to_branch_without_to_is_noop(self):
         brs = [{"evt": "Approved", "to": "APPROVED"}, {"evt": "Rejected", "to": "REJECTED"}, {"evt": "Deferred"}]
@@ -275,6 +284,133 @@ class BranchPairingTest(unittest.TestCase):
         self.assertIn("Case.Decide を配送 → Case: ESCALATED → APPROVED（Approved）", gen.desc.values())
         self.assertTrue(any(d.startswith("U が「注文する」") for d in gen.desc.values()))
         self.assertTrue(any(d.startswith("自動処理 ReserveOnPlaced が発火") for d in gen.desc.values()))
+
+
+def warnings_of(name: str) -> list[str]:
+    return build(build_pattern(name))[1].m.warnings
+
+
+class BrokenModelWarningTest(unittest.TestCase):
+    """壊れたモデル（broken_models.py）を変換したとき、黙って通さずに警告する。"""
+
+    def assertWarns(self, name: str, *needles: str) -> None:
+        ws = warnings_of(name)
+        self.assertTrue(any(all(n in w for n in needles) for w in ws), f"{name}: {needles} を含む警告が無い: {ws}")
+
+    def test_sound_model_has_no_warnings(self):
+        self.assertEqual(warnings_of("a00_base"), [])
+        self.assertEqual(guesses(build(model())[1]), [])
+        self.assertTrue(any("via: CancelOrder を出す" in w for w in build(model())[1].m.warnings))  # 出し手のいない遷移
+
+    def test_every_pattern_converts_without_crashing(self):
+        for name in PATTERNS:
+            with self.subTest(name):
+                if name in ("a12_states_empty", "b11_requires_agg_typo", "b14_inv_agg_typo"):
+                    with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
+                        build(build_pattern(name))
+                    self.assertEqual(cm.exception.code, 2)  # 反例（1）と取り違えない
+                else:
+                    q, _ = build(build_pattern(name))
+                    self.assertIn(f"module {MODULE}", q)
+                    self.assertIn(f"module {LOOP_MODULE}", q)
+
+    def test_action_and_val_names_are_unique_in_every_pattern(self):
+        import re
+        for name in PATTERNS:
+            if name in ("a12_states_empty", "b11_requires_agg_typo", "b14_inv_agg_typo"):
+                continue
+            with self.subTest(name):
+                q = build(build_pattern(name))[0].split(f"module {LOOP_MODULE}")[0]
+                defs = re.findall(r"^  (?:action|val|var|temporal) (\w+)", q, re.M)
+                self.assertEqual(len(defs), len(set(defs)), [d for d in defs if defs.count(d) > 1])
+
+    # --- 集約の中の壊れ
+    def test_transition_from_or_to_not_in_states(self):
+        self.assertWarns("a01_from_typo", "Order", "from: PLACD", "states にありません")
+        self.assertWarns("a02_to_typo", "Order", "to: PIAD", "states にありません")
+
+    def test_transition_without_from_or_to(self):
+        self.assertWarns("a06_missing_from", "via: PayOrder", "from がありません")
+        self.assertWarns("a07_missing_to", "via: PayOrder", "to がありません")
+
+    def test_transition_via_that_no_command_issues(self):
+        # 遷移の via の綴り違い: 遷移は起きず、相手の CMD は「状態を変えずに EVT だけ」になる
+        self.assertWarns("a03_via_typo", "via: PayOdrer", "Order の CMD PayOrder")
+
+    def test_command_aimed_at_unknown_aggregate(self):
+        self.assertWarns("a09_scenario_agg_typo", "Ordr.PayOrder", "aggregates[] にありません")
+        self.assertWarns("b02_policy_agg_typo", "Stok.Ship", "aggregates[] にありません")
+
+    def test_missing_agg_is_filled_from_the_transition_owner(self):
+        # agg の無い POLICY は `_.Ship` という別のメッセージになり、scenario の Stock.Ship が
+        # 「利用者がいつでも出せる操作」に化けて、支払い前に出荷できる偽の反例が出ていた
+        for name, who in (("b04_policy_no_agg", "POLICY「ShipOnPaid」"), ("a10_scenario_no_agg", "シナリオ「客が支払う」")):
+            with self.subTest(name):
+                q, gen = build(build_pattern(name))
+                self.assertNotIn('"_.', q)
+                self.assertTrue(any(who in w and "と見なしました" in w for w in gen.m.warnings), gen.m.warnings)
+        q, gen = build(build_pattern("b04_policy_no_agg"))
+        self.assertFalse(any("システムが出荷する" in d for d in gen.issue_desc.values()))  # POLICY 駆動のまま
+        self.assertEqual(q, build(build_pattern("a00_base"))[0])  # agg を書いたモデルと同じものになる
+
+    def test_missing_agg_is_not_guessed_when_ambiguous_or_ownerless(self):
+        m = build_pattern("a00_base")
+        m["aggregates"][0]["transitions"].append({"from": "PAID", "to": "PAID", "via": "Ship"})  # Order にも Ship
+        del m["policies"][1]["agg"]
+        ws = build(m)[1].m.warnings
+        self.assertTrue(any("決められません" in w and "Order / Stock" in w for w in ws), ws)
+        # 集約を持たない CMD（通知など）は正当なので、何も言わない
+        m = build_pattern("a00_base")
+        m["scenarios"].append({"name": "係が知らせる", "ctx": "o", "actor": "U", "cmd": "Notify", "evt": "Notified"})
+        self.assertEqual(build(m)[1].m.warnings, [])
+
+    def test_command_without_transition_alone_is_legitimate(self):
+        # 属性だけ変える CMD は遷移を持たない。遷移の書き漏れとは区別できないので警告しない
+        # （届かなくなった状態は到達確認が「空振り」として知らせる）
+        self.assertEqual(warnings_of("a04_cmd_without_transition"), [])
+
+    def test_duplicate_aggregate(self):
+        self.assertWarns("a11_dup_agg", "集約 Order が 2 回")
+
+    def test_initial_state_guess_is_reported_for_watched_aggregates_only(self):
+        self.assertWarns("a15_initial_state_guess", "Stock", "初期状態を states の先頭 RESERVED")
+        m = build_pattern("a15_initial_state_guess")
+        m["invariants"] = []
+        self.assertFalse(any("初期状態" in w for w in build(m)[1].m.warnings))  # 検査の条件に出てこなければ黙る
+
+    # --- 集約のあいだの壊れ
+    def test_policy_trigger_that_nobody_emits(self):
+        self.assertWarns("b01_trigger_never_emitted", "ShipOnPaid", "OrderPayed", "発火しない")
+        self.assertWarns("b12_all_mode_missing_event", "ShipOnPaid", "Ghost", "発火しない")
+
+    def test_duplicate_policy_names_become_separate_policies(self):
+        # 同名だと Quint の定義が衝突して「TLC の実行に失敗」になっていた
+        q, gen = build(build_pattern("b07_dup_policy_name"))
+        self.assertEqual(q.split(f"module {LOOP_MODULE}")[0].count("  action fire_ShipOnPaid"), 2)
+        self.assertIn("action fire_ShipOnPaid_2 ", q)
+        self.assertIn('pend.contains("ShipOnPaid#2")', q)
+        self.assertTrue(any("ShipOnPaid が 2 つ" in w for w in gen.m.warnings))
+
+    def test_unnamed_policy(self):
+        q, _ = build(build_pattern("b08_policy_no_name"))
+        self.assertIn("action fire_P1 ", q)
+
+    def test_condition_state_not_in_states(self):
+        self.assertWarns("b10_requires_state_typo", "Stock.Ship の requires", "PIAD")
+        self.assertWarns("b13_inv_state_typo", "不変条件 NoShipWithoutPay", "SHIPED")
+        self.assertWarns("b20_brs_to_typo", "to: PIAD", "遷移先にありません")
+
+    def test_names_differing_only_in_symbols_do_not_collide(self):
+        from dml_to_quint import Gen, Model
+        gen = Gen(Model({}))
+        for _ in range(3):
+            gen.action("deliver_A_B", [], {})  # Order-A.B と Order_A.B のように、同じ識別子になる名前
+        self.assertEqual(gen.sys_actions, ["deliver_A_B", "deliver_A_B_2", "deliver_A_B_3"])
+        self.assertEqual(len(set(gen.enabled)), 3)
+
+    def test_model_without_any_action_still_assigns_every_variable(self):
+        q, _ = build(build_pattern("c02_no_scenarios"))
+        self.assertIn("st_Order' = st_Order", q.split("action step")[1].split("}")[0])
 
 
 TLC_VIOLATION = """Error: Invariant q_inv is violated.
@@ -335,6 +471,37 @@ class ParseTlcTest(unittest.TestCase):
             r = parse_tlc(f"Progress({shallow}) at x: 1 states generated, 1 distinct states found", True, 1.0)
             self.assertIsNone(r.explored_steps)
             self.assertIn("判定なし", verdict("safety", r))
+
+    def trace(self, *states):
+        r = parse_tlc("", False, 1.0)
+        r.status, r.trace = "violation", [(None if i == 0 else "stepLive", st) for i, st in enumerate(states)]
+        return r
+
+    def test_steps_on_the_scheduler_are_described_from_state_differences(self):
+        # 指摘: stepLive の反例は個々のアクション名が出ず、「配送待ちの出し入れ・発火の記録のみ」としか出なかった
+        _, gen = build(model())
+        s = lambda order, inbox="{}", pend="{}", emitted="{}": {  # noqa: E731
+            "st_Order": f'"{order}"', "st_Stock": '"NONE"', "inbox": inbox, "pend": pend, "emitted": emitted}
+        r = self.trace(
+            s("NONE"),
+            s("NONE", inbox='{"Order.PlaceOrder"}'),
+            s("PLACED", pend='{"ReserveOnPlaced"}', emitted='{"OrderPlaced"}'),
+            s("PLACED", inbox='{"Stock.Reserve"}', emitted='{"OrderPlaced"}'),
+            s("PLACED", emitted='{"OrderPlaced"}'),
+        )
+        text = describe_trace(r, gen)
+        self.assertIn("U が「注文する」（Order.PlaceOrder）を出す", text[0])
+        self.assertIn("Order.PlaceOrder を配送（OrderPlaced）", text[1])
+        self.assertIn("Order: NONE → PLACED", text[2])
+        self.assertIn("自動処理 ReserveOnPlaced が発火 → Stock.Reserve を送る", "\n".join(text))
+        self.assertIn("Stock.Reserve を拒否", text[-1])
+        self.assertNotIn("記録のみ", "\n".join(text))
+
+    def test_all_mode_policy_tokens_are_shown_by_policy_name(self):
+        _, gen = build(model())
+        a = {"inbox": "{}", "pend": '{"Join@A", "Join@B"}', "emitted": "{}"}
+        b = {"inbox": '{"Stock.Reserve"}', "pend": "{}", "emitted": "{}"}
+        self.assertIn("自動処理 Join が発火 → Stock.Reserve を送る", describe_trace(self.trace(a, b), gen)[0])
 
     def test_report_names_broken_invariant(self):
         invs = [{"name": "NoCancelledReserved", "kind": "safety",
@@ -433,10 +600,13 @@ class ProcessHandlingTest(unittest.TestCase):
 
     LIVE = [{"name": "L", "kind": "liveness", "when": {"agg": "Order", "in": ["PLACED"]},
              "eventually": {"agg": "Stock", "in": ["RESERVED"]}}]
-    DONE = 'echo "Model checking completed. No error has been found."\n'
+    # 到達確認は「届く」（= unreach_* が破れる）、ほかは「網羅して違反なし」と答える偽の quint
+    DONE = ('[[ "$*" == *unreach_* ]] && { echo "Error: Invariant q_inv is violated."; exit 1; }\n'
+            'echo "Model checking completed. No error has been found."\n')
 
     def run_check(self, body: str, duplicates: bool = False, invariants=None, **kw) -> tuple[int, str, list[str]]:
         log = self.d / "calls"
+        log.unlink(missing_ok=True)
         exe = fake_quint(self.d, f'echo "$@" >> {log}\n' + body)
         _, gen = build(model(invariants=self.LIVE if invariants is None else invariants), duplicates)
         buf = io.StringIO()
@@ -463,6 +633,39 @@ class ProcessHandlingTest(unittest.TestCase):
         safety = [{"name": "S", "kind": "safety", "never": [{"agg": "Order", "in": ["CANCELLED"]}]}]
         _, out, _ = self.run_check(self.DONE, duplicates=True, invariants=safety)
         self.assertNotIn("未検査", out)
+
+    def test_check_idle_invariant_is_not_reported_as_clean(self):
+        # 指摘: 条件に届かない（空振り）不変条件があっても終了コード 0 だった
+        rc, out, _ = self.run_check('echo "Model checking completed. No error has been found."\n')
+        self.assertEqual(rc, EXIT_INCOMPLETE)
+        self.assertIn("空振り", out)
+
+    def test_check_looks_for_endless_automation_when_liveness_exists(self):
+        rc, out, calls = self.run_check(self.DONE)
+        loop = [c for c in calls if "--invariant=noSysLoop" in c]
+        self.assertEqual(len(loop), 1)
+        self.assertIn(f"--main={LOOP_MODULE}", loop[0])
+        self.assertIn("--step=stepLoop", loop[0])
+        self.assertIn("止まらない自動処理: なし", out)
+        # liveness が無ければ（または --duplicates なら）静止検査をしないので、輪も探さない
+        safety = [{"name": "S", "kind": "safety", "never": [{"agg": "Order", "in": ["CANCELLED"]}]}]
+        self.assertEqual([c for c in self.run_check(self.DONE, invariants=safety)[2] if "noSysLoop" in c], [])
+        self.assertEqual([c for c in self.run_check(self.DONE, duplicates=True)[2] if "noSysLoop" in c], [])
+
+    def test_endless_automation_makes_the_result_incomplete(self):
+        body = ('[[ "$*" == *noSysLoop* ]] && { echo "Error: Invariant q_inv is violated."; exit 1; }\n' + self.DONE)
+        rc, out, _ = self.run_check(body)
+        self.assertEqual(rc, EXIT_INCOMPLETE)
+        self.assertIn("止まらない自動処理: あり", out)
+        self.assertIn("この経路を確かめていない", out)
+
+    def test_each_run_uses_its_own_apalache_port(self):
+        # 指摘: 既定のポート 8822 を奪い合い、検査を 2 つ同時に走らせると片方が「TLC の実行に失敗」になっていた
+        import re
+        ports = {re.search(r"--server-endpoint=localhost:(\d+)", " ".join(verify_cmd(["quint"], self.qnt, "i", "step")[0])).group(1)
+                 for _ in range(5)}
+        self.assertGreater(len(ports), 1)
+        self.assertNotIn("8822", ports)
 
     def test_check_timeout_is_not_reported_as_clean(self):
         # 指摘: 打ち切りでも終了コード 0 で、呼び出し側から「網羅して違反なし」と区別できなかった
@@ -538,6 +741,18 @@ class QuintIntegrationTest(unittest.TestCase):
                  # Rust 評価器は初回に GitHub から取得するので、取得の要らない TypeScript 評価器で回す
                  f"--backend={os.environ.get('QUINT_BACKEND', 'typescript')}"], capture_output=True, text=True)
             return r.returncode
+
+    def test_every_broken_pattern_still_typechecks(self):
+        # 壊れたモデルでも、生成物が Quint として通らなければ「TLC の実行に失敗」としか言えない
+        with tempfile.TemporaryDirectory() as d:
+            for name in PATTERNS:
+                if name in ("a12_states_empty", "b11_requires_agg_typo", "b14_inv_agg_typo"):
+                    continue  # 条件の集約が無い → 変換の時点で断る
+                with self.subTest(name):
+                    f = Path(d) / f"{name}.qnt"
+                    f.write_text(generate(build_pattern(name)), encoding="utf-8")
+                    tc = subprocess.run([os.environ["QUINT_BIN"], "typecheck", str(f)], capture_output=True, text=True)
+                    self.assertEqual(tc.returncode, 0, (tc.stdout + tc.stderr)[-1500:])  # 2 つのモジュールとも
 
     def test_true_invariant_holds_and_false_one_is_violated(self):
         # PLACED になる前に RESERVED にはなれない（Reserve は OrderPlaced が起点）→ 成り立つ
