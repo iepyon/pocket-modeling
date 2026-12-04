@@ -9,7 +9,7 @@
 ## 抽出条件
 
 ```bash
-python3 scripts/dmlctl.py view <session>.dml.yaml --view=bc-language
+python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py view docs/eventstorming/<session>.dml.yaml --view=bc-language
 ```
 
 全 BC の `lang` 辞書（カテゴリ別 EN→JP 対応）を `langs` に、各 BC の文脈（`label_ja` / `type` / `external` /

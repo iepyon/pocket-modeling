@@ -62,9 +62,9 @@ DML 品質チェックは **2 段階**で行い、`invariants[]` があるとき
 実行例：
 
 ```bash
-python3 scripts/dmlctl.py check docs/eventstorming/<session>.dml.yaml --all         # 全観点を一括
-python3 scripts/dmlctl.py check docs/eventstorming/<session>.dml.yaml --check=orphan_agg  # 個別観点
-python3 scripts/dmlctl.py checks  # 観点名の一覧
+python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py check docs/eventstorming/<session>.dml.yaml --all         # 全観点を一括
+python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py check docs/eventstorming/<session>.dml.yaml --check=orphan_agg  # 個別観点
+python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py checks  # 観点名の一覧
 ```
 
 個別チェックは JSON で `{ "check": ..., "count": N, "findings": [...] }` を stdout に出す。
@@ -88,6 +88,26 @@ exit code は `severity: error` が 0 件＝0、1 件以上＝1（`warn` のみ�
 | `checks/causal-chain-completeness.md` | フローの因果連鎖の途切れ | `--view=flow-causality [--id=<flow-id>]` |
 | `checks/decision-rationale-clarity.md` | 意思決定の why/why_not の明瞭さ | `--view=decisions` |
 
+コマンドはすべて**リポジトリのルートから** `python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py ...` で、
+オプションは `--ctx=<bc>` のように `=` でつなぐ形で書く（各 .md の例もこの形）。
+
+### 判定語と重大度（error / warn / info）の対応
+
+各 .md の出力は観点ごとに判定語が違う。集計・報告ではこの表で重大度にそろえる。判定はフロー／集約／決定の単位、
+重大度は指摘 1 件ごとの単位なので、1 件ずつの重さは判定語より細かく付けてよい（体裁や補強の提案だけなら `info`）。
+
+| 観点 | 問題なし | warn | error |
+|---|---|---|---|
+| scenario-rules-quality / agg-purpose-quality | `ok` | `needs-revision` | `critical` |
+| saga-completeness | `complete` | `open-ended` | `broken` |
+| causal-chain-completeness | `complete` | `gap` | `broken` |
+| decision-rationale-clarity | `clear` | `vague` | `incomplete`（判断の跡がたどれない。affects の粒度不足だけなら warn） |
+| bc-vocabulary-consistency | — | 同じ BC の中のゆれ・BC をまたぐ同じ概念の呼び分け（意図の記載なし）・`relation` | — （完全一致の衝突は構造チェック `bc_vocabulary_collision` が error で拾う）。`naming` は info〜warn |
+
+**出力の形**: 既定は各 .md の JSON。人（ユーザー・ファシリテーター）が日本語の報告を求めたときは、
+「重大度（error / warn / info）＋ DML のパス（例 `aggregates[name=Copy].constraints[1]`）＋ 何が問題か ＋ 直し方」
+を 1 件ずつ並べた日本語の報告でよい（JSON と併記しても、JSON の代わりでもよい）。どちらでも、判定語は上の表で重大度に読み替える。
+
 ---
 
 ## 標準フロー（書き出し後に必ず実行）
@@ -106,7 +126,8 @@ Agent(
    <session>.dml.yaml --view=scenarios` を Bash で実行し、scenarios[] スライスを得る
 2. `.claude/skills/eventstorming-facilitator/references/checks/scenario-rules-quality.md` を Read
 3. 同 .md の「LLM へのプロンプト」と「出力フォーマット」に従って、上記 1 のスライスを評価
-4. 出力フォーマットに沿った JSON で所見を返す
+4. 出力フォーマットに沿った JSON で所見を返す（日本語の報告を求められたら、重大度＋DML のパスの形でもよい。
+   §判定語と重大度の対応）
 """
 )
 ```
@@ -152,8 +173,9 @@ Agent(
 
 4. **所見への対応**：
    - `verdict: ok` / `complete` / `clear` — 何もしない
-   - `needs-revision` / `gap` / `vague` — 該当 DML 要素を `dmlctl set/add/remove` で修正
-   - `critical` / `broken` / `incomplete` — チャットにホットスポット候補として列挙し、ユーザーに 1 問 1 答で確認
+   - `needs-revision` / `gap` / `open-ended` / `vague`（= warn） — 該当 DML 要素を `dmlctl set/add/remove` で修正。
+     業務の事実や選び方が要るものは修正せず `questions[]` へ
+   - `critical` / `broken` / `incomplete`（= error） — チャットにホットスポット候補として列挙し、ユーザーに 1 問 1 答で確認
 
 ホットスポットの提示フォーマット例：
 
@@ -179,7 +201,7 @@ Agent(
 3. **questions[] への昇格** — 業務判断が必要な所見は `questions[]` に open で追加する：
 
 ```bash
-python3 scripts/dmlctl.py add <session>.dml.yaml --to=questions \
+python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py add <session>.dml.yaml --to=questions \
   --item='{id: Q13, topic: "<業務的に未解決な事項>", why: "<決まると何が変わるか>", status: open}'
 ```
 

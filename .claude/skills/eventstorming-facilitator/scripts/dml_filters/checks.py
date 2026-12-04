@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -1972,6 +1973,21 @@ def context_relation_symmetry(model: dict) -> list[Finding]:
             writers_fw = {w for w, _, _ in by}
             writers_rv = {w for w, _, _ in reverse}
             # 双方向（どちらも両向きを書いている）は正当。食い違いは「A は A→B だけ、B は B→A だけ」
+            symmetric = {"Partnership", "Shared-Kernel", "Separate-Ways"}
+            all_rels = {e.get("rel") for _, _, e in by + reverse if e.get("rel")}
+            if (writers_fw & writers_rv) and not (all_rels & symmetric):
+                # どちらの BC も相手を上流にも下流にも書いている（互いに up を持ち合う）。S4-F12
+                seen.add(key)
+                findings.append(Finding(
+                    kind="context_relation_symmetry", severity="warn", path=by[0][1],
+                    message=(
+                        f"BC '{u}' と '{d}' が互いを上流にも下流にも書いています（双方向の依存）。"
+                        "playbook §9: 対等に合わせ合うなら rel: Partnership、そうでなければ「どちらの都合に合わせるか」で"
+                        "1 本の上流・下流にそろえ、逆向きの流れは note に書く"
+                    ),
+                    slice={"pair": [u, d], "writers": sorted(writers_fw | writers_rv)},
+                ))
+                continue
             if not (writers_fw & writers_rv):
                 seen.add(key)
                 findings.append(Finding(
@@ -2202,6 +2218,56 @@ def lang_ctx_mismatch(model: dict) -> list[Finding]:
     return findings
 
 
+_OPEN_MARK = re.compile(r"\[\?\]|［[?？]］|仮決め|仮置き|AI が仮")
+_Q_REF = re.compile(r"\b([Qq]-?\d+)\b")
+
+
+def prose_open_marker(model: dict) -> list[Finding]:
+    """フェーズ 6（棚卸し）以降に、散文に「[?]」「仮決め」などの未確定の印が残っていないかを検査する（S4-F14）。
+
+    決定（decisions[]）が確定しても、narratives の prose や集約の purpose / background に書いた
+    「[?]」「AI が仮決め」は自動では消えない。棚卸しの散文の見直し漏れを warn で知らせる。
+    対象: narratives[].title / prose、aggregates[].purpose / background、contexts[].description / note"""
+    session = model.get("session") if isinstance(model.get("session"), dict) else {}
+    idx = phase_index(session.get("phase"))
+    if idx is None or idx < (phase_index("6") or 0):
+        return []
+    findings: list[Finding] = []
+    q_status = {
+        str(q.get("id")): q.get("status") for q in model.get("questions") or [] if isinstance(q, dict) and q.get("id")
+    }
+    targets = [("narratives", ("title", "prose")), ("aggregates", ("purpose", "background")),
+               ("contexts", ("description", "note"))]
+    for top, keys in targets:
+        for i, el in enumerate(model.get(top) or []):
+            if not isinstance(el, dict):
+                continue
+            for k in keys:
+                text = el.get(k)
+                if not isinstance(text, str):
+                    continue
+                m = _OPEN_MARK.search(text)
+                if not m:
+                    continue
+                # 近くでまだ open の質問を指していれば、未決として正しく残っている（指摘しない）
+                near = text[max(0, m.start() - 40): m.end() + 40]
+                refs = [r for r in _Q_REF.findall(near) if r in q_status]
+                if any(q_status[r] != "closed" for r in refs):
+                    continue
+                start = max(0, m.start() - 20)
+                findings.append(Finding(
+                    kind="prose_open_marker", severity="warn", path=f"{top}[{i}].{k}",
+                    message=(
+                        f"{top}[{el.get('id') or el.get('name') or i}].{k} に未確定の印「{m.group(0)}」が残っています"
+                        f"（…{text[start:m.end() + 20].strip()}…）。決まったなら散文を決定に合わせて書き直す。"
+                        + (f"指している {', '.join(refs)} は closed です" if refs else
+                           "未決なら questions[] に起票し、印の近くに id（例: Q3）を書く")
+                    ),
+                    slice={"marker": m.group(0)},
+                ))
+    return findings
+
+
 CHECKS: dict[str, Callable[[dict], list[Finding]]] = {
     "orphan_agg": orphan_agg,
     "dangling_cmd": dangling_cmd,
@@ -2237,6 +2303,7 @@ CHECKS: dict[str, Callable[[dict], list[Finding]]] = {
     "phase_drift": phase_drift,
     "context_relation_symmetry": context_relation_symmetry,
     "happy_path_truncated": happy_path_truncated,
+    "prose_open_marker": prose_open_marker,
     "alt_narrative_without_via": alt_narrative_without_via,
     "lang_ctx_mismatch": lang_ctx_mismatch,
 }

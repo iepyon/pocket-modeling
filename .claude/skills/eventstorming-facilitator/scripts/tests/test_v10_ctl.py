@@ -120,10 +120,21 @@ class ContextRelationSymmetryTest(unittest.TestCase):
         self.assertEqual([x.severity for x in f], ["warn"])
         self.assertIn("食い違って", f[0].message)
 
-    def test_bidirectional_written_by_both_is_fine(self):
+    def test_mutual_up_without_rel_warns(self):
+        # 互いに up を持ち合う双方向の依存は、Partnership でなければ注意する（S4-F12, playbook §9）
         m = {"contexts": [
             {"name": "a", "dn": [{"ctx": "b"}], "up": [{"ctx": "b"}]},
             {"name": "b", "dn": [{"ctx": "a"}], "up": [{"ctx": "a"}]},
+        ]}
+        f = C.context_relation_symmetry(m)
+        self.assertEqual(len(f), 1)
+        self.assertEqual(f[0].severity, "warn")
+        self.assertIn("双方向の依存", f[0].message)
+
+    def test_bidirectional_partnership_is_fine(self):
+        m = {"contexts": [
+            {"name": "a", "dn": [{"ctx": "b", "rel": "Partnership"}], "up": [{"ctx": "b", "rel": "Partnership"}]},
+            {"name": "b", "dn": [{"ctx": "a", "rel": "Partnership"}], "up": [{"ctx": "a", "rel": "Partnership"}]},
         ]}
         self.assertEqual(C.context_relation_symmetry(m), [])
 
@@ -811,6 +822,32 @@ class GrillPendingFullTextTest(unittest.TestCase):
             with redirect_stdout(buf):
                 grill_pending.main([str(root), "--width=10"])
             self.assertIn("（全 300 字", buf.getvalue())
+
+
+class ProseOpenMarkerTest(unittest.TestCase):
+    """S4-F14: フェーズ 6 以降に散文へ残った「[?]」「仮決め」を知らせる（open の質問を指すものは除く）。"""
+
+    def model(self, phase="6", status="closed") -> dict:
+        return {
+            "session": {"phase": phase},
+            "questions": [{"id": "Q2", "topic": "t", "status": status}],
+            "narratives": [
+                {"id": "happy", "kind": "happy", "prose": "メールが出る（時刻は未確認 [?] Q2）"},
+                {"id": "alt", "kind": "alt", "prose": "期限は 7 日と AI が仮決めした"},
+            ],
+        }
+
+    def test_flags_after_phase6(self):
+        f = C.prose_open_marker(self.model())
+        self.assertEqual([x.path for x in f], ["narratives[0].prose", "narratives[1].prose"])
+        self.assertIn("Q2 は closed", f[0].message)
+
+    def test_open_question_reference_is_fine(self):
+        f = C.prose_open_marker(self.model(status="open"))
+        self.assertEqual([x.path for x in f], ["narratives[1].prose"])
+
+    def test_before_phase6_silent(self):
+        self.assertEqual(C.prose_open_marker(self.model(phase="5")), [])
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
 ## 抽出条件
 
 ```bash
-python3 scripts/dmlctl.py view <session>.dml.yaml --view=flow-causality [--id <flow-id>]
+python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py view docs/eventstorming/<session>.dml.yaml --view=flow-causality [--id=<flow-id>]
 ```
 
 各 step の `kind`（scenario / policy / scenario-ref / unresolved）/ `ctx` / `cmd` / `evt` / `trg` を含む。

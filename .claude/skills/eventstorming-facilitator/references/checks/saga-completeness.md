@@ -5,7 +5,7 @@ EVENTUAL-TX（POLICY 連鎖）の **Saga が業務的に完結しているか** 
 ## 抽出条件
 
 ```bash
-python3 scripts/dmlctl.py view <session>.dml.yaml --view=flow-causality
+python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py view docs/eventstorming/<session>.dml.yaml --view=flow-causality
 ```
 
 すべての `narratives[]`（entry 付き）から派生する各フローと、各ステップに紐づく scenarios/policies の cmd/evt/trg/ctx を抽出したスライスを取得。
