@@ -7,7 +7,7 @@
 使い方:
     python3 scripts/dml_to_quint.py <file.dml.yaml> [--out <file.qnt>] [--duplicates]
     python3 scripts/dml_to_quint.py <file.dml.yaml> --check [--timeout S] [--reach-timeout S] [--no-reach]
-                                                           [--first] [--json <file>]
+                                                           [--first] [--no-slice] [--json <file>]
     python3 scripts/dml_to_quint.py <file.dml.yaml> --run [--backend auto|rust|typescript] [--max-steps N] [--max-samples N]
     python3 scripts/dml_to_quint.py <file.dml.yaml> --verify [--verify-steps N]
 
@@ -19,9 +19,12 @@
         状態が多くて --timeout 秒で終わらないときは打ち切り、TLC が探索し終えた深さを
         「N 手までのすべての経路で違反なし」として報告し、状態を膨らませている要因と減らす手がかりを出す。
         反例は手順と状態の変化に要約し、拒否の手には満たされなかった前提（どの集約がどの状態でなかったか）を添える。
+        不変条件ごとに、影響しうる部分だけを残した写しで検査する（下の「不変条件ごとの切り出し」。--no-slice で切る）。
         結果の要約を <出力先>/<session>.check.json（既定 dist/verify/、--json で変更）に書く:
           {"checked_at", "overall": verified|bounded|counterexample|incomplete|error, "summary",
-           "invariants": [{"name", "kind": safety|liveness, "result": ok|violated|bounded|unreached|unchecked, "detail"}]}
+           "invariants": [{"name", "kind": safety|liveness, "result": ok|violated|bounded|unreached|unchecked, "detail",
+                           "slice": {"text", "aggregates", "dropped_aggregates", "scenarios", "policies", "counts"}}],
+           "slicing": true|false}
 --run   は `quint run`（ランダムシミュレーション）。網羅しないので「違反なし」は保証ではない。
         --backend=auto（既定）は Rust 評価器を使い、取得できないとき（GitHub に届かない環境）は
         TypeScript 評価器に切り替える。
@@ -147,6 +150,38 @@
   ための作り物が真実源に入る）。変換は「requires が他の集約の途中状態（自動処理だけが出入りする状態）を
   除いている」ときに ⚠ で知らせる。代わりの書き方: requires を足さずに、取り合いを見たい集約に
   instances: 2 を書いて検査する（下）。または反例を既知の競合として questions[] に残す
+
+## 不変条件ごとの切り出し（cone of influence。--check の既定。--no-slice で切る）
+
+不変条件ごとに、その条件が読む集約の状態から「影響しうるもの」を閉包でたどり、残りを外した写し
+（`<出力先>/<session>.slice<k>.qnt`）で TLC にかける。同じ範囲になった不変条件は 1 回の TLC にまとめる。
+範囲は「切り出し: 集約 3/5・シナリオ 9/15・POLICY 6/14（うちタイマー 2/7）」と出し、check.json の
+invariants[].slice に残す。全体が関係するときは元の .qnt をそのまま使う。
+- 閉包は生成したアクションの上でとる（DML の上で推測しない）。原子 = 集約の状態変数（件ごと）・配送待ちの
+  メッセージ・発火待ちの札・覚える EVT・autoRan の札。関係する原子を書くアクションは関係し、そのガードが
+  読む原子も関係する。したがって requires / brs[].requires / every / none の集約、next の発行条件の EVT を
+  出す配送、POLICY の起点の EVT（trg / trgs）を出す配送、タイマーを取り消す cancel_on の EVT を出す配送、
+  メッセージを送る POLICY・人の操作、拒否（メッセージを取り除く）がすべて入る。代入は定数だけなので、
+  ガード以外から値が流れ込むことはない。人でない actor の吸収されたシナリオは POLICY のメッセージの前提として入る
+- 外すと、残したアクションの代入からも外した原子（誰も読まない EVT・外した POLICY の札）を除く。
+  状態変数の宣言・性質の val は全部残す（外した集約は初期値のまま）。アクション名は切り出す前と同じで、
+  反例には残したアクションだけが出る
+- safety・到達確認（step）: step は優先順位の無い選択なので、関係する原子の上の振る舞いは切り出す前と同じ
+  （標準的な cone of influence。判定は変わらない）
+- liveness（stepLive / stepInstant）: 優先スケジューラと静止の判定はシステム側のアクションすべてに依る。
+  外した部分は関係する原子を変えず、関係するアクションを有効・無効にもしないので、外した部分が有限回で
+  尽きるなら、同じ関係する手順をたどれ、静止状態で見る関係する原子の値も同じ（外した人でない actor の
+  自発操作・即時の配送が優先されても、先に済ませれば同じ）。そこで「外すシステム側のアクションだけで
+  回り続けうる輪」（引き金のメッセージ・札を戻し合う関係の輪。静的な過大見積もり、repeat のタイマーは
+  輪と見なす）があれば、その輪と輪に影響する部分も残す（cyclic_actions）。人でない actor の自発操作が
+  関係するときは、それを数え直す人の操作（autoRan）をすべて残す（保守的）
+- 止まらない自動処理の検査（stepLoop）は、liveness の不変条件すべての切り出しの和（閉じている）で行う。
+  外した部分には輪が無い（上の規則）ので、輪の有無は切り出す前と同じ
+- 壊れたモデルのパターン（tests/broken_models.py）すべてで、切り出しの有無で判定が同じことを TLC で確かめている
+  （test_dml_to_quint_slice.py）
+- 制約: 依存は集約の状態単位なので、関係する集約の操作・タイマーはすべて残る。next の発行条件で別の集約の
+  EVT を待つシナリオがあると、その集約も丸ごと入る（S2 では 5 集約すべてが残り、外せたのは通知だけの
+  POLICY など 4 個）
 
 ## 多重の集約（aggregates[].instances: N、N = 1〜3）
 
@@ -883,9 +918,71 @@ class Model:
             self.warnings.append(msg)
 
 
+_LIT = r'"((?:[^"\\]|\\.)*)"'  # Quint の文字列リテラル（qstr の逆）
+
+
+def _unq(x: str) -> str:
+    return re.sub(r"\\(.)", r"\1", x)
+
+
+def guard_atoms(guards: list[str]) -> set[tuple[str, str]]:
+    """ガードが読む原子: ("st", 状態変数) と (集合変数, 要素)。生成するガードの形（`st_X == "S"`・
+    `inbox.contains("m")` など）だけを読む（自前の生成物なので網羅できる）。"""
+    out: set[tuple[str, str]] = set()
+    for g in guards:
+        out |= {("st", v) for v in re.findall(r'\b(st_\w+) == "', g)}
+        out |= {(k, _unq(x)) for k, x in re.findall(r'\b(emitted|inbox|pend|autoRan)\.contains\(' + _LIT + r"\)", g)}
+    return out
+
+
+def write_atoms(assigns: dict[str, str], guards: list[str]) -> set[tuple[str, str]]:
+    """代入が書く原子。状態変数はガードで同じ値と決まっている（自己遷移）なら書かない扱い。
+    集合変数は union / exclude の要素ごと。`Set()`（autoRan の数え直し）は (変数, "*") = すべての要素。"""
+    out: set[tuple[str, str]] = set()
+    for v, e in assigns.items():
+        if v.startswith("st_"):
+            if f"{v} == {e}" not in guards:
+                out.add(("st", v))
+        elif e == "Set()":
+            out.add((v, "*"))
+        else:
+            out |= {(v, _unq(x)) for x in re.findall(_LIT, e)}
+    return out
+
+
+def rearm_atoms(guards: list[str], assigns: dict[str, str]) -> tuple[set, set, set, set]:
+    """集合変数の原子の向き: (肯定で読む, 否定で読む（not(X.contains)）, 足す, 取り除く)。
+    止まらない自動処理の有無を静的に見積もる（Slicer の liveness 用）のに使う。"""
+    neg: set[tuple[str, str]] = set()
+    pos: set[tuple[str, str]] = set()
+    for g in guards:
+        n = {(k, _unq(x)) for k, x in re.findall(r'\bnot\((emitted|inbox|pend|autoRan)\.contains\(' + _LIT + r"\)\)", g)}
+        a = {(k, _unq(x)) for k, x in re.findall(r'\b(emitted|inbox|pend|autoRan)\.contains\(' + _LIT + r"\)", g)}
+        neg |= n
+        pos |= a - n
+    adds: set[tuple[str, str]] = set()
+    removes: set[tuple[str, str]] = set()
+    for v, e in assigns.items():
+        if v.startswith("st_"):
+            continue
+        if e == "Set()":
+            removes.add((v, "*"))
+        for op, body in re.findall(r'\.(union|exclude)\(Set\(((?:"(?:[^"\\]|\\.)*"|[\s,])*)\)\)', e):
+            (adds if op == "union" else removes).update((v, _unq(x)) for x in re.findall(_LIT, body))
+    return pos, neg, adds, removes
+
+
 class Gen:
-    def __init__(self, model: Model):
+    def __init__(self, model: Model, keep: set[str] | None = None, atoms: set[tuple[str, str]] | None = None):
+        """keep / atoms: 不変条件ごとの切り出し（cone of influence）。keep に無いアクションは書き出さず、
+        残すアクションの代入からも atoms に無い原子（誰も読まない EVT・札）を除く。None は切り出さない。"""
         self.m = model
+        self.keep = keep
+        self.atoms = atoms
+        self._names: set[str] = set()  # 書き出さないアクションも含めた名前（切り出しても名前が変わらない）
+        self.rw: dict[str, tuple[set, set]] = {}  # アクション名 → (読む原子, 書く原子)
+        self.rearm: dict[str, tuple[set, set, set, set]] = {}  # アクション名 → rearm_atoms
+        self.slice_info: dict | None = None  # 切り出したときの範囲（slice_summary）
         self.svars = [v for n in model.stateful for v in model.svars(n)]  # 多重の集約は件ごとの変数
         self.vars = self.svars + ["emitted", "inbox", "pend", "autoRan"]
         # sys: 配送・発火・タイマー / env: 人・外部の操作 / auto_step: 人でない自発操作（safety 用）/
@@ -936,9 +1033,14 @@ class Gen:
     def action(self, name: str, guards: list[str], assigns: dict[str, str], env: bool = False, desc: str = "",
                group: str | None = None, meta: dict | None = None) -> str:
         base, n = name, 1
-        while name in self.desc:  # 記号違いだけの名前が同じ識別子になったとき
+        while name in self._names:  # 記号違いだけの名前が同じ識別子になったとき
             n += 1
             name = f"{base}_{n}"
+        self._names.add(name)
+        self.rw[name] = (guard_atoms(guards), write_atoms(assigns, guards))
+        self.rearm[name] = rearm_atoms(guards, assigns)
+        if self.keep is not None and name not in self.keep:
+            return name  # 切り出しで落とした（不変条件に影響しない）
         self.groups[group or ("env" if env else "sys")].append(name)
         self.desc[name] = desc
         self.meta[name] = meta or {}
@@ -989,6 +1091,10 @@ class Gen:
     def cond(self, c: dict, tgt: tuple[str, int | None] | None = None) -> str:
         return self.allof(self.pred(c, tgt))
 
+    def live_atom(self, var: str, x: str) -> bool:
+        """切り出しで残す原子か（切り出さないときは常に真）。"""
+        return self.atoms is None or (var, x) in self.atoms
+
     def tag(self, x: str, i: int | None) -> str:
         """件の番号を付けた名前（メッセージ・札・覚える EVT）。"""
         return x if i is None else f"{x}/{i}"
@@ -1002,7 +1108,7 @@ class Gen:
         out: dict[str, str] = {}
         evts = uniq(evts)
         k = src[1] if src else None
-        tracked = [self.tag(e, k) for e in evts if e in m.tracked_evts]
+        tracked = [t for t in (self.tag(e, k) for e in evts if e in m.tracked_evts) if self.live_atom("emitted", t)]
         if tracked:
             out["emitted"] = f"emitted.union({qset(tracked)})"
         cancel: set[str] = set()
@@ -1017,6 +1123,8 @@ class Gen:
                     cancel.add(t)
         arm = {self.tag(t, k) if src and m.tok_corr.get(t) == src[0] else t
                for e in evts for t in m.pend_triggers.get(e, [])}
+        cancel = {t for t in cancel if self.live_atom("pend", t)}
+        arm = {t for t in arm if self.live_atom("pend", t)}
         pend = pend_base
         if cancel:
             pend = f"{pend}.exclude({qset(cancel)})"
@@ -1220,20 +1328,22 @@ class Gen:
         send = {"inbox": f"inbox.union({qset([inbox])})"}
         meta = {"kind": "issue", "msg": inbox, "scenario": sc.get("name")}
         if kind == "auto":
-            self.action(f"issue_{i}_{ident(sc['cmd'])}{suffix}", guards, send, desc=desc, group="auto_step", meta=meta)
+            names = [self.action(f"issue_{i}_{ident(sc['cmd'])}{suffix}", guards, send, desc=desc, group="auto_step",
+                                 meta=meta)]
             tag = self.tag(f"S{i}", k)
             live = guards + [f"not(autoRan.contains({qstr(tag)}))"]
             if self.accept[inbox] != "true":
                 live.append(self.accept[inbox])
-            self.action(f"auto_{i}_{ident(sc['cmd'])}{suffix}", live,
-                        {**send, "autoRan": f"autoRan.union({qset([tag])})"},
-                        desc=desc + "（人でない actor・いずれ必ず起きる扱い）", group="auto_live",
-                        meta={**meta, "kind": "auto"})
+            names.append(self.action(f"auto_{i}_{ident(sc['cmd'])}{suffix}", live,
+                                     {**send, "autoRan": f"autoRan.union({qset([tag])})"},
+                                     desc=desc + "（人でない actor・いずれ必ず起きる扱い）", group="auto_live",
+                                     meta={**meta, "kind": "auto"}))
         else:
             # 人の操作は liveness の「人の操作のあいだ」を区切る（autoRan を数え直す）
-            self.action(f"issue_{i}_{ident(sc['cmd'])}{suffix}", guards, {**send, "autoRan": "Set()"}, env=True,
-                        desc=desc, meta=meta)
-        self.issue_desc.setdefault(inbox, desc)
+            names = [self.action(f"issue_{i}_{ident(sc['cmd'])}{suffix}", guards, {**send, "autoRan": "Set()"},
+                                 env=True, desc=desc, meta=meta)]
+        if any(n in self.desc for n in names):  # 切り出しで落としたシナリオは数えない
+            self.issue_desc.setdefault(inbox, desc)
 
     def never_combos(self, conds: list[dict]) -> list[list[tuple[str, list[str]]]]:
         """safety の never → 同時に成り立ってはならない条件の組の一覧（どれか 1 組でも成り立てば違反）。
@@ -1273,7 +1383,8 @@ class Gen:
             return [([self.alts(when, (wagg, i))], self.pred(ev, (wagg, i))) for i in range(m.inst[wagg])]
         return [(self.pred(when), self.pred(ev))]
 
-    def build(self) -> str:
+    def build(self, loop: bool = True) -> str:
+        """loop: 止まらない自動処理の検査用の写し（DmlLoop）も書き出すか。"""
         m = self.m
         for msg in m.msgs:
             self.delivery(msg)
@@ -1330,7 +1441,10 @@ class Gen:
                 "",
             ]
 
-        out = ["// 自動生成: scripts/dml_to_quint.py（手で編集しない）", *head(MODULE, [], [])]
+        out = ["// 自動生成: scripts/dml_to_quint.py（手で編集しない）"]
+        if self.slice_info:
+            out.append(f"// {self.slice_info['text']}（不変条件に影響しないアクションを除いた写し）")
+        out += head(MODULE, [], [])
         # アクションが 1 つも無いモデルでも変数を代入する（Quint は代入の無い遷移を受け付けない）
         out += ["  action step = any {", *self.items(step_acts or [f"all {{ {unchanged} }}"]), "  }", ""]
         none = f"all {{ false, {unchanged} }}"
@@ -1413,6 +1527,8 @@ class Gen:
         out.append("  val allInvariants = " + ("and { " + ", ".join(safeties) + " }" if safeties else "true"))
         out.append("  val allQuiescent = " + ("and { " + ", ".join(quiets) + " }" if quiets else "true"))
         out += ["}", ""]
+        if not loop:
+            return "\n".join(out)
 
         # 止まらない自動処理（輪）の検査用の写し。trail は「最後の利用者操作のあと、システム側の遷移だけで
         # 通ってきた状態」。そこへ戻ってきたら、配送・発火だけで同じ状態を回り続けられる（静止しない）
@@ -1690,7 +1806,7 @@ def inbox_reasons(name: str | None, state: dict[str, str], gen: Gen) -> list[str
 
 
 def _tokens_of(evts: list[str], gen: Gen) -> set[str]:
-    return {t for e in evts for t in gen.m.pend_triggers.get(e, [])}
+    return {t for e in evts for t in gen.m.pend_triggers.get(e, []) if gen.live_atom("pend", t)}
 
 
 def explain(prev: dict[str, str], st: dict[str, str], gen: Gen) -> tuple[str, bool]:
@@ -1860,6 +1976,13 @@ def diagnose(gen: Gen) -> list[str]:
     ]
     if multi:
         lines.append("    - instances を 1 に戻す、または件数を要らない集約から外す（取り合いを見たい集約だけ 2 件にする）")
+    if gen.slice_info:  # 切り出した写しの打ち切り: 上の数はモデル全体のもの。残した範囲を出す
+        info = gen.slice_info
+        timers = [n for n in info["policies"] if n in {m.pol_names[i] for i in m.timers}]
+        lines[1:1] = [f"    {info['text']}",
+                      f"    残した集約: {'・'.join(info['aggregates']) or '—'}"
+                      + (f"（外した集約: {'・'.join(info['dropped_aggregates'])}）" if info["dropped_aggregates"] else ""),
+                      f"    残したタイマー: {'・'.join(timers) or 'なし'}"]
     return lines
 
 
@@ -1923,14 +2046,205 @@ def check_loop(quint: list[str], qnt: Path, gen: Gen, timeout: int) -> int:
     return 2
 
 
+# ---------------------------------------------------------------------------
+# 不変条件ごとの切り出し（cone of influence）
+# ---------------------------------------------------------------------------
+
+def cone(gen: Gen, universe: list[str], prop: set[tuple[str, str]]) -> tuple[set[str], set[tuple[str, str]]]:
+    """性質が読む原子 prop から、それに影響しうるアクションと原子を閉包で求める。
+
+    原子は状態変数 ("st", st_X) と集合変数の要素 ("inbox", メッセージ) / ("pend", 札) / ("emitted", EVT) /
+    ("autoRan", 札)。関係する原子を書くアクションは関係し、そのガードが読む原子も関係する（不動点まで）。
+    代入は定数（状態名・集合への要素の出し入れ）だけなので、ガード以外から値が流れ込むことはない。
+    ("autoRan", "*")（人の操作による数え直し）は autoRan のどの要素にも当たる。
+    """
+    rel = set(prop)
+    kept: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        kinds = {v for v, _ in rel}
+        for a in universe:
+            if a in kept:
+                continue
+            reads, writes = gen.rw[a]
+            if any(w in rel or (w[1] == "*" and w[0] in kinds) for w in writes):
+                kept.add(a)
+                rel |= reads
+                changed = True
+    return kept, rel
+
+
+def cyclic_actions(gen: Gen, acts: list[str]) -> set[str]:
+    """システム側のアクション acts のうち、acts だけで何度でも起き続けうるもの（静的な見積もり・過大）。
+
+    システム側のアクションは起きると自分の「引き金」を消費する（配送・拒否はメッセージを、発火は札を
+    取り除き、再満了 again は配送待ちにメッセージを入れ、自発操作は autoRan に札を入れる）。もう一度起きるには
+    引き金が戻る（メッセージ・札が足される / 取り除かれる）必要がある。「a が b の引き金を戻しうる」を辺に
+    した有向グラフで輪に乗るアクションを返す（引き金の無いアクションは自己ループと見なす）。輪が無ければ、
+    acts だけの経路はいずれ尽きる。
+    """
+    trig: dict[str, tuple[set, set]] = {}
+    for a in acts:
+        pos, neg, adds, removes = gen.rearm[a]
+        trig[a] = (pos & removes, neg & adds)
+    succ: dict[str, list[str]] = {a: [] for a in acts}
+    for a in acts:
+        _, _, adds, removes = gen.rearm[a]
+        for b in acts:
+            tp, tn = trig[b]
+            if (not tp and not tn) or adds & tp or removes & tn:
+                succ[a].append(b)
+    # 輪に乗る = 自分から自分へ戻れる
+    out: set[str] = set()
+    for a in acts:
+        stack, seen = list(succ[a]), set()
+        while stack:
+            x = stack.pop()
+            if x == a:
+                out.add(a)
+                break
+            if x not in seen:
+                seen.add(x)
+                stack += succ[x]
+    return out
+
+
+def slice_summary(gen: Gen, kept: set[str], rel: set[tuple[str, str]], universe: list[str]) -> dict:
+    """切り出した範囲（残した集約・シナリオ・POLICY）の数と 1 行の表示。gen は切り出す前のもの。"""
+    m = gen.m
+    stv = {v for k, v in rel if k == "st"}
+    aggs = [a for a in m.stateful if any(v in stv for v in m.svars(a))]
+    keys = set()
+    pols = set()
+    for a in kept:
+        mt = gen.meta.get(a) or {}
+        if mt.get("kind") in ("deliver", "reject") and mt.get("msg") in gen.inbox_info:
+            keys.add(gen.inbox_info[mt["msg"]][0].key)
+        if mt.get("kind") in ("fire", "again"):
+            pols.add(mt.get("policy"))
+    cmds = [sc for sc in m.scenarios if sc.get("cmd")]
+    scs = [sc.get("name") for sc in cmds if m.key(sc) in keys]
+    kept_pols = [n for n in m.pol_names if n in pols]
+    timers = [m.pol_names[i] for i in m.timers]
+    counts = {"aggregates": [len(aggs), len(m.stateful)], "scenarios": [len(scs), len(cmds)],
+              "policies": [len(kept_pols), len(m.policies)], "timers": [len([t for t in timers if t in pols]), len(timers)],
+              "actions": [len(kept), len(universe)]}
+    text = (f"切り出し: 集約 {len(aggs)}/{len(m.stateful)}・シナリオ {len(scs)}/{len(cmds)}・"
+            f"POLICY {len(kept_pols)}/{len(m.policies)}")
+    if timers:
+        text += f"（うちタイマー {counts['timers'][0]}/{len(timers)}）"
+    if len(kept) == len(universe):
+        text += " — 全体が関係する（切り出しなし）"
+    return {"text": text, "aggregates": aggs, "dropped_aggregates": [a for a in m.stateful if a not in aggs],
+            "scenarios": scs, "policies": kept_pols, "counts": counts}
+
+
+class Slicer:
+    """不変条件（・到達確認の条件・輪の検査）ごとに、影響しうる部分だけを残した .qnt を作る。
+
+    健全性（切り出しても判定が変わらない理由）:
+    - safety と到達確認（step）: step はアクションの単純な選択（優先順位なし）。落としたアクションは関係する
+      原子を書かないので、関係する原子の上の振る舞い（到達できる値の組）は切り出す前と同じ（標準的な
+      cone of influence）。落としたアクションが関係するアクションを有効・無効にすることもない（ガードは
+      関係する原子しか読まない）。拒否・タイマーの取り消し（cancel_on）・配送待ち・覚える EVT も原子として扱う
+    - liveness（stepLive / stepInstant）: 優先スケジューラなので、落とした部分（人でない actor の自発操作・
+      即時の配送）が有効なあいだは関係する部分が待たされうるが、落とした部分は関係する原子を変えないので、
+      それを先に済ませれば同じ関係する手順をたどれる。静止（sysEnabled が偽）は切り出し後は「関係する
+      システム側の遷移が尽きた」になる。落とした部分のシステム側の遷移は、関係する原子を変えずにいずれ
+      尽きる（人が手を止めれば静止まで進める）ので、静止状態で見る関係する原子の値の組は同じ。
+      落とした部分だけで回り続ける輪があると切り出す前は静止しない（性質を確かめない）経路になるが、
+      切り出し後はその経路の関係する部分を確かめる（より厳しい側。輪の検査は関係する部分の輪を探す）
+    - 人の操作は autoRan を数え直す（"*" を書く）ので、関係する人でない actor の自発操作があれば人の操作は
+      すべて残す（保守的）
+    """
+
+    def __init__(self, gen: Gen, qnt: Path, enabled: bool = True):
+        self.full = gen
+        self.qnt = qnt
+        self.enabled = enabled
+        g = gen.groups
+        self.universe = {"step": g["sys"] + g["env"] + g["auto_step"], "live": g["sys"] + g["auto_live"] + g["env"]}
+        self.sys_live = g["sys"] + g["auto_live"]
+        self.cache: dict[tuple, tuple[Gen, Path]] = {}
+        self.props: dict[str, set[tuple[str, str]]] = {}
+        for name, combos in gen.safety:
+            self.props[name] = {("st", v) for cb in combos for v, _ in cb}
+        for name, pairs in gen.liveness:
+            self.props[name] = {("st", v) for w, e in pairs for cnf in (w, e) for alts in cnf for v, _ in alts}
+        if enabled:
+            for old in qnt.parent.glob(f"{qnt.stem}.slice*.qnt"):  # 前回の切り出しの残り
+                old.unlink(missing_ok=True)
+
+    def cone(self, rel: str, prop: set[tuple[str, str]]) -> tuple[set[str], set[tuple[str, str]]]:
+        """切り出しの範囲。liveness（rel = "live"）では、落とすシステム側のアクションが自分たちだけで回り続け
+        うる（cyclic_actions）なら、その輪と輪に影響する部分も残す（静止の判定を切り出す前と同じにする）。"""
+        universe = self.universe[rel]
+        if rel != "live":
+            return cone(self.full, universe, prop)
+        prop = set(prop)
+        forced: set[str] = set()
+        while True:
+            kept, atoms = cone(self.full, universe, prop)
+            kept |= forced
+            dropped = [a for a in self.sys_live if a not in kept]
+            cyc = cyclic_actions(self.full, dropped)
+            if not cyc:
+                return kept, atoms
+            forced |= cyc
+            for a in cyc:
+                prop |= self.full.rw[a][0]
+
+    def model(self, rel: str, prop: set[tuple[str, str]], loop: bool = False) -> tuple[Gen, Path, dict | None]:
+        """性質の原子 prop に対する (Gen, .qnt, 切り出しの範囲)。切り出さないとき・全体が関係するときは元のもの。"""
+        if not self.enabled:
+            return self.full, self.qnt, None
+        universe = self.universe[rel]
+        kept, atoms = self.cone(rel, prop)
+        info = slice_summary(self.full, kept, atoms, universe)
+        if len(kept) == len(universe):
+            return self.full, self.qnt, info
+        key = (frozenset(kept), frozenset(atoms), loop)
+        if key not in self.cache:
+            sg = Gen(self.full.m, keep=kept, atoms=atoms)
+            sg.slice_info = info
+            path = self.qnt.parent / f"{self.qnt.stem}.slice{len(self.cache) + 1}.qnt"
+            path.write_text(sg.build(loop=loop), encoding="utf-8")
+            self.cache[key] = (sg, path)
+        sg, path = self.cache[key]
+        return sg, path, info
+
+    def groups(self, rel: str, names: list[str]) -> list[tuple[list[str], Gen, Path, dict | None]]:
+        """不変条件を切り出しの範囲ごとにまとめる（同じ範囲は 1 回の TLC で検査する）。"""
+        if not self.enabled:
+            return [(list(names), self.full, self.qnt, None)]
+        out: dict[tuple, list] = {}
+        for n in names:
+            kept, atoms = self.cone(rel, self.props[n])
+            key = (frozenset(kept), frozenset(atoms))
+            if key not in out:
+                out[key] = [[], *self.model(rel, self.props[n])]
+            out[key][0].append(n)
+        return [tuple(v) for v in out.values()]
+
+
+def projected(state: dict[str, str], gen: Gen) -> dict[str, str]:
+    """反例の状態のうち、切り出しの中で意味のある状態変数だけ（到達確認の使い回し用）。"""
+    if gen.atoms is None:
+        return state
+    return {v: x for v, x in state.items() if ("st", v) in gen.atoms}
+
+
 RESULT_MARK = {"ok": "✅", "violated": "❌", "bounded": "⏱", "unreached": "∅", "unchecked": "？"}
 RESULT_TEXT = {"ok": "網羅して違反なし", "violated": "反例あり", "bounded": "打ち切り（途中まで違反なし）",
                "unreached": "空振り（条件に届かない）", "unchecked": "未検査"}
 
 
 def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: int, do_reach: bool,
-          first: bool = False, instant_first: bool = False) -> int:
-    """TLC で網羅検査し、不変条件ごとの合否を gen.check_summary に残す（main が JSON に書く）。"""
+          first: bool = False, instant_first: bool = False, slicing: bool = True) -> int:
+    """TLC で網羅検査し、不変条件ごとの合否を gen.check_summary に残す（main が JSON に書く）。
+
+    slicing: 不変条件ごとに影響しうる部分だけを残した写し（Slicer）で検査する（--no-slice で切る）。"""
     results: dict[str, dict] = {}
     for name, _ in gen.safety:
         results[name] = {"name": name, "kind": "safety", "result": "unchecked", "detail": ""}
@@ -1938,20 +2252,36 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
         results[name] = {"name": name, "kind": "liveness", "result": "unchecked", "detail": ""}
     state = {"rc": 0, "error": False, "incomplete": [], "timeouts": 0}
     gen.live_order = "instant-first" if instant_first else "interleaved"
+    gen.slicing = slicing
+    slicer = Slicer(gen, qnt, slicing)
     seen: list[dict[str, str]] = []  # 反例に出てきた状態（到達確認を TLC なしで済ませるのに使う）
 
     def mark(names, result: str, detail: str) -> None:
         for n in names:
             results[n].update(result=result, detail=detail)
 
-    def run_group(label: str, names: list[str], step: str, whole: str, reporter, finder) -> bool:
+    def run_kind(label: str, names: list[str], step: str, whole: str, reporter, finder) -> bool:
+        """同じ種類の不変条件を、切り出しの範囲ごとに検査する。False = 実行の失敗。"""
+        groups = slicer.groups("step" if step == "step" else "live", names)
+        for gnames, sgen, sqnt, info in groups:
+            lab = label if len(groups) == 1 else f"{label}［{'・'.join(gnames)}］"
+            if info:
+                print(f"  {info['text']}", flush=True)
+                for n in gnames:
+                    results[n]["slice"] = {k: v for k, v in info.items()}
+            if not run_group(lab, gnames, step, whole if gnames == names else "", reporter, finder, sgen, sqnt):
+                return False
+        return True
+
+    def run_group(label: str, names: list[str], step: str, whole: str, reporter, finder,
+                  sgen: Gen, sqnt: Path) -> bool:
         """不変条件の組を検査し、反例が出たら破れたものを除いて残りを検査し直す。False = 実行の失敗。"""
         remaining = list(names)
         while remaining:
-            inv = whole if remaining == names else ",".join(gen.inv_val[n] for n in remaining)
+            inv = whole if whole and remaining == names else ",".join(gen.inv_val[n] for n in remaining)
             lab = label if remaining == names else f"{label}（残り {len(remaining)} 件）"
             print(f"▶ TLC: {lab} …", flush=True)
-            res = run_tlc(quint, qnt, inv, step, timeout)
+            res = run_tlc(quint, sqnt, inv, step, timeout)
             print(verdict(lab, res))
             if res.status == "ok":
                 mark(remaining, "ok", f"{res.distinct:,} 状態・{res.elapsed:.0f} 秒" if res.distinct else "")
@@ -1960,7 +2290,7 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
                 state["timeouts"] += 1
                 state["rc"] = state["rc"] or EXIT_INCOMPLETE
                 mark(remaining, "bounded", depth_text(res))
-                print("\n".join(diagnose(gen)))
+                print("\n".join(diagnose(sgen)))
                 return True
             if res.status == "error":
                 # Java・Apalache の取得・型検査の失敗は、続く検査でも同じく失敗するのでここで止める
@@ -1969,9 +2299,9 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
                 state["error"] = True
                 return False
             state["rc"] = 1
-            seen.extend(st for _, st in res.trace)
-            print("\n".join(reporter(res, gen, remaining)))
-            broken = finder(res, gen, remaining)
+            seen.extend(projected(st, sgen) for _, st in res.trace)
+            print("\n".join(reporter(res, sgen, remaining)))
+            broken = finder(res, sgen, remaining)
             if not broken:
                 mark(remaining, "unchecked", "反例が出たが、どの不変条件が破れたか特定できなかった")
                 return True
@@ -1983,16 +2313,20 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
                 return True
         return True
 
-    if not run_group("safety", [n for n, _ in gen.safety], "step", "allInvariants", report_safety, broken_safety) \
+    if not run_kind("safety", [n for n, _ in gen.safety], "step", "allInvariants", report_safety, broken_safety) \
             and state["error"]:
         return _finish(gen, results, state, 2)
     if gen.liveness:
         if liveness_checkable(gen):
             print(live_schedule_note(gen, instant_first), flush=True)
-            if not run_group("liveness（静止検査）", [n for n, *_ in gen.liveness], live_step(instant_first), "allQuiescent",
-                             report_quiet, broken_liveness):
+            if not run_kind("liveness（静止検査）", [n for n, *_ in gen.liveness], live_step(instant_first), "allQuiescent",
+                            report_quiet, broken_liveness):
                 return _finish(gen, results, state, 2)
-            code = check_loop(quint, qnt, gen, timeout)
+            # 輪の検査は、liveness の切り出しの和（それ自体も閉じている）の中の輪を探す
+            lgen, lqnt, linfo = slicer.model("live", set().union(*(slicer.props[n] for n, *_ in gen.liveness)), loop=True)
+            if linfo and lgen is not gen:
+                print(f"  {linfo['text']}（liveness の不変条件すべての和）", flush=True)
+            code = check_loop(quint, lqnt, lgen, timeout)
             if code == 2:
                 state["error"] = True
                 return _finish(gen, results, state, 2)
@@ -2012,7 +2346,8 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
             if any(holds_all(st, cond) for st in seen):
                 print(f"  ✓ {shown}: 到達できる（上の反例の中で成り立つ）")
                 continue
-            res = run_tlc(quint, qnt, val, "step", reach_timeout)
+            _, rqnt, _ = slicer.model("step", {("st", v) for alts in cond for v, _ in alts})
+            res = run_tlc(quint, rqnt, val, "step", reach_timeout)
             if res.status == "violation":
                 steps = res.trace_steps
                 how = "手数は読み取れず" if steps is None else f"最短 {steps} 手" if steps else "初期状態"
@@ -2081,6 +2416,7 @@ def _finish(gen: Gen, results: dict[str, dict], state: dict, rc: int) -> int:
         "checked_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
         "overall": overall, "summary": summary, "invariants": rows,
     }
+    gen.check_summary["slicing"] = getattr(gen, "slicing", False)
     if gen.liveness:  # liveness が探索した順序（interleaved: 配送と人の操作は順不同 / instant-first: 配送が先）
         gen.check_summary["liveness_order"] = getattr(gen, "live_order", "interleaved")
     if gen.m.multi:
@@ -2135,6 +2471,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="--check で最初の反例で止める（既定は、破れた不変条件を除いて残りも検査し、合否一覧を出す）")
     ap.add_argument("--instant-first", action="store_true",
                     help="liveness で、即時の配送・自動処理を人の操作より先に済ませる（状態は減るが、配送と人の操作の競合を見ない）")
+    ap.add_argument("--no-slice", action="store_true",
+                    help="--check で不変条件ごとの切り出し（影響しない集約・自動処理・操作を外す）をしない")
     ap.add_argument("--json", help="--check の結果の要約の書き出し先（省略時 <.qnt と同じフォルダ>/<name>.check.json）")
     ap.add_argument("--run", action="store_true", help="quint run（ランダム検査）で safety / liveness を検査する")
     ap.add_argument("--backend", choices=BACKENDS, default="auto", help="--run の評価器")
@@ -2179,7 +2517,7 @@ def main(argv: list[str] | None = None) -> int:
     rc = 0
     if args.check:
         rc = check(quint, out, gen, args.timeout, args.reach_timeout, not args.no_reach, first=args.first,
-                   instant_first=args.instant_first)
+                   instant_first=args.instant_first, slicing=not args.no_slice)
         write_summary(json_path, gen.check_summary)
     jobs = [("safety（step 上の allInvariants）", "allInvariants", "step")]
     if (args.run or args.verify) and liveness_checkable(gen):
