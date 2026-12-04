@@ -662,7 +662,7 @@ policies:
         - ReservationFulfilled
         - ReservationCancelled
         - HoldExpired
-      calendar: 開館日（連絡した日の翌開館日を 1 日目とする。D3・D4）
+      calendar: 開館日
     within: 期限日の翌開館日の開館前の見回りまで
     note: 実際に期限切れにするのは朝の見回りの職員（人の経路のシナリオ「職員が朝の見回りで取り置きを期限切れにする」）。D3/D4
     agg: Reservation
@@ -1003,7 +1003,7 @@ actions:
     text: 構造チェック・モデル検査・HTML ビルドを実行し結果を確認する（フェーズ 7）
     owner: ファシリテーター
     done: true
-    note: check --all はエラー 0・警告 0。quint --check は網羅して違反なし（3 件）。ただし liveness の静止検査では 7 開館日のタイマーが人の操作より先に満了する扱いになり、「連絡済みの取り置きを本人が取り消す」経路が検査されていない（取り消しで下ろす自動処理を外しても違反なしになることを確認）。この経路は朝の突き合わせ（D6）で人が担保する
+    note: '2026-12-04 再検査: check --all はエラー 0・警告 0。quint --check（既定の順序・順不同）は網羅して違反なし（不変条件 3 件、7,555,632 状態、safety 217 秒・liveness 153 秒）。修正前の liveness の反例 2 件（Q11・Q12）は D8〜D10 で解消'
   - done: false
     id: A7
     owner: 相互貸借担当
