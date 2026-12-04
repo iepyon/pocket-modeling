@@ -162,7 +162,17 @@ N = 1（既定）は上のとおりで、生成される .qnt も従来と同じ
   から来る POLICY は件を引き継げないので、メッセージ `Agg.Cmd`（番号なし）を送り、配送のときに受け付けられる
   件（遷移元にあり前提を満たす件）から非決定に 1 件を選ぶ。どの件も受け付けなければ拒否
 - requires の {agg: X, in: [...]}: X が多重なら「ある X が in のどれか」（∃）。ただし X が命令の対象自身の
-  集約なら、対象の件の状態。brs[].requires も同じ。「どの X も…でない」（∀・¬∃）は書けない
+  集約なら、対象の件の状態。brs[].requires も同じ
+- 量化（stateCondition の every / none。requires・brs[].requires・never・when・eventually のどこでも）:
+  every: true は「すべての X が in のどれか」（∀。件ごとの条件の and）、none: true は「どの X も in のどれでもない」
+  （¬∃。取りうる値（初期値・states・遷移先）の補集合を in とした every に読み替える）。命令の対象と同じ集約でも
+  対象の件を含めたすべての件。1 件の集約では every は既定と同じ、none は「in でない」。
+  none を別に設けたのは、補集合を列挙する書き方（every で NONE / CANCELLED / … を並べる）は状態を足すと黙って
+  壊れ、生成前の NONE を落としやすいため。∃ の条件を補集合で書いて「誰もいない」の代わりにすると、
+  「ある件が待っていない」にしかならず 2 件目で破れる（S1: キャンセル待ちが 2 件で枠を戻してしまう）。
+  never では every / none の条件は件を選ばず（同じ集約を 2 回書いても件を消費しない）、liveness の when が
+  every / none なら件ごとに分けない。拒否の理由には満たさない件（「WaitlistEntry#1 が WAITING にある」）を、
+  到達確認には「（2 件すべて）」「（2 件のどれも）… でない」を出す
 - invariants の safety never: 条件に多重の集約が出るときは、各条件に件を 1 つずつ選んだどの組み合わせでも
   全条件が同時に成り立ってはならない。同じ多重の集約の条件を 2 つ書くと別々の件を選ぶ（例:
   never [{agg: Booking, in: [CONFIRMED]}, {agg: Booking, in: [CONFIRMED]}] は「2 件が同時に CONFIRMED」）。
@@ -219,8 +229,9 @@ BACKENDS = ("auto", "rust", "typescript")  # --run の評価器
 MAX_INSTANCES = 3  # aggregates[].instances の上限（schema と同じ）
 
 Key = tuple[Any, str]  # (agg 名 or None, cmd 名)
-Cond = tuple[str, tuple[str, ...]]  # 正規化した requires の条件 (agg, in)
+Cond = tuple[str, tuple[str, ...], str]  # 正規化した requires の条件 (agg, in, 量化)
 Alts = list[tuple[str, list[str]]]  # 状態変数の条件 (変数, 状態) のどれかが成り立つ（多重の集約の「ある件が」）
+Cnf = list[Alts]  # Alts をすべて満たす（「ある件が」は 1 項、every / none は件ごとに 1 項）
 
 def ident(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", s)
@@ -263,8 +274,30 @@ def conds_of(src: dict) -> list[dict]:
     return [c for c in src.get("requires") or [] if isinstance(c, dict)]
 
 
+def quant(c: dict) -> str | None:
+    """stateCondition の量化: None（既定。多重の集約なら「ある件が in」）/ "every"（すべての件が in）/
+    "none"（どの件も in でない）。1 件の集約では every は既定と同じ、none は「in でない」。"""
+    if c.get("none") is True:
+        return "none"
+    if c.get("every") is True:
+        return "every"
+    return None
+
+
+def cond_phrase(c: dict, n: int, label: str | None = None) -> str:
+    """条件の読み下し（n は件数）。例: 「いずれかの Booking が CONFIRMED」「どの WaitlistEntry も WAITING でない」。"""
+    agg = label or str(c.get("agg"))
+    states = " / ".join(c.get("in") or [])
+    q = quant(c)
+    if q == "none":
+        return f"どの {agg} も {states} でない" if n > 1 else f"{agg} が {states} でない"
+    if n > 1:
+        return f"{'すべての' if q == 'every' else 'いずれかの'} {agg} が {states}"
+    return f"{agg} が {states}"
+
+
 def norm(c: dict) -> Cond:
-    return (c.get("agg"), tuple(c.get("in") or []))
+    return (c.get("agg"), tuple(c.get("in") or []), quant(c) or "")
 
 
 def branch_list(sc: dict) -> list[tuple[str, list[str], list[dict]]]:
@@ -528,7 +561,7 @@ class Model:
         for inv in self.invariants:
             counts: dict[str, int] = defaultdict(int)
             for c in inv.get("never") or []:
-                if isinstance(c, dict) and c.get("agg") in self.multi:
+                if isinstance(c, dict) and c.get("agg") in self.multi and not quant(c):  # every / none は件を選ばない
                     counts[c["agg"]] += 1
             for agg, cnt in counts.items():
                 if cnt > self.inst[agg]:
@@ -641,7 +674,7 @@ class Model:
             for c in inv.get("never") or []:
                 if not isinstance(c, dict) or c.get("agg") in self.multi:  # 多重の集約は条件ごとに別の件
                     continue
-                states = set(c.get("in") or [])
+                states = set(self.eff_states(c))
                 if c.get("agg") in seen and not (seen[c["agg"]] & states):
                     self.warn(f"不変条件 {inv.get('name')}: 集約 {c['agg']} に重ならない状態を同時に求めているので、"
                               "決して破れません（1 つの集約は同時に 1 つの状態。別の集約の条件と組にする）")
@@ -705,8 +738,9 @@ class Model:
                 agg = c.get("agg")
                 if agg == src.get("agg") or agg not in transient or agg in self.multi:
                     continue
-                left = sorted(transient[agg] - set(c.get("in") or []))
-                if left and set(c.get("in") or []) & (set(self.stateful[agg]["states"]) | {INITIAL_STATE}):
+                allowed = set(self.eff_states(c))
+                left = sorted(transient[agg] - allowed)
+                if left and allowed & (set(self.stateful[agg]["states"]) | {INITIAL_STATE}):
                     self.warn(f"{label}の requires は {agg} の途中状態 {', '.join(left)}（自動処理だけが出入りする）を除いて"
                               "います。各集約 1 インスタンスの検査では「どれか 1 件が処理中なら待つ」という強い前提として"
                               "効きます。業務では特定の 1 件に限る前提なら、検査を通すための作り物かもしれません"
@@ -720,6 +754,22 @@ class Model:
         for st in c.get("in") or []:
             if st != INITIAL_STATE and st not in agg["states"]:
                 self.warn(f"{where}: 状態 {st} が {c['agg']} の states にありません（この条件は成り立たない）")
+
+    def values(self, agg: str) -> list[str]:
+        """集約の状態変数が取りうる値（初期値・states・遷移先）。"""
+        a = self.stateful[agg]
+        vals = [self.initial(a), *a["states"]]
+        for (name, _), trs in self._trs.items():
+            if name == agg:
+                vals += [to for _, tos in trs for to in tos]
+        return uniq(vals)
+
+    def eff_states(self, c: dict) -> list[str]:
+        """1 件ぶんの状態の条件として読んだ in（none は取りうる値の補集合）。"""
+        states = list(c.get("in") or [])
+        if quant(c) == "none" and c.get("agg") in self.stateful:
+            return [s for s in self.values(c["agg"]) if s not in states]
+        return states
 
     @staticmethod
     def key(src: dict) -> Key:
@@ -812,9 +862,19 @@ class Model:
             agg = next(iter(aggs))
             known = set((self.stateful.get(agg) or {}).get("states") or []) | {self.initial(self.stateful[agg])} \
                 if agg in self.stateful else set()
-            covered = {s for r in reqs for s in r[0].get("in") or []}
-            if known and known <= covered:
-                return
+            cs = [r[0] for r in reqs]
+            if agg not in self.multi:
+                covered = {s for c in cs for s in self.eff_states(c)}
+                if known and known <= covered:
+                    return
+            elif known:
+                # 多重の集約: 「ある件が S」の和が全状態を覆う、または「どの件も N でない」（N ⊆ 和）・
+                # 「すべての件が E」（E の補集合 ⊆ 和）と組になって、どちらかが必ず成り立つ
+                some = {s for c in cs if not quant(c) for s in c.get("in") or []}
+                if known <= some or any(
+                        set(c.get("in") or []) <= some if quant(c) == "none" else (known - set(c.get("in") or [])) <= some
+                        for c in cs if quant(c)):
+                    return
         self.warn(f"{self.msg(key)}: どの分岐の前提（brs[].requires）も満たさない場合があり、そのときは配送を拒否する扱いです"
                   "（前提の無い分岐を 1 つ残すと「それ以外」を表せる）")
 
@@ -853,12 +913,12 @@ class Gen:
         # 反例の要約用に、性質を Python 側でも持つ。条件は (変数, 状態の集合)、Alts はそのどれか（∃）
         # safety: (名前, [同時に成り立ってはならない条件の組…]（多重の集約は件の選び方ごとの組）)
         self.safety: list[tuple[str, list[list[tuple[str, list[str]]]]]] = []
-        # liveness: (名前, [(when の条件, eventually の Alts)…]（多重の集約は件ごと）)
-        self.liveness: list[tuple[str, list[tuple[tuple[str, list[str]], Alts]]]] = []
+        # liveness: (名前, [(when の Cnf, eventually の Cnf)…]（多重の集約の既定の条件は件ごと）)
+        self.liveness: list[tuple[str, list[tuple[Cnf, Cnf]]]] = []
         self.inv_val: dict[str, str] = {}  # 不変条件名 → Quint の val 名
         self.inv_aggs: dict[str, list[str]] = {}  # 不変条件名 → 条件に出てくる集約（check.json の件数の表示）
-        # 到達確認: (val 名, 表示, 使っている不変条件, 条件の Alts)
-        self.reach: list[tuple[str, str, list[str], Alts]] = []
+        # 到達確認: (val 名, 表示, 使っている不変条件, 条件の Cnf)
+        self.reach: list[tuple[str, str, list[str], Cnf]] = []
 
     @property
     def sys_actions(self) -> list[str]:
@@ -902,9 +962,17 @@ class Gen:
             return [(self.m.svar(agg, tgt[1]), states)]
         return [(v, states) for v in self.m.svars(agg)]
 
-    def pycond(self, c: dict) -> tuple[str, list[str]]:
-        """1 件の集約の条件 → (状態変数, 状態のリスト)。"""
-        return self.alts(c)[0]
+    def pred(self, c: dict, tgt: tuple[str, int | None] | None = None) -> Cnf:
+        """条件 {agg, in, every?, none?} → Cnf（項をすべて満たす。各項は Alts のどれか）。
+
+        既定は「ある件が」（1 項・命令の対象と同じ集約なら対象の件）。every / none は対象の件も含めた
+        すべての件について 1 項ずつ（none は取りうる値の補集合を in と読む）。1 件の集約では 1 項。
+        """
+        if not quant(c):
+            return [self.alts(c, tgt)]
+        self.alts(c)  # 集約の存在確認（無ければ exit 2）
+        states = self.m.eff_states(c)
+        return [[(v, states)] for v in self.m.svars(c["agg"])]
 
     @staticmethod
     def one(var: str, states: list[str]) -> str:
@@ -914,8 +982,12 @@ class Gen:
         parts = [self.one(v, s) for v, s in alts]
         return parts[0] if len(parts) == 1 else "(" + " or ".join(parts) + ")"
 
+    def allof(self, cnf: Cnf) -> str:
+        parts = [self.anyof(a) for a in cnf]
+        return parts[0] if len(parts) == 1 else "(" + " and ".join(parts) + ")"
+
     def cond(self, c: dict, tgt: tuple[str, int | None] | None = None) -> str:
-        return self.anyof(self.alts(c, tgt))
+        return self.allof(self.pred(c, tgt))
 
     def tag(self, x: str, i: int | None) -> str:
         """件の番号を付けた名前（メッセージ・札・覚える EVT）。"""
@@ -1174,7 +1246,7 @@ class Gen:
             self.alts(c)  # 集約の存在確認（無ければ exit 2）
         slots: dict[str, list[int]] = defaultdict(list)  # 多重の集約 → 条件の位置
         for j, c in enumerate(conds):
-            if c.get("agg") in m.multi:
+            if c.get("agg") in m.multi and not quant(c):  # every / none は件を選ばず、すべての件の条件
                 slots[c["agg"]].append(j)
         choices = [[dict(zip(idx, perm)) for perm in permutations(range(m.inst[agg]), len(idx))]
                    for agg, idx in slots.items()]
@@ -1182,22 +1254,24 @@ class Gen:
         seen: set = set()
         for pick in product(*choices):
             chosen = {j: i for part in pick for j, i in part.items()}
-            combo = [(m.svar(c["agg"], chosen.get(j)), list(c.get("in") or [])) for j, c in enumerate(conds)]
+            combo = [atom for j, c in enumerate(conds)
+                     for atom in ([cl[0] for cl in self.pred(c)] if quant(c)
+                                  else [(m.svar(c["agg"], chosen.get(j)), list(c.get("in") or []))])]
             sig = tuple(sorted((v, tuple(st)) for v, st in combo))
             if sig not in seen:  # 件を入れ替えただけの同じ組は 1 つに
                 seen.add(sig)
                 out.append(combo)
         return out
 
-    def live_pairs(self, when: dict, ev: dict) -> list[tuple[tuple[str, list[str]], Alts]]:
-        """liveness → [(when の条件, eventually の Alts)]。when が多重の集約なら件ごとに、eventually は
-        同じ集約なら同じ件、別の多重の集約なら「ある件が」。"""
+    def live_pairs(self, when: dict, ev: dict) -> list[tuple[Cnf, Cnf]]:
+        """liveness → [(when の Cnf, eventually の Cnf)]。when が多重の集約（既定の「ある件が」）なら件ごとに、
+        eventually は同じ集約なら同じ件、別の多重の集約なら「ある件が」。every / none はすべての件の条件。"""
         m = self.m
         wagg = when.get("agg")
         self.alts(ev)  # 集約の存在確認
-        if wagg in m.multi:
-            return [(self.alts(when, (wagg, i))[0], self.alts(ev, (wagg, i))) for i in range(m.inst[wagg])]
-        return [(self.alts(when)[0], self.alts(ev))]
+        if wagg in m.multi and not quant(when):
+            return [([self.alts(when, (wagg, i))], self.pred(ev, (wagg, i))) for i in range(m.inst[wagg])]
+        return [(self.pred(when), self.pred(ev))]
 
     def build(self) -> str:
         m = self.m
@@ -1287,7 +1361,7 @@ class Gen:
         ]
 
         safeties, quiets = [], []
-        reach: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+        reach: dict[Cond, list[str]] = {}
         for inv in m.invariants:
             raw = inv.get("name") or "Unnamed"
             nm = ident(raw)
@@ -1308,7 +1382,7 @@ class Gen:
                 self.safety.append((raw, combos))
             elif inv.get("kind") == "liveness":
                 pairs = self.live_pairs(inv["when"], inv["eventually"])
-                parts = [f"(not({self.one(*w)}) or {self.anyof(e)})" for w, e in pairs]
+                parts = [f"(not({self.allof(w)}) or {self.allof(e)})" for w, e in pairs]
                 out.append(f"  val quiet_{nm} = not(sysEnabled) implies "
                            + (parts[0] if len(parts) == 1 else "and { " + ", ".join(parts) + " }"))
                 quiets.append(f"quiet_{nm}")
@@ -1321,13 +1395,21 @@ class Gen:
                                       [*(inv.get("never") or []), inv.get("when"), inv.get("eventually")]
                                       if isinstance(c, dict))
             for c in conds:
-                reach.setdefault((c["agg"], tuple(c.get("in") or [])), []).append(raw)
+                reach.setdefault(norm(c), []).append(raw)
         # 到達確認: 不変条件に出てくる各条件に届くか（届かない条件を含む不変条件は空振り）
-        for ri, ((agg, states), users) in enumerate(reach.items()):
-            c = {"agg": agg, "in": list(states)}
+        for ri, ((agg, states, q), users) in enumerate(reach.items()):
+            c = {"agg": agg, "in": list(states), **({q: True} if q else {})}
             out.append(f"  val unreach_{ri} = not({self.cond(c)})")
-            shown = f"{agg}（{self.m.inst[agg]} 件のどれか）" if agg in self.m.multi else agg
-            self.reach.append((f"unreach_{ri}", f"{shown} が {' / '.join(states)}", users, self.alts(c)))
+            n = self.m.inst[agg]
+            if n > 1 and q == "every":
+                shown = f"{agg}（{n} 件すべて）が {' / '.join(states)}"
+            elif n > 1 and q == "none":
+                shown = f"{agg}（{n} 件のどれも）が {' / '.join(states)} でない"
+            elif n > 1:
+                shown = f"{agg}（{n} 件のどれか）が {' / '.join(states)}"
+            else:
+                shown = cond_phrase(c, 1)
+            self.reach.append((f"unreach_{ri}", shown, users, self.pred(c)))
         out.append("  val allInvariants = " + ("and { " + ", ".join(safeties) + " }" if safeties else "true"))
         out.append("  val allQuiescent = " + ("and { " + ", ".join(quiets) + " }" if quiets else "true"))
         out += ["}", ""]
@@ -1542,6 +1624,10 @@ def holds_any(state: dict[str, str], alts: Alts) -> bool:
     return any(holds(state, c) for c in alts)
 
 
+def holds_all(state: dict[str, str], cnf: Cnf) -> bool:
+    return all(holds_any(state, a) for a in cnf)
+
+
 def members(v: str | None) -> list[str]:
     """TLC の集合の表記 `{"a", "b"}` から要素を取り出す。"""
     return re.findall(r'"([^"]*)"', v or "")
@@ -1572,15 +1658,27 @@ def reject_reasons(msg: Msg | None, state: dict[str, str], gen: Gen, which: int 
             who = f"{agg} が" if agg not in m.multi else f"{m.var_label(alts[0][0])} が" if len(alts) == 1 else f"どの {agg} も"
             out.append(f"{who} {' / '.join(froms)} でない（いま {now(alts)}）")
     for c in msg.reqs:
-        alts = gen.alts(c, tgt)
-        if not holds_any(state, alts):
+        cnf = gen.pred(c, tgt)
+        if holds_all(state, cnf):
+            continue
+        q = quant(c)
+        if q and c["agg"] in m.multi:  # すべての件の条件: 満たさない件と、全件のいまの状態を出す
+            allv = [a for cl in cnf for a in cl]
+            bad = "・".join(m.var_label(v) for v, st in allv if not holds(state, (v, st)))
+            shown = " / ".join(c.get("in") or [])
+            what = f"{bad} が {shown} にある" if q == "none" else f"{bad} が {shown} でない"
+            out.append(f"前提 requires「{cond_phrase(c, m.inst[c['agg']])}」: {what}（いま {now(allv)}）")
+        elif q == "none":
+            out.append(f"前提 requires: {c['agg']} が {' / '.join(c.get('in') or [])} にある（いま {now(cnf[0])}）")
+        else:
+            alts = cnf[0]
             who = f"{c['agg']} が" if c["agg"] not in m.multi else \
                 f"{m.var_label(alts[0][0])} が" if len(alts) == 1 else f"どの {c['agg']} も"
             out.append(f"前提 requires: {who} {' / '.join(alts[0][1])} でない（いま {now(alts)}）")
     if not out:
         _, brs = m.branches(msg.key)
         if brs and all(r for *_, r in brs) and \
-                not any(all(holds_any(state, gen.alts(c, tgt)) for c in r) for *_, r in brs):
+                not any(all(holds_all(state, gen.pred(c, tgt)) for c in r) for *_, r in brs):
             out.append("どの分岐の前提（brs[].requires）も満たさない")
     return out
 
@@ -1688,7 +1786,7 @@ def broken_safety(res: TlcResult, gen: Gen, only: list[str] | None = None) -> li
 def broken_liveness(res: TlcResult, gen: Gen, only: list[str] | None = None) -> list[str]:
     final = res.final
     return [name for name, pairs in gen.liveness
-            if any(holds(final, w) and not holds_any(final, e) for w, e in pairs) and (only is None or name in only)]
+            if any(holds_all(final, w) and not holds_all(final, e) for w, e in pairs) and (only is None or name in only)]
 
 
 def report_safety(res: TlcResult, gen: Gen, only: list[str] | None = None) -> list[str]:
@@ -1911,7 +2009,7 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
         print(f"▶ TLC: 到達確認（{len(gen.reach)} 条件・各 {reach_timeout} 秒まで）…", flush=True)
         idle: list[str] = []
         for val, shown, users, cond in gen.reach:
-            if any(holds_any(st, cond) for st in seen):
+            if any(holds_all(st, cond) for st in seen):
                 print(f"  ✓ {shown}: 到達できる（上の反例の中で成り立つ）")
                 continue
             res = run_tlc(quint, qnt, val, "step", reach_timeout)

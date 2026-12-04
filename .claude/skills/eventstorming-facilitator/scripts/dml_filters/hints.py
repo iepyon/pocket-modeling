@@ -412,8 +412,8 @@ _PATH_NOTES: dict[str, dict[str, str]] = {
         "correct": "rules: [{rule: 支払い保留中は振り込まない, why: 保留は不正の疑いがあるとき}]",
     },
     "requires": {
-        "meaning": "実行の前提（他の集約の状態。読み取りのみ）。{agg, in: [状態]} の配列。モデル検査は前提を満たすときだけ配送・分岐する（scenarios / policies / brs[] に書ける）",
-        "correct": "requires: [{agg: Claim, in: [APPROVED]}]",
+        "meaning": "実行の前提（他の集約の状態。読み取りのみ）。{agg, in: [状態]} の配列。モデル検査は前提を満たすときだけ配送・分岐する（scenarios / policies / brs[] に書ける）。instances が 2 以上の集約では既定が「いずれかの件が in」。every: true で「すべての件が in」、none: true で「どの件も in でない」",
+        "correct": "requires: [{agg: Claim, in: [APPROVED]}, {agg: WaitlistEntry, none: true, in: [WAITING]}]",
     },
     "narratives[].via": {
         "meaning": "このフローが通る分岐の指定 {シナリオ名: その brs[].evt}。entry や途中のシナリオに分岐があるとき、どの分岐をたどるかを書く（書かないと先頭の分岐をたどり、代替の流れがハッピーパスと同じ道になる）",

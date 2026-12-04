@@ -68,7 +68,13 @@ def external_contexts(model: dict) -> set[str]:
 
 
 def policies_exclusive(p: dict, q: dict) -> bool:
-    """2 つの POLICY の requires が排他か（同じ集約について、許す状態が 1 つも重ならない）。"""
+    """2 つの POLICY の requires が排他か（同じ集約について、同時には成り立たない条件の組がある）。
+
+    既定・every どうしは許す状態が 1 つも重ならないとき。none（どの件も in でない）は、相手（既定・every）の
+    許す状態がすべて none の in に入るとき（相手が成り立てば、ある件が none の in にある）。"""
+    def none(c: dict) -> bool:
+        return c.get("none") is True
+
     for rp in p.get("requires") or []:
         if not isinstance(rp, dict):
             continue
@@ -77,6 +83,12 @@ def policies_exclusive(p: dict, q: dict) -> bool:
                 continue
             a = set(rp.get("in") or [])
             b = set(rq.get("in") or [])
-            if a and b and not (a & b):
+            if not (a and b) or (none(rp) and none(rq)):
+                continue
+            if none(rp) or none(rq):
+                excluded, allowed = (a, b) if none(rp) else (b, a)
+                if allowed <= excluded:
+                    return True
+            elif not (a & b):
                 return True
     return False

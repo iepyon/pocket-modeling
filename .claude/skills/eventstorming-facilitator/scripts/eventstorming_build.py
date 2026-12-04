@@ -317,11 +317,25 @@ def as_state_list(value) -> list[str]:
     return [str(v).strip() for v in to_list(value) if str(v).strip()]
 
 
-def requires_text(reqs, glossary_index: dict[str, str], *, max_states: int = 0) -> str:
-    """`requires[]`（{agg, in:[状態]}）を「請求が 完了／支払済 のとき」の形の文にする。
+def instances_of(model: dict | None) -> dict[str, int]:
+    """`aggregates[].instances`（モデル検査で同時に扱う件数。既定 1）の索引。"""
+    out: dict[str, int] = {}
+    for a in (model or {}).get("aggregates") or []:
+        if isinstance(a, dict) and a.get("name"):
+            k = a.get("instances", 1)
+            out[str(a["name"])] = k if isinstance(k, int) and not isinstance(k, bool) and k >= 1 else 1
+    return out
+
+
+def requires_text(reqs, glossary_index: dict[str, str], *, max_states: int = 0,
+                  instances: dict[str, int] | None = None) -> str:
+    """`requires[]`（{agg, in:[状態], every?, none?}）を「請求が 完了／支払済 のとき」の形の文にする。
 
     複数の条件は「、かつ」でつなぐ。空なら空文字。max_states > 0 なら、状態を先頭の
-    その数だけ出して「ほか N」と縮める（フロー図の付箋用）。"""
+    その数だけ出して「ほか N」と縮める（フロー図の付箋用）。instances（集約 → 件数）を渡すと、
+    多重の集約（2 件以上）の既定の条件を「いずれかの…が」、every を「すべての…が」、none を「どの…も … でない」
+    と読む。1 件の集約では every は既定と同じ、none は「… でない」。instances が無いときは
+    every / none だけ「すべての」「どの…も」を付ける。"""
     parts: list[str] = []
     for r in reqs or []:
         if not isinstance(r, dict):
@@ -339,16 +353,25 @@ def requires_text(reqs, glossary_index: dict[str, str], *, max_states: int = 0) 
         st = "／".join(state_label(agg, s, glossary_index) for s in shown)
         if rest:
             st += f" ほか {rest}"
-        parts.append(f"{agg_ja}が {st} のとき")
+        many = instances is None or instances.get(agg, 1) > 1
+        if r.get("none") is True:
+            parts.append(f"どの{agg_ja}も {st} でないとき" if many else f"{agg_ja}が {st} でないとき")
+        elif r.get("every") is True and many:
+            parts.append(f"すべての{agg_ja}が {st} のとき")
+        elif instances is not None and instances.get(agg, 1) > 1:
+            parts.append(f"いずれかの{agg_ja}が {st} のとき")
+        else:
+            parts.append(f"{agg_ja}が {st} のとき")
     return "、かつ ".join(parts)
 
 
-def requires_badges(reqs, glossary_index: dict[str, str]) -> list[tuple[str, str, str]]:
+def requires_badges(reqs, glossary_index: dict[str, str],
+                    instances: dict[str, int] | None = None) -> list[tuple[str, str, str]]:
     """フロー図の付箋用の「前提: …」の印（状態が多いときは縮め、全文は title に入れる）。"""
-    full = requires_text(reqs, glossary_index)
+    full = requires_text(reqs, glossary_index, instances=instances)
     if not full:
         return []
-    short = requires_text(reqs, glossary_index, max_states=2)
+    short = requires_text(reqs, glossary_index, max_states=2, instances=instances)
     return [("req", f"前提: {short}",
              f"requires: {full}。この前提を満たさないときは実行されない（モデル検査は拒否として扱う）")]
 
@@ -383,14 +406,15 @@ def policy_time_badges(pol: dict, glossary_index: dict[str, str]) -> list[tuple[
     return badges
 
 
-def branch_badges(br: dict, glossary_index: dict[str, str]) -> list[tuple[str, str, str]]:
+def branch_badges(br: dict, glossary_index: dict[str, str],
+                  instances: dict[str, int] | None = None) -> list[tuple[str, str, str]]:
     """`brs[]` の `after`（⏱）と `requires`（前提）を印にする。"""
     badges: list[tuple[str, str, str]] = []
     if br.get("after"):
         cls = "timer assumed" if br.get("decided_by") == "ai-assumed" else "timer"
         badges.append((cls, f"⏱ {br['after']}{assumed_suffix(br.get('decided_by'))}",
                        "brs[].after: この分岐は時間が過ぎたときに起きる"))
-    badges.extend(requires_badges(br.get("requires"), glossary_index))
+    badges.extend(requires_badges(br.get("requires"), glossary_index, instances))
     return badges
 
 
@@ -444,6 +468,7 @@ def _scenario_steps_to_notes(
     gloss: dict[str, str],
     active_br: dict | None = None,
     pivotal_evts: set[str] | None = None,
+    instances: dict[str, int] | None = None,
 ) -> list[Note]:
     """1 つの SCENARIO ステップを Note リストに展開する。
 
@@ -470,14 +495,14 @@ def _scenario_steps_to_notes(
     if cmd:
         cmd_note = _note("command", cmd, gloss)
         # v10: シナリオの前提（requires）はコマンドの付箋に「前提: …」で添える
-        cmd_note.badges.extend(requires_badges(sc.get("requires"), gloss))
+        cmd_note.badges.extend(requires_badges(sc.get("requires"), gloss, instances))
         notes.append(cmd_note)
     if active_br is not None:
         # フロー別描画: アクティブな brs.evt のみ
         ev = active_br.get("evt")
         if ev:
             n = _evt_note(ev)
-            n.badges.extend(branch_badges(active_br, gloss))
+            n.badges.extend(branch_badges(active_br, gloss, instances))
             notes.append(n)
     elif sc.get("evt"):
         notes.append(_evt_note(sc["evt"]))
@@ -490,7 +515,7 @@ def _scenario_steps_to_notes(
             if not ev:
                 continue
             n = _evt_note(ev)
-            n.badges.extend(branch_badges(br, gloss))
+            n.badges.extend(branch_badges(br, gloss, instances))
             if mode == "concurrent" and i > 0:
                 n.is_fanout = True
             notes.append(n)
@@ -498,7 +523,8 @@ def _scenario_steps_to_notes(
 
 
 def _policy_steps_to_notes(
-    pol: dict, gloss: dict[str, str], pivotal_evts: set[str] | None = None
+    pol: dict, gloss: dict[str, str], pivotal_evts: set[str] | None = None,
+    instances: dict[str, int] | None = None,
 ) -> list[Note]:
     """1 つの POLICY ステップを Note リストに展開する。
 
@@ -517,7 +543,7 @@ def _policy_steps_to_notes(
     pol_note = _note("policy", pol_name, gloss)
     # v10: 期限（within / timer）と前提（requires）を POLICY の付箋に添える
     pol_note.badges.extend(policy_time_badges(pol, gloss))
-    pol_note.badges.extend(requires_badges(pol.get("requires"), gloss))
+    pol_note.badges.extend(requires_badges(pol.get("requires"), gloss, instances))
     notes.append(pol_note)
     qry = pol.get("qry")
     if qry:
@@ -610,6 +636,7 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
     scenarios = model.get("scenarios") or []
     narratives = model.get("narratives") or []
     pivotal_evts = _collect_pivotal_evts(model)
+    instances = instances_of(model)  # 多重の集約の前提を「いずれかの…が」と読む
 
     scenarios_by_name: dict[str, dict] = {}
     scenarios_by_cmd: dict[str, list[dict]] = {}
@@ -677,7 +704,7 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                     lines = ["前提で分かれる（どれか 1 つ）"]
                     for cand in group:
                         mark = "✓ " if cand is pol else "・"
-                        cond = requires_text(cand.get("requires"), glossary_index)
+                        cond = requires_text(cand.get("requires"), glossary_index, instances=instances)
                         lines.append(
                             f"{mark}{localize(cand.get('name', ''), glossary_index)}"
                             + (f"（{cond}）" if cond else "")
@@ -700,7 +727,8 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                 visited_policies.add(pol_name)
                 runs = [x["name"] for x in scenarios_by_cmd.get(pol.get("cmd"), [])] if pol.get("cmd") else []
                 drawn = {k: v for k, v in pol.items() if k != "evt"} if runs else pol
-                pol_notes = _policy_steps_to_notes(drawn, glossary_index, pivotal_evts=pivotal_evts)
+                pol_notes = _policy_steps_to_notes(drawn, glossary_index, pivotal_evts=pivotal_evts,
+                                                   instances=instances)
                 if not runs and not pol.get("evt"):
                     pol_notes[0].no_result = True
                 if gateway is not None:
@@ -761,7 +789,8 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
             if rej is not None:
                 # via が errs[].err を指す: この流れではこの操作が断られて終わる（S1 T37）
                 notes = [n for n in _scenario_steps_to_notes(sc, glossary_index, active_br=None,
-                                                             pivotal_evts=pivotal_evts) if n.kind != "event"]
+                                                             pivotal_evts=pivotal_evts, instances=instances)
+                         if n.kind != "event"]
                 rnote = Note(kind="rejected", label=localize(rej.get("err", ""), glossary_index))
                 why = str(rej.get("cond") or "")
                 rnote.badges.append(("err", f"✕ {why}" if why else "✕ 断られる",
@@ -808,7 +837,7 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
 
             cur_evt = active_br.get("evt") if active_br else sc.get("evt")
             notes = _scenario_steps_to_notes(
-                sc, glossary_index, active_br=active_br, pivotal_evts=pivotal_evts
+                sc, glossary_index, active_br=active_br, pivotal_evts=pivotal_evts, instances=instances
             )
             if notes:
                 ctx = sc.get("ctx", "")
@@ -879,7 +908,8 @@ def build_provisional_flow(model: dict, glossary_index: dict[str, str]) -> Flow 
     for sc in scenarios:
         if not isinstance(sc, dict):
             continue
-        notes = _scenario_steps_to_notes(sc, glossary_index, pivotal_evts=pivotal_evts)
+        notes = _scenario_steps_to_notes(sc, glossary_index, pivotal_evts=pivotal_evts,
+                                         instances=instances_of(model))
         if not notes:
             continue
         ctx = sc.get("ctx", "")
@@ -2626,7 +2656,7 @@ def render_policy_cards(model: dict, glossary_index: dict[str, str]) -> str:
         timer = p.get("timer") if isinstance(p.get("timer"), dict) else None
         if timer and timer.get("note"):
             rows.append(f'<div class="why">⏱ {esc(timer["note"])}</div>')
-        req = requires_text(p.get("requires"), glossary_index)
+        req = requires_text(p.get("requires"), glossary_index, instances=instances_of(model))
         if req:
             rows.append(f'<div class="req-line"><strong>前提:</strong> {esc(req)}'
                         ' <span class="why">（満たさないときは起動しない）</span></div>')
@@ -2669,7 +2699,7 @@ def render_scenario_cards(model: dict, glossary_index: dict[str, str]) -> str:
             who.append(f'<strong>集約:</strong> {_ident_html(str(sc["agg"]), glossary_index)}')
         if who:
             rows.append("<div>" + " · ".join(who) + "</div>")
-        req = requires_text(sc.get("requires"), glossary_index)
+        req = requires_text(sc.get("requires"), glossary_index, instances=instances_of(model))
         if req:
             rows.append(f'<div class="req-line"><strong>前提:</strong> {esc(req)}'
                         ' <span class="why">（満たさないときは断る）</span></div>')
@@ -2689,7 +2719,7 @@ def render_scenario_cards(model: dict, glossary_index: dict[str, str]) -> str:
                     bits.append("→ " + _ident_html(str(br["evt"]), glossary_index))
                 if br.get("err"):
                     bits.append(f'→ <code class="err-code">{esc(br["err"])}</code>')
-                bb = branch_badges(br, glossary_index)
+                bb = branch_badges(br, glossary_index, instances_of(model))
                 if bb:
                     bits.append(badges_html(bb))
                 tos = as_state_list(br.get("to"))
@@ -2738,15 +2768,19 @@ CHECK_OVERALL_JA: dict[str, tuple[str, str]] = {
 
 
 def _cond_text(cond, glossary_index: dict[str, str]) -> str:
-    """stateCondition 1 つを「支払が 支払済」の形に。"""
+    """stateCondition 1 つを「支払が 支払済」の形に（every は「すべての…が」、none は「どの…も … でない」）。"""
     if not isinstance(cond, dict):
         return ""
     agg = str(cond.get("agg") or "")
     states = cond.get("in") or []
     if isinstance(states, str):
         states = [states]
-    return (f"{localize(agg, glossary_index)}が "
-            + "／".join(state_label(agg, s, glossary_index) for s in states))
+    st = "／".join(state_label(agg, s, glossary_index) for s in states)
+    if cond.get("none") is True:
+        return f"どの{localize(agg, glossary_index)}も {st} でない"
+    if cond.get("every") is True:
+        return f"すべての{localize(agg, glossary_index)}が {st}"
+    return f"{localize(agg, glossary_index)}が {st}"
 
 
 def _check_result_class(result: str) -> str:

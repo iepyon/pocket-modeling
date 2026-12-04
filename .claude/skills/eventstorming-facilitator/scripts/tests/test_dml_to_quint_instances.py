@@ -269,7 +269,7 @@ class MultiShapeTest(unittest.TestCase):
         _, gen = build(double_booking())
         _, shown, _, alts = gen.reach[0]
         self.assertIn("Booking（2 件のどれか）", shown)
-        self.assertEqual([v for v, _ in alts], ["st_Booking_0", "st_Booking_1"])
+        self.assertEqual([v for v, _ in alts[0]], ["st_Booking_0", "st_Booking_1"])  # 1 項（ある件が）
 
     def test_typechecks_with_quint(self):
         quint = os.environ.get("QUINT_BIN")

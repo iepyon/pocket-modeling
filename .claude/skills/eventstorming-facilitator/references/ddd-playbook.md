@@ -121,7 +121,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 
 - 構造: `err_name_quality`（数字入りコード風 / 1 語の汎用語を検出）、`invariant_refs`（`invariants[]` / `requires` の集約・状態が実在するか）。
 - 意味: [`checks/scenario-rules-quality.md`](./checks/scenario-rules-quality.md)（rule=不変条件か・err=業務エラーか・why/when 補強）。
-- モデル検査: `dmlctl quint <file> --check`（`invariants[]` が守られるか、各条件に到達できるか）。同じ種類の集約どうしの取り合い（同じ枠を 2 人が取る・誰かの繰り上げ中に別の人が取り消す）は、その集約に `instances: 2`（1〜3）を書いて検査する。このとき `requires` は「ある件が」（「どの件も…でない」は書けない）、`never` に同じ集約を 2 回書くと「別々の 2 件が同時に」。業務より強い `requires` を足して 1 件の抽象に合わせるより先にこちらを使う。liveness は配送・タイマー満了・人の操作を順不同に探索する（期限内の取り消し・配送中の割り込みも反例になる）。手順と報告の文言は [`quality-check.md`](./quality-check.md) §標準フロー 3。
+- モデル検査: `dmlctl quint <file> --check`（`invariants[]` が守られるか、各条件に到達できるか）。同じ種類の集約どうしの取り合い（同じ枠を 2 人が取る・誰かの繰り上げ中に別の人が取り消す）は、その集約に `instances: 2`（1〜3）を書いて検査する。このとき `requires` は既定で「ある件が」。「すべての件が」は `every: true`、「どの件も…でない」（誰も待っていなければ、など）は `none: true` を条件に添える（∃ の条件を補集合で書いて「誰もいない」の代わりにしない。2 件目で破れる）、`never` に同じ集約を 2 回書くと「別々の 2 件が同時に」。業務より強い `requires` を足して 1 件の抽象に合わせるより先にこちらを使う。liveness は配送・タイマー満了・人の操作を順不同に探索する（期限内の取り消し・配送中の割り込みも反例になる）。手順と報告の文言は [`quality-check.md`](./quality-check.md) §標準フロー 3。
 
 ---
 

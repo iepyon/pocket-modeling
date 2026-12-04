@@ -258,7 +258,7 @@ DML は **`docs/eventstorming/<session>.dml.yaml`** 1 ファイルに **YAML 直
 - **POLICY が起動する CMD へ `next` でつなぐのは、前のシナリオがその POLICY の `trg` を発行するときだけ**: ビルダーは「前の evt → POLICY → `next` のシナリオ」と描くので、`trg` を発行しないシナリオから直結すると「〜が起きたら〜する」という起動条件が図から消える。間に `trg` を発行するシナリオを挟むか、人が起動する経路なら人の `actor` でシナリオを分ける（行き先が人の actor なら `next_bypasses_policy` は警告しない）。POLICY のガードは POLICY の `rules[]` に書き、POLICY の CMD に人でない actor のシナリオは置かない。人の経路のシナリオを置くなら `evt` / `agg` を POLICY と揃える（`policy_scenario_overlap` が警告。詳細: playbook §6）。
 - **時間が絡む業務は、期限を散文に流さない**: 「〜日以内」「〜までに届かなければ」「毎週〜曜」が出たら、起点の出来事・待つ時間・やめる出来事・繰り返すかを聞き、`policies[].timer` に書く（`within` は最大の遅れ、`timer.after` は最低の待ち。聞き方は session-guide「時間・期限の聞き出し」、書き方は playbook §6）。「どの待ち状態からでも〜で閉じる」は `transitions[].from` に配列を書く。期限切れを判定するのが人（朝の見回りなど）なら、期限の数え方は人のシナリオの `rules[]` に、「期限が来た」EVT だけを出す timer POLICY を足すかは任意（状態を変えるのは人のシナリオ。playbook §6）。
 
-- **フェーズ 5 で、複数の集約にまたがる決まりは検査できる形でも書く**: 「答え待ちの相談があるあいだは提出できない」のように**他の集約の状態**が出てくる決まりは、`rules` の自然文だけだと何も検査されない。前提なら実行するシナリオ／ポリシーの `requires`（`{agg, in: [状態]}`）、「同時に成り立ってはいけない状態の組」なら `invariants[]`（`kind: safety` の `never`）にも書く。1 つの集約の中の決まりは `transitions`、属性・回数・権限は `rules`（検査されない）に書く。1 つの CMD に分岐が 2 つ以上あるシナリオでは、`brs[].to` で状態を変える分岐の遷移先も書く（書かないとモデル検査が出現順で推測し、外れると偽の反例が出る）。分岐ごとに選ばれる条件が他の集約の状態で決まるなら、`brs[].requires` に書く（モデル検査は前提を満たす分岐だけを選ぶ）。これらに出てくる集約は、生成を `from: NONE` の遷移で書く（モデルの範囲外で生まれる集約は、代わりに `aggregates[].initial` に初期状態を書く）。詳細: playbook §3「決まりの書き分け」・§8「transitions[] の初期化規約」。
+- **フェーズ 5 で、複数の集約にまたがる決まりは検査できる形でも書く**: 「答え待ちの相談があるあいだは提出できない」のように**他の集約の状態**が出てくる決まりは、`rules` の自然文だけだと何も検査されない。前提なら実行するシナリオ／ポリシーの `requires`（`{agg, in: [状態]}`。「誰も〜していなければ」は `none: true`、「全員が〜なら」は `every: true` を添える）、「同時に成り立ってはいけない状態の組」なら `invariants[]`（`kind: safety` の `never`）にも書く。1 つの集約の中の決まりは `transitions`、属性・回数・権限は `rules`（検査されない）に書く。1 つの CMD に分岐が 2 つ以上あるシナリオでは、`brs[].to` で状態を変える分岐の遷移先も書く（書かないとモデル検査が出現順で推測し、外れると偽の反例が出る）。分岐ごとに選ばれる条件が他の集約の状態で決まるなら、`brs[].requires` に書く（モデル検査は前提を満たす分岐だけを選ぶ）。これらに出てくる集約は、生成を `from: NONE` の遷移で書く（モデルの範囲外で生まれる集約は、代わりに `aggregates[].initial` に初期状態を書く）。詳細: playbook §3「決まりの書き分け」・§8「transitions[] の初期化規約」。
 
 **書き出し後の品質チェック（必須）**: 詳細は `references/quality-check.md`。
 
@@ -282,7 +282,7 @@ DML は **`docs/eventstorming/<session>.dml.yaml`** 1 ファイルに **YAML 直
 | `queries[]` | リードモデル候補（name/ctx/purpose/users/sources/formula） |
 | `domains[]` | ドメイン分類（任意） |
 | `contexts[]` | BC 宣言（name/description 散文/lang/up/dn/aggs 軽量名簿） |
-| `aggregates[]` | AGG 詳細（name/ctx/purpose/background/constraints/states/transitions/attrs/events、検査用の任意 `initial` / `instances`（1〜3。同じ種類を N 件同時に扱い、取り合いを検査する。状態数は件数の累乗）） |
+| `aggregates[]` | AGG 詳細（name/ctx/purpose/background/constraints/states/transitions/attrs/events、検査用の任意 `initial` / `instances`（1〜3。同じ種類を N 件同時に扱い、取り合いを検査する。状態数は件数の累乗。状態の条件は既定「ある件が」、`every: true` で「すべての件が」、`none: true` で「どの件も…でない」）） |
 | `scenarios[]` | Scenario（name/ctx/actor/cmd/evt/agg/rules/errs/brs/`next`/`requires`）。`next` と `brs[].terminal` でフロー連鎖を駆動。`requires` と `brs[].to` はモデル検査が読む |
 | `policies[]` | Policy / EVENTUAL-TX（name/ctx/trg/cmd/evt/agg/requires/`rules`/`timer`/`within`） |
 | `invariants[]` | 集約をまたぐ不変条件（name/kind: safety\|liveness/never または when・eventually）。`dmlctl quint --check` で検査（playbook §3） |
