@@ -284,11 +284,11 @@ DML は **`docs/eventstorming/<session>.dml.yaml`** 1 ファイルに **YAML 直
 | `contexts[]` | BC 宣言（name/description 散文/lang/up/dn/aggs 軽量名簿） |
 | `aggregates[]` | AGG 詳細（name/ctx/purpose/background/constraints/states/transitions/attrs/events） |
 | `scenarios[]` | Scenario（name/ctx/actor/cmd/evt/agg/rules/errs/brs/`next`/`requires`）。`next` と `brs[].terminal` でフロー連鎖を駆動。`requires` と `brs[].to` はモデル検査が読む |
-| `policies[]` | Policy / EVENTUAL-TX（name/ctx/trg/cmd/evt/agg/requires） |
+| `policies[]` | Policy / EVENTUAL-TX（name/ctx/trg/cmd/evt/agg/requires/`rules`/`timer`/`within`） |
 | `invariants[]` | 集約をまたぐ不変条件（name/kind: safety\|liveness/never または when・eventually）。`dmlctl quint --check` で検査（playbook §3） |
 | `decisions[]` | 意思決定ログ（id/topic/chosen/options/affects） |
 
-HTML の 9 セクションは上記フィールドから機械的に組み立てられる（レンダリング詳細は
+HTML の 11 セクションは上記フィールドから機械的に組み立てられる（レンダリング詳細は
 `scripts/RENDER_SPEC.md`。ビルド改修時のみ参照）。
 
 **`contexts[].description`（BC 散文）**: 境界の理由 / 含むシナリオ / 目的 / 背景 / 制約 を

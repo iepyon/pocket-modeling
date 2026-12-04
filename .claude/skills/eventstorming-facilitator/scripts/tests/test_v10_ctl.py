@@ -222,7 +222,7 @@ class ViaTest(unittest.TestCase):
     def test_via_refs_resolved(self):
         f = C.flow_chain_resolution(self._model({"確かめる": "Nope", "無い": "Overdue"}))
         msgs = " / ".join(x.message for x in f)
-        self.assertIn("'無い' が scenarios[].name に解決できません", msgs)
+        self.assertIn("'無い' が scenarios[].name にも policies[].name にも解決できません", msgs)
         self.assertIn("'Nope' はそのシナリオの brs[].evt にありません", msgs)
 
     def test_flow_causality_follows_via(self):

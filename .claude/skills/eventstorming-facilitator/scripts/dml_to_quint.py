@@ -85,9 +85,8 @@
 - 誰が起こすか（シナリオの actor）:
   * 人（既定）: 環境の一手。narrative の entry、`next` / `brs[].next` の先行 EVT 発生後、またはどの POLICY も
     発行しない自発的な操作（外部起因）のとき、いつでも出せる。liveness では「人が動かなければ止まる」
-  * 人でない（actor の語が System / Scheduler / Timer / Batch / Agent / Bot / Job / Cron / Clock / Service /
-    Engine / Worker / Daemon / Robot / Automation / Translator / Gateway / Monitor、または日本語の
-    システム / タイマー / バッチ / 定時 / 自動 / スケジューラ を含む）:
+  * 人でない（actor が System / Scheduler / Timer / Clock / Batch / Cron / Robot / Agent / Bot、または
+    これらで終わる名前。構造チェック next_bypasses_policy と同じ判定 dml_filters.checks._is_automated_actor）:
     - POLICY と同じ CMD なら、環境の一手にしない（POLICY の配送でだけ起きる）。そのシナリオの requires は
       その POLICY の配送の前提に加え、evt / brs は CMD の結果として使う（POLICY のガードの置き場所）。
       自然文の policies[].rules / scenarios[].rules は読まない
@@ -162,8 +161,9 @@ from typing import Any
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from dml_filters.checks import _is_automated_actor  # noqa: E402  構造チェック next_bypasses_policy と同じ判定
 from dml_filters.shared import (  # noqa: E402
-    INITIAL_STATE, policy_triggers, scenario_evts, to_list,
+    INITIAL_STATE, external_contexts, from_states, policy_triggers, scenario_evts, to_list,
 )
 
 MODULE = "DmlModel"
@@ -178,14 +178,6 @@ BACKENDS = ("auto", "rust", "typescript")  # --run の評価器
 
 Key = tuple[Any, str]  # (agg 名 or None, cmd 名)
 Cond = tuple[str, tuple[str, ...]]  # 正規化した requires の条件 (agg, in)
-
-# 人でない actor（時刻駆動・システム処理）を表す語。CamelCase の語単位で照合する
-NON_HUMAN_WORDS = {
-    "system", "systems", "scheduler", "schedule", "timer", "batch", "agent", "bot", "job", "cron", "clock",
-    "service", "engine", "worker", "daemon", "robot", "automation", "auto", "translator", "gateway", "monitor",
-}
-NON_HUMAN_JA = ("システム", "タイマー", "バッチ", "定時", "自動", "スケジューラ")
-
 
 def ident(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", s)
@@ -216,13 +208,12 @@ def stvar(agg: str) -> str:
 
 
 def actor_is_human(actor: Any) -> bool:
-    """actor が人か（人でない = 時刻駆動・システム処理）。分からなければ人と見なす（環境の一手で過大近似）。"""
+    """actor が人か（人でない = POLICY と同じ自動の主体）。判定は構造チェック next_bypasses_policy と共有する
+    （System / Scheduler / Timer / Clock / Batch / Cron / Robot / Agent / Bot、およびそれらで終わる名前）。
+    actor が無いときは人と見なす（環境の一手として残すほうが過大近似で安全）。"""
     if not isinstance(actor, str) or not actor:
         return True
-    if any(w in actor for w in NON_HUMAN_JA):
-        return False
-    words = {w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+", actor)}
-    return not (words & NON_HUMAN_WORDS)
+    return not _is_automated_actor(actor)
 
 
 def conds_of(src: dict) -> list[dict]:
@@ -271,7 +262,7 @@ class Model:
         self.duplicates = duplicates
         self.warnings: list[str] = []  # 変換時の注意（分岐の対応づけの推測・壊れていそうな箇所）
         self.notes: list[str] = []  # 変換の扱いの説明（壊れてはいない）
-        self.external = {c["name"] for c in dml.get("contexts") or [] if isinstance(c, dict) and c.get("external")}
+        self.external = external_contexts(dml)
         self.aggs: dict[str, dict] = {}
         for a in dml.get("aggregates") or []:
             if isinstance(a, dict) and a.get("name"):
@@ -291,7 +282,7 @@ class Model:
         for name, agg in self.aggs.items():
             for t in agg.get("transitions") or []:
                 if isinstance(t, dict) and t.get("via"):
-                    for frm in to_list(t.get("from")) or [""]:
+                    for frm in from_states(t) or [""]:
                         self._trs[(name, t["via"])].append((frm, to_list(t.get("to"))))
 
         # POLICY の発火待ちの札。EVT → pend に入れる札、policy の index → 発火に要る札（すべて揃うと発火）。
@@ -474,7 +465,7 @@ class Model:
             trs = [t for t in agg.get("transitions") or [] if isinstance(t, dict)]
             for t in trs:
                 via = t.get("via") or "?"
-                froms = to_list(t.get("from"))
+                froms = from_states(t)
                 if not froms:
                     self.warn(f"{name}: 遷移（via: {via}）に from がありません（この遷移は起きない）")
                 for frm in froms:
@@ -486,7 +477,7 @@ class Model:
                 for to in tos:
                     if to not in states:
                         self.warn(f"{name}: 遷移（via: {via}）の to: {to} が states にありません")
-            creates = any(INITIAL_STATE in to_list(t.get("from")) for t in trs)
+            creates = any(INITIAL_STATE in from_states(t) for t in trs)
             init = agg.get("initial")
             if init:
                 if init != INITIAL_STATE and init not in states:
@@ -618,7 +609,7 @@ class Model:
     def initial(agg: dict) -> str:
         if agg.get("initial"):
             return agg["initial"]
-        if any(isinstance(t, dict) and INITIAL_STATE in to_list(t.get("from")) for t in agg.get("transitions") or []):
+        if any(INITIAL_STATE in from_states(t) for t in agg.get("transitions") or []):
             return INITIAL_STATE
         return (agg.get("states") or [INITIAL_STATE])[0]
 

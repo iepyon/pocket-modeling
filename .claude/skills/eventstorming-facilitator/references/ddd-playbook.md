@@ -484,6 +484,8 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
         倉庫が在庫を引き当てる: StockPartiallyAllocated   # 先頭の StockAllocated ではなくこちらをたどる
       prose: ...
   ```
+
+  同じ出来事をきっかけに、前提（`requires`）が排他な POLICY が 2 つあるとき（例: 待っている人がいれば繰り上げ／いなければ枠を開放）は、図では「分岐 X（前提で分かれる）」として描かれる。どちらをたどるかは `via` のキーに **POLICY 名**を書いて選ぶ（`via: {ReleaseSlotWhenNobodyWaits: SlotReleased}`）。
 - 順序は因果連鎖と整合させる（前 scenario の `evt` が後続 scenario の `cmd` まで policy 連鎖で繋がる）。
 - 同一 `ctx` の連続 sync ステップはビルダーが 1 レーンに併合。`ctx` 変化・policy ステップ・`trgs` join は非同期矢印・sync-bar として描画。
 - **複数 `narratives[].entry` が同一 scenario を指す場合**は当該 scenario の `next` を dict 形式 `{happy: ..., alt-X: ...}` にしてフロー別の継続先を分岐させる。

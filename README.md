@@ -55,7 +55,7 @@ docs/eventstorming/*.dml.yaml ──┬──→ eventstorming_build.py ──�
     │   ├── checks/*.md           # 意味チェック 6 観点（LLM ベース）
     │   └── ...                   # quality-check / causal-check / session-guide ほか
     ├── scripts/
-    │   ├── eventstorming_build.py  # DML → HTML レンダラ（全 9 セクション）
+    │   ├── eventstorming_build.py  # DML → HTML レンダラ（全 11 セクション）
     │   ├── validate_dml.py         # Schema 構文検証
     │   ├── dmlctl.py               # 観点別スライス I/O・構造チェック
     │   ├── dml_to_quint.py         # 【試験的】DML → Quint 変換・モデル検査

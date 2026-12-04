@@ -28,7 +28,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from dml_filters.checks import language_coverage
-from dml_filters.flow_walk import index_policies_by_trg, pick_active_branch
+from dml_filters.flow_walk import index_policies_by_trg, narrative_via, pick_active_branch
+from dml_filters.shared import from_states, to_list
 
 try:
     # DML を構造化して読むためのオプション依存（validate_dml.py と同じ依存）。
@@ -305,12 +306,9 @@ def state_label(agg: str | None, state: str, glossary_index: dict[str, str]) -> 
 
 
 def as_state_list(value) -> list[str]:
-    """`transitions[].from` / `to` の単一 or 配列を配列に揃える（v10 で from も配列可）。"""
-    if value is None or value == "":
-        return []
-    if isinstance(value, list):
-        return [str(v).strip() for v in value if str(v).strip()]
-    return [str(value).strip()]
+    """`brs[].to` / `transitions[].to` の単一 or 配列を配列に揃える（shared.to_list と同じ規約）。
+    `transitions[].from` は `shared.from_states(tr)` を使う。"""
+    return [str(v).strip() for v in to_list(value) if str(v).strip()]
 
 
 def requires_text(reqs, glossary_index: dict[str, str], *, max_states: int = 0) -> str:
@@ -563,24 +561,17 @@ def _append_lane(flow: Flow, bc_name: str, notes: list) -> None:
 def _choose_branch(sc: dict, flow_id: str, via: dict) -> tuple[dict | None, str]:
     """フロー上でたどる分岐と、その決め方を返す。
 
-    決め方（2 つ目の返り値）:
-      - "via"      … narratives[].via[<scenario名>] の evt と一致する分岐（v10）
-      - "terminal" … terminal がこのフロー id の分岐
-      - "default"  … それ以外（terminal の無い分岐 > 先頭。flow_walk.pick_active_branch と同じ規約）
-      - "via-miss" … via に指定があるが一致する分岐が無い（default で選んだ分岐を返す）
-      - "none"     … 分岐が無い
+    分岐の選び方は view（flow-causality）と同じ `flow_walk.pick_active_branch(sc, flow_id, via)`
+    （via > terminal == flow_id > terminal 無し > 先頭）。2 つ目の返り値は決め方:
+      "via" / "via-miss"（via に指定があるが一致する分岐が無い）/ "terminal" / "default" / "none"
     """
     brs = [b for b in (sc.get("brs") or []) if isinstance(b, dict)]
     if not brs:
         return None, "none"
+    br = pick_active_branch(sc, flow_id, via or None)
     want = via.get(sc.get("name")) if isinstance(via, dict) else None
     if want:
-        for br in brs:
-            if br.get("evt") == want:
-                return br, "via"
-    br = pick_active_branch(sc, flow_id)
-    if want:
-        return br, "via-miss"
+        return br, ("via" if br is not None and br.get("evt") == want else "via-miss")
     if br is not None and br.get("terminal") == flow_id:
         return br, "terminal"
     return br, "default"
@@ -617,7 +608,8 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
     v10 の描き分け:
       - 同じきっかけの POLICY どうしで requires が排他なら、分岐（X）の付箋を置いて 1 本だけたどる
         （via に POLICY 名か、その POLICY の evt があればそれを、無ければ先頭を選ぶ）
-      - POLICY が出した CMD・EVT と同じシナリオに `next` で着いたら、二重に描かない（S2-#5, S3-#15）
+      - POLICY の cmd を実行するシナリオがあれば、POLICY の付箋に evt を描かず、そのシナリオへ引き継ぐ
+        （next が無ければそこへ進む。EVT は 1 回だけ。flow-causality view と同じ規則。S2-#5, S3-#15）
       - 既に描いた POLICY / シナリオに戻る連鎖は、たどらずに「↩ 〜に戻る（繰り返し）」の印を付ける
       - 図の上の注意: alt の entry が via 無しでハッピーパスと同じ分岐をたどる／
         ハッピーパスの本線が terminal によって途中で終わる
@@ -646,6 +638,8 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
         None,
     )
 
+    happy_via = narrative_via(model, happy_id) if happy_id else {}
+
     # evt 名 → トリガーされる policies のリスト
     policies_by_trg = index_policies_by_trg(model)
 
@@ -663,14 +657,18 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
         ctx_box = [None]  # [prev_ctx] — closure 経由で更新するため list
         visited_scenarios: list[str] = []
         visited_policies: set[str] = set()
-        policy_cmds: set[str] = set()   # この図で POLICY が出した CMD
-        policy_evts: set[str] = set()   # この図で POLICY が描いた EVT
         excluded_cmds: set[str] = set()  # 排他の分岐 X で選ばなかった POLICY の CMD
 
-        def emit_policies(evt: str, chain: tuple[str, ...] = ()) -> None:
-            """evt をきっかけとする policy を再帰的に挿入する。"""
+        def emit_policies(evt: str, chain: tuple[str, ...] = ()) -> list[str]:
+            """evt をきっかけとする policy を再帰的に挿入し、引き継ぎ先のシナリオ名を返す。
+
+            view（flow-causality）と同じ規則: POLICY の cmd を実行するシナリオ（同じ cmd）が
+            あれば、POLICY の付箋には evt を描かず、そのシナリオを「引き継ぎ先」として返す
+            （EVT はシナリオ側で 1 回だけ描く。S2-#5・S3-#15）。無ければ POLICY の evt を描き、
+            その evt からの連鎖を再帰でたどる。"""
+            handoffs: list[str] = []
             if not evt:
-                return
+                return handoffs
             for group in group_exclusive_policies(policies_by_trg.get(evt, [])):
                 pol = group[0]
                 gateway: Note | None = None
@@ -704,7 +702,9 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                 if pol_name in visited_policies:
                     continue
                 visited_policies.add(pol_name)
-                pol_notes = _policy_steps_to_notes(pol, glossary_index, pivotal_evts=pivotal_evts)
+                runs = [x["name"] for x in scenarios_by_cmd.get(pol.get("cmd"), [])] if pol.get("cmd") else []
+                drawn = {k: v for k, v in pol.items() if k != "evt"} if runs else pol
+                pol_notes = _policy_steps_to_notes(drawn, glossary_index, pivotal_evts=pivotal_evts)
                 if gateway is not None:
                     pol_notes.insert(0, gateway)
                 pol_ctx = pol.get("ctx", "")
@@ -713,20 +713,14 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                 _mark_prev_async(flow, join=bool(trgs), join_mode=join_mode)
                 _append_lane(flow, pol_ctx, pol_notes)
                 ctx_box[0] = pol_ctx
-                if pol.get("cmd"):
-                    policy_cmds.add(pol["cmd"])
-                if pol.get("evt"):
-                    policy_evts.add(pol["evt"])
+                if runs:
+                    handoffs.extend(r for r in runs if r not in handoffs)
+                elif pol.get("evt"):
                     # 再帰: この policy が emit する evt で更に triggering policies を辿る
-                    emit_policies(pol["evt"], chain + (pol_name,))
-                elif pol.get("cmd"):
-                    # evt を持たない POLICY の CMD が、この図で既に描いたシナリオの CMD なら輪
-                    for back in scenarios_by_cmd.get(pol["cmd"], []):
-                        if back.get("name") in visited_scenarios:
-                            _add_badge(flow, ("loop",
-                                              f"↩ 「{back['name']}」に戻る（繰り返し）",
-                                              "POLICY がこの図の前の手順をもう一度起こす"))
-                            break
+                    handoffs.extend(
+                        h for h in emit_policies(pol["evt"], chain + (pol_name,)) if h not in handoffs
+                    )
+            return handoffs
 
         current = entry
         while current:
@@ -743,9 +737,6 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                 )
                 break
 
-            if sc.get("cmd") and sc["cmd"] in excluded_cmds:
-                # 分岐 X で選ばなかった側の CMD のシナリオ。この流れはそこへは進まない
-                break
             active_br, how = _choose_branch(sc, flow_id, via)
             n_brs = len([b for b in (sc.get("brs") or []) if isinstance(b, dict)])
             if how == "via-miss":
@@ -755,7 +746,7 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                 )
             elif (
                 kind == "alt" and current == entry and how == "default" and n_brs > 1
-                and happy_id and pick_active_branch(sc, happy_id) is active_br
+                and happy_id and pick_active_branch(sc, happy_id, happy_via or None) is active_br
             ):
                 ev_label = localize((active_br or {}).get("evt", ""), glossary_index)
                 flow.warnings.append(
@@ -780,13 +771,6 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
             notes = _scenario_steps_to_notes(
                 sc, glossary_index, active_br=active_br, pivotal_evts=pivotal_evts
             )
-            if sc.get("cmd") and sc["cmd"] in policy_cmds:
-                # POLICY が既に出した CMD のシナリオ。同じ EVT なら描かない（二重描画を防ぐ）。
-                # 違う EVT（POLICY の CMD の別の結果）なら EVT の付箋だけを足す
-                if cur_evt and cur_evt in policy_evts:
-                    notes = []
-                else:
-                    notes = [x for x in notes if x.kind == "event"]
             if notes:
                 ctx = sc.get("ctx", "")
                 if flow.lanes and ctx == ctx_box[0]:
@@ -796,8 +780,7 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                     _append_lane(flow, ctx, notes)
                 ctx_box[0] = ctx
 
-            if cur_evt:
-                emit_policies(cur_evt)
+            handoffs = emit_policies(cur_evt) if cur_evt else []
 
             # active_br が当フローの終端宣言なら、ここで終わる
             if active_br and active_br.get("terminal") == flow_id:
@@ -815,6 +798,13 @@ def build_flows_from_dml(model: dict, glossary_index: dict[str, str]) -> list[Fl
                     next_name = next_value.get(flow_id)
                 else:
                     next_name = None
+            # next が無いとき（または next が分岐 X で選ばなかった側の CMD のシナリオのとき）は
+            # POLICY の引き継ぎ先へ進む（view の _route と同じ。既出なら上の「戻る」印になる）
+            nxt_sc = scenarios_by_name.get(next_name) if next_name else None
+            if nxt_sc and nxt_sc.get("cmd") in excluded_cmds:
+                next_name = None
+            if not next_name and handoffs:
+                next_name = handoffs[0]
             current = next_name
 
         if flow.lanes:
@@ -2219,7 +2209,7 @@ def _render_state_diagram(agg: dict, glossary_index: dict[str, str]) -> str:
     for t in transitions:
         if not isinstance(t, dict):
             continue
-        froms = as_state_list(t.get("from"))
+        froms = [str(x) for x in from_states(t)]
         targets = as_state_list(t.get("to"))
         via = str(t.get("via", "")).strip()
         if not froms or not targets:
@@ -2305,7 +2295,7 @@ def render_agg_cards_from_dml(
         if a["transitions"]:
             items = []
             for t in a["transitions"]:
-                frm_html = " | ".join(_state_label(x) for x in as_state_list(t.get("from"))) or "?"
+                frm_html = " | ".join(_state_label(str(x)) for x in from_states(t)) or "?"
                 to = t.get("to", "")
                 to_html = (
                     " | ".join(_state_label(str(x)) for x in to)

@@ -445,9 +445,9 @@ class ActorKindTest(unittest.TestCase):
 
     def test_actor_classification(self):
         from dml_to_quint import actor_is_human
-        for a in ("System", "Scheduler", "BatchJob", "Timer", "AIAgent", "EdiTranslator", "PaymentService", "定時バッチ"):
+        for a in ("System", "Scheduler", "Timer", "NightlyBatch", "DraftingAgent", "ReceptionRobot", "ChatBot"):
             self.assertFalse(actor_is_human(a), a)
-        for a in ("Patient", "ReceptionStaff", "ThirdPartyLogistics", "Accountant", "SystemAdmin" if False else "ItAdmin", None):
+        for a in ("Patient", "ReceptionStaff", "ThirdPartyLogistics", "Accountant", "SystemAdmin", "EdiTranslator", None):
             self.assertTrue(actor_is_human(a), a)
 
     def test_system_scenario_with_policy_cmd_is_not_a_user_move(self):

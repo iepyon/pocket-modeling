@@ -341,6 +341,7 @@ def flow_chain_resolution(model: dict) -> list[Finding]:
     """
     scs_names = {s.get("name") for s in (model.get("scenarios") or []) if isinstance(s, dict)}
     sc_by_name = {s.get("name"): s for s in (model.get("scenarios") or []) if isinstance(s, dict)}
+    pol_by_name = {p.get("name"): p for p in (model.get("policies") or []) if isinstance(p, dict) and p.get("name")}
     narrative_ids = {
         n.get("id") for n in (model.get("narratives") or []) if isinstance(n, dict)
     }
@@ -365,11 +366,25 @@ def flow_chain_resolution(model: dict) -> list[Finding]:
         if isinstance(via, dict):
             for sname, evt in via.items():
                 sc = sc_by_name.get(sname)
+                pol = pol_by_name.get(sname)
+                if sc is None and pol is not None:
+                    # 排他な POLICY（requires で分かれる）のどちらをたどるかを POLICY 名で選ぶ書き方
+                    if evt and pol.get("evt") and evt != pol.get("evt"):
+                        findings.append(Finding(
+                            kind="flow_chain_resolution",
+                            path=f"narratives[{i}].via",
+                            message=(
+                                f"narrative '{nid}' の via '{sname}: {evt}' — POLICY '{sname}' の evt は "
+                                f"'{pol.get('evt')}' です"
+                            ),
+                            slice={"narrative": nid, "policy": sname, "evt": evt},
+                        ))
+                    continue
                 if sc is None:
                     findings.append(Finding(
                         kind="flow_chain_resolution",
                         path=f"narratives[{i}].via",
-                        message=f"narrative '{nid}' の via のキー '{sname}' が scenarios[].name に解決できません",
+                        message=f"narrative '{nid}' の via のキー '{sname}' が scenarios[].name にも policies[].name にも解決できません",
                         slice={"narrative": nid, "scenario": sname},
                     ))
                     continue
