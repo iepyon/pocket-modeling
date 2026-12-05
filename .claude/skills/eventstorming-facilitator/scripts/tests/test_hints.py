@@ -34,7 +34,7 @@ class HintConditionalTest(unittest.TestCase):
         h = items_hint("policies")
         self.assertIn("conditional", h)
         joined = " / ".join(h["conditional"])
-        self.assertIn("bulk: true", joined)
+        self.assertIn("bulk が true", joined)
         self.assertIn("qry", joined)
 
     def test_policy_exclusive_trg_trgs(self):

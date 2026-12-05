@@ -149,6 +149,50 @@ def b20_brs_to_typo(m): "brs[].to が遷移先に無い"; s=sc(m,"客が支払�
 @pat
 def b21_policy_targets_user_flow(m): "次のシナリオが next と POLICY の両方で起動される"; m["policies"].append({"name":"PayOnPlaced","ctx":"o","trg":"OrderPlaced","agg":"Order","cmd":"PayOrder"})
 @pat
+def b22_system_scenario_as_next_target(m):
+    "POLICY と同じ CMD の System シナリオが next の行き先（人の操作に化けると、支払い前に出荷できる偽の反例）"
+    sc(m,"客が注文する")["next"]="システムが出荷する"
+@pat
+def b23_timer_policy(m):
+    "出荷をタイマーにする（注文から一定時間後・支払い済みなら出荷。取消で取り消し）"
+    p=pol(m,"ShipOnPaid"); p["trg"]="OrderPlaced"; p["timer"]={"after":"注文から3日","cancel_on":["OrderCancelled"]}
+    p["requires"]=[{"agg":"Order","in":["PAID"]}]
+@pat
+def b24_timer_cancel_never_emitted(m):
+    "タイマーの cancel_on の EVT を誰も出さない（取り消されない）"
+    pol(m,"ShipOnPaid")["timer"]={"after":"1日","cancel_on":["OrderRefunded"]}
+@pat
+def b25_branch_requires_partial(m):
+    "分岐の前提（brs[].requires）がすべての場合を覆わない"
+    s=sc(m,"客が支払う"); del s["evt"]
+    s["brs"]=[{"evt":"OrderPaid","to":"PAID","requires":[{"agg":"Stock","in":["FREE"]}]},
+              {"evt":"PayDeferred","requires":[{"agg":"Stock","in":["NONE"]}]}]
+@pat
+def b26_from_list(m):
+    "遷移元が配列（どの状態からでも取り消せる）"
+    a=agg(m,"Order"); a["transitions"][2]["from"]=["PLACED","PAID"]
+@pat
+def b27_initial_instead_of_creation(m):
+    "範囲外で生まれる集約（initial を書き、生成の遷移を書かない）"
+    a=agg(m,"Stock"); a["transitions"].pop(0); a["initial"]="FREE"; m["scenarios"].pop(3)
+@pat
+def b28_instances_two_orders(m):
+    "注文を 2 件同時に扱う（instances: 2）。条件は「ある注文が」なので、別の注文の支払いで出荷されうる"
+    agg(m,"Order")["instances"]=2
+@pat
+def b29_instances_correlated_timer(m):
+    "注文 2 件・注文の EVT から同じ注文へのタイマー（件を引き継ぐ）。支払いで同じ件のタイマーだけ取り消す"
+    agg(m,"Order")["instances"]=2
+    m["policies"].append({"name":"CancelUnpaid","ctx":"o","trg":"OrderPlaced","agg":"Order","cmd":"CancelOrder",
+                          "timer":{"after":"1日","cancel_on":["OrderPaid"]}})
+    m["invariants"].append({"name":"TwoPaid","kind":"safety",
+                            "never":[{"agg":"Order","in":["PAID"]},{"agg":"Order","in":["PAID"]}]})
+@pat
+def b30_instances_more_conditions_than_instances(m):
+    "多重の集約の条件を instances より多く並べる（決して破れない）"
+    agg(m,"Order")["instances"]=2
+    m["invariants"][0]["never"]=[{"agg":"Order","in":["PAID"]}]*3
+@pat
 def c01_empty(m): "空の DML"; m.clear()
 @pat
 def c02_no_scenarios(m): "集約と不変条件だけ（操作が無い）"; m["scenarios"]=[]; m["policies"]=[]; m["narratives"]=[]

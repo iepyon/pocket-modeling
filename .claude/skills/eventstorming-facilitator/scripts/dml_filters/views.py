@@ -13,7 +13,9 @@ from typing import Any, Callable
 from .flow_walk import (
     index_policies_by_trg as _index_policies_by_trg,
     pick_active_branch as _pick_active_branch,
+    via_rejection,
 )
+from .shared import policies_exclusive, policy_triggers
 
 
 # ============================================================
@@ -26,9 +28,11 @@ def session_meta(model: dict, **_) -> Any:
     return {"session": model.get("session") or {}}
 
 
-def narratives(model: dict, **_) -> Any:
-    """散文（ハッピーパス + 代替シナリオ）のみ抽出。kind:happy が先頭、kind:alt が後続。"""
+def narratives(model: dict, *, id: str | None = None, **_) -> Any:
+    """散文（ハッピーパス + 代替シナリオ）のみ抽出。kind:happy が先頭、kind:alt が後続。`--id` で 1 本に絞る。"""
     ns = model.get("narratives") or []
+    if id:
+        ns = [n for n in ns if isinstance(n, dict) and n.get("id") == id]
     ordered = sorted(
         ns,
         key=lambda n: 0 if isinstance(n, dict) and n.get("kind") == "happy"
@@ -68,16 +72,28 @@ def bc_summary(model: dict, **_) -> Any:
             {
                 k: v
                 for k, v in ctx.items()
-                if k in ("name", "type", "vision", "description", "up", "dn", "aggs", "sub")
+                if k in ("name", "label_ja", "type", "external", "decided_by", "vision",
+                         "description", "up", "dn", "aggs", "sub", "note")
             }
         )
     return {"contexts": summary}
 
 
+# bc-language に添える BC の文脈（語彙の書き分けが意図的か＝ACL / Conformist / 外部かを判断する材料）
+_BC_CONTEXT_KEYS = ("label_ja", "type", "external", "description", "note", "up", "dn")
+
+
 def bc_language(model: dict, *, name: str | None = None, **_) -> Any:
-    """`contexts[name].lang` のみ抽出。name が指定されなければ全 BC の lang を辞書化。"""
+    """`contexts[name].lang` と、語彙の判断に要る BC の文脈を抽出する。
+
+    - `langs`: {BC 名: lang}（従来どおり）
+    - `contexts`: {BC 名: {label_ja, type, external, description, note, up, dn}}（v10）。
+      up/dn の rel（ACL / Conformist / Separate-Ways …）や note に「意図的な書き分け」が書かれていれば、
+      それは表記ゆれではない。external: true の BC は自社で変えられない相手の言葉。
+    name が指定されなければ全 BC。"""
     contexts = model.get("contexts") or []
     out: dict[str, dict] = {}
+    meta: dict[str, dict] = {}
     for ctx in contexts:
         if not isinstance(ctx, dict):
             continue
@@ -85,7 +101,13 @@ def bc_language(model: dict, *, name: str | None = None, **_) -> Any:
         if name and ctx_name != name:
             continue
         out[ctx_name] = ctx.get("lang") or {}
-    return {"langs": out}
+        m = {k: ctx[k] for k in _BC_CONTEXT_KEYS if ctx.get(k) not in (None, "", [])}
+        if m:
+            meta[ctx_name] = m
+    result: dict[str, Any] = {"langs": out}
+    if meta:
+        result["contexts"] = meta
+    return result
 
 
 def agg_detail(model: dict, *, name: str | None = None, **_) -> Any:
@@ -99,38 +121,101 @@ def agg_detail(model: dict, *, name: str | None = None, **_) -> Any:
     return {"aggregates": aggregates}
 
 
+# flow-causality に出すフィールド。schema に足したフィールドが view から落ちると
+# 意味チェックが誤検知する（S2-#6: POLICY の requires/trgs 落ち）。test_flow_causality の
+# 回帰テストが「schema のプロパティはすべて出すか、ここで明示的に別扱いにする」を縛る。
+#   policy step   … name → step。それ以外はすべて verbatim
+#   scenario step … name → step、brs → branches、next は下の規則で必要なときだけ。それ以外は verbatim
+#   branch        … すべて verbatim（taken: true を注入）
+POLICY_STEP_RENAMED = {"name": "step"}
+SCENARIO_STEP_RENAMED = {"name": "step", "brs": "branches", "next": "next"}
+
+
+def _policy_step(pol: dict, cmd_scenarios: list[str]) -> dict:
+    """policy を step に。schema のキーはすべて出す（trgs の mode・requires・timer・rules など）。
+
+    v10: POLICY の cmd を実行するシナリオがあるとき（同じ cmd のシナリオ）、その EVT はシナリオの
+    step に出るので、policy step では `evt` を `evt_at` に移し、`runs: [シナリオ名]` を付ける
+    （同じ EVT が 2 回並ぶ・順序が前後するのを防ぐ。S2-#5）。"""
+    step: dict = {"step": pol.get("name"), "kind": "policy"}
+    for k, v in pol.items():
+        if k == "name":
+            continue
+        step[k] = v
+    if pol.get("trgs") and isinstance(pol["trgs"], dict) and "mode" not in pol["trgs"]:
+        # 省略時の mode（all = すべて揃ったら）を明示する
+        _, mode = policy_triggers(pol)
+        step["trgs"] = {**pol["trgs"], "mode": mode}
+    if cmd_scenarios:
+        step["runs"] = cmd_scenarios
+        if "evt" in step:
+            step["evt_at"] = step.pop("evt")
+    return step
+
+
+def _cmd_scenarios(sc_idx: dict[str, dict]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for name, sc in sc_idx.items():
+        if isinstance(sc, dict) and sc.get("cmd") and name:
+            out.setdefault(sc["cmd"], []).append(name)
+    return out
+
+
 def _emit_policy_chain(
-    evt: str | None, steps: list, visited_pol: set, policies_by_trg: dict[str, list[dict]]
-) -> None:
-    """evt をトリガーとする policy ステップを再帰挿入（policy.evt 連鎖も辿る）。"""
+    evt: str | None,
+    steps: list,
+    visited_pol: set,
+    policies_by_trg: dict[str, list[dict]],
+    by_cmd: dict[str, list[str]] | None = None,
+) -> list[str]:
+    """evt をトリガーとする policy ステップを再帰挿入する（policy.evt 連鎖も辿る）。
+
+    POLICY の cmd を実行するシナリオがある場合は、その先（policy.evt からの連鎖）を
+    ここでは辿らず、シナリオ名を「引き継ぎ先」として返す（呼び出し側がそのシナリオへ進む）。"""
+    handoffs: list[str] = []
     if not evt:
-        return
-    for pol in policies_by_trg.get(evt, []):
+        return handoffs
+    by_cmd = by_cmd or {}
+    siblings = policies_by_trg.get(evt, [])
+    for pol in siblings:
         pname = pol.get("name")
         if not pname or pname in visited_pol:
             continue
         visited_pol.add(pname)
-        step = {
-            "step": pname,
-            "kind": "policy",
-            "ctx": pol.get("ctx"),
-            "trg": pol.get("trg"),
-            "cmd": pol.get("cmd"),
-            "evt": pol.get("evt"),
-        }
-        if pol.get("within") is not None:
-            step["within"] = pol["within"]  # EVENTUAL-TX の遅延許容 SLA
+        runs = by_cmd.get(pol.get("cmd"), []) if pol.get("cmd") else []
+        step = _policy_step(pol, runs)
+        # 同じきっかけで requires が排他な POLICY（どちらか 1 つしか起動しない＝分岐 X。HTML と同じ判定）
+        excl = [q.get("name") for q in siblings if q is not pol and q.get("name") and policies_exclusive(pol, q)]
+        if excl:
+            step["exclusive_with"] = excl
         steps.append(step)
-        if pol.get("evt"):
-            _emit_policy_chain(pol["evt"], steps, visited_pol, policies_by_trg)
+        if runs:
+            handoffs.extend(r for r in runs if r not in handoffs)
+        elif pol.get("evt"):
+            handoffs.extend(
+                h for h in _emit_policy_chain(pol["evt"], steps, visited_pol, policies_by_trg, by_cmd)
+                if h not in handoffs
+            )
+    return handoffs
 
 
 def _branch_view(br: dict, taken: bool) -> dict:
-    """brs 要素を verbatim（cond/evt/pol/next/terminal/after/note）で出し、選択分岐に taken: true を注入。"""
-    out = {k: br[k] for k in ("cond", "evt", "pol", "next", "terminal", "after", "note") if k in br}
+    """brs 要素を verbatim（schema のキーすべて）で出し、選択分岐に taken: true を注入。"""
+    out = dict(br)
     if taken:
         out["taken"] = True
     return out
+
+
+def _scenario_step(name: str, sc: dict, cur_evt: str | None) -> dict:
+    """scenario を step に。schema のキーはすべて出す（requires・rules・errs など）。"""
+    step: dict = {"step": name, "kind": "scenario"}
+    for k, v in sc.items():
+        if k in SCENARIO_STEP_RENAMED:
+            continue
+        step[k] = v
+    step["evt"] = cur_evt
+    return step
 
 
 def _spawnable(br: dict, policies_by_trg: dict[str, list[dict]]) -> bool:
@@ -147,6 +232,9 @@ def _walk(
     visited_sc: set[str],
     queue: deque,
     lead_evt: str | None = None,
+    via: dict | None = None,
+    by_cmd: dict[str, list[str]] | None = None,
+    origin: str = "",
 ) -> list[dict]:
     """start から next 連鎖を辿って step 列を返す（メインパス・sidetrack 共用）。
 
@@ -154,14 +242,16 @@ def _walk(
       {step, kind: scenario-ref} の 1 行参照で停止する（合流・ループの重複展開防止）
     - 非選択分岐は (発生元 scenario 名, br) を queue に積むだけで、ここでは辿らない
     - lead_evt は sidetrack の起点分岐 evt。冒頭でその policy 連鎖を emit する
-    - visited_pol は walk 呼び出しごとに新規（同じ補償 policy がメインと sidetrack の
-      両方に現れることは許容 — 「見えない」ことによる誤検知の防止を優先）
+    - via は narratives[].via（{scenario名: brs[].evt}）。分岐の選択に使う
+    - POLICY の cmd を実行するシナリオ（引き継ぎ先）: next が無ければそこへ進み、
+      next が別のシナリオなら sidetrack として積む
     """
     steps: list = []
     visited_pol: set[str] = set()
-    if lead_evt:
-        _emit_policy_chain(lead_evt, steps, visited_pol, policies_by_trg)
     current = start
+    if lead_evt:
+        handoffs = _emit_policy_chain(lead_evt, steps, visited_pol, policies_by_trg, by_cmd)
+        current = _route(current, handoffs, origin, queue, visited_sc)
     while current:
         if current in visited_sc:
             steps.append({"step": current, "kind": "scenario-ref"})
@@ -171,20 +261,19 @@ def _walk(
         if sc is None:
             steps.append({"step": current, "kind": "unresolved"})
             break
-        active_br = _pick_active_branch(sc, flow_id)
+        rej = via_rejection(sc, via)
+        if rej is not None:
+            # via が errs[].err を指す: この流れでは操作が断られて終わる（EVT なし）
+            step = _scenario_step(current, sc, None)
+            step["rejected"] = {k: rej.get(k) for k in ("err", "cond", "when") if rej.get(k)}
+            steps.append(step)
+            break
+        active_br = _pick_active_branch(sc, flow_id, via)
         cur_evt = active_br.get("evt") if active_br else sc.get("evt")
-        step: dict = {
-            "step": current,
-            "kind": "scenario",
-            "ctx": sc.get("ctx"),
-            "cmd": sc.get("cmd"),
-            "evt": cur_evt,
-        }
+        step = _scenario_step(current, sc, cur_evt)
         brs = [br for br in (sc.get("brs") or []) if isinstance(br, dict)]
         if brs:
             step["branches"] = [_branch_view(br, taken=(br is active_br)) for br in brs]
-            if sc.get("brMode"):
-                step["brMode"] = sc["brMode"]
         terminal_here = bool(active_br and active_br.get("terminal") == flow_id)
         if terminal_here:
             step["terminal"] = flow_id
@@ -192,49 +281,64 @@ def _walk(
         for br in brs:
             if br is not active_br and _spawnable(br, policies_by_trg):
                 queue.append((current, br))
+        handoffs: list[str] = []
         if cur_evt:
-            _emit_policy_chain(cur_evt, steps, visited_pol, policies_by_trg)
+            handoffs = _emit_policy_chain(cur_evt, steps, visited_pol, policies_by_trg, by_cmd)
         if terminal_here:
+            for h in handoffs:
+                queue.append((current, {"next": h, "cond": "POLICY が起動"}))
             break
         # 次の scenario を決定: active_br.next を優先、無ければ sc.next（v6 構文）
-        br_next = active_br.get("next") if active_br else None
-        if br_next:
-            current = br_next
-            continue
-        nv = sc.get("next")
-        if isinstance(nv, str):
-            current = nv
-        elif isinstance(nv, dict):
-            nxt = nv.get(flow_id)
-            if nxt is None:
-                # このフローの継続先が無い next-dict は verbatim 提示して停止
-                # （継続は他フローに属することを明示）
-                step["next"] = nv
-            current = nxt
-        else:
-            current = None
+        nxt = active_br.get("next") if active_br else None
+        if not nxt:
+            nv = sc.get("next")
+            if isinstance(nv, str):
+                nxt = nv
+            elif isinstance(nv, dict):
+                nxt = nv.get(flow_id)
+                if nxt is None:
+                    # このフローの継続先が無い next-dict は verbatim 提示（継続は他フローに属する）
+                    step["next"] = nv
+        current = _route(nxt, handoffs, current, queue, visited_sc)
     return steps
 
 
+def _route(nxt: str | None, handoffs: list[str], origin: str, queue: deque, visited_sc: set[str]) -> str | None:
+    """次に進むシナリオを決める。next が無ければ POLICY の引き継ぎ先へ進み、残りは sidetrack に積む。"""
+    rest = [h for h in handoffs if h != nxt]
+    if not nxt and rest:
+        nxt, rest = rest[0], rest[1:]
+    for h in rest:
+        if h not in visited_sc:
+            queue.append((origin, {"next": h, "cond": "POLICY が起動"}))
+    return nxt
+
+
 def flow_causality(model: dict, *, id: str | None = None, **_) -> Any:
-    """narratives[].entry を起点にフロー連鎖を全分岐込みで抽出（v6 構文 / brs 対応版）。
+    """narratives[].entry を起点にフロー連鎖を全分岐込みで抽出（v6 構文 / brs 対応版・v10 via 対応）。
 
     フロー因果整合性・Saga 完結性のチェック観点に渡すスリム化スライス。
 
     出力構造:
-    - flows[].steps[]: entry からメインパス（_pick_active_branch が選ぶ分岐）を線形に辿った step 列
-      - kind: scenario … {step, ctx, cmd, evt, branches?, brMode?, terminal?, next?}
-        - branches: brs 全件を verbatim（cond/evt/pol/next/terminal/note）で列挙し、
+    - flows[]: {id, title, kind, via?, steps, sidetracks?}
+      - via: narratives[].via（{scenario名: brs[].evt}。このフローがたどる分岐の指定）
+    - flows[].steps[]: entry からメインパス（_pick_active_branch が選ぶ分岐。via 指定を最優先）を線形に辿った step 列
+      - kind: scenario … {step, ctx, actor, agg, cmd, evt, requires?, rules?, errs?, branches?, brMode?, terminal?, next?, …}
+        - scenario のキーは name（→ step）・brs（→ branches）・next 以外すべて verbatim
+        - evt は選んだ分岐の evt（分岐が無ければ scenario の evt）
+        - branches: brs 全件を verbatim（cond/evt/pol/next/terminal/after/requires/to/decided_by/note）で列挙し、
           メインパスが辿った分岐に taken: true
         - terminal: 選択分岐の terminal がこのフロー id のときのみ、その flow-id を出す
-          （next 省略による暗黙終端にはフィールドを出さない。false の合成はしない）
         - next: sc.next が dict でこのフロー id のキーを持たない場合のみ verbatim 提示
-      - kind: policy … scenario/分岐の evt → policy.trg のマッチで自動挿入（policy.evt 連鎖も再帰）
+      - kind: policy … scenario/分岐の evt → policy.trg / trgs のマッチで自動挿入。
+        policy のキーは name（→ step）以外すべて verbatim（trg / trgs{evts, mode} / requires / timer / rules / within …）。
+        policy の cmd を実行するシナリオがあるときは `runs: [シナリオ名]` を付け、evt を `evt_at` に移す
+        （EVT はそのシナリオの step に出る。続きはそのシナリオへ進む）
       - kind: scenario-ref … 既出 scenario への合流・ループ。{step} のみ
       - kind: unresolved … next / entry が解決できない参照
-    - flows[].sidetracks[]: 非選択分岐（next を持つ or evt が policy を起動するもの）の展開チェーン。
-      {from: 分岐元 scenario 名, cond, evt, steps: [...]}。steps の形式はメインパスと同一。
-      sidetrack 内でさらに分岐が湧いた場合もネストせずフラットに追加される（from で辿れる）
+    - flows[].sidetracks[]: 非選択分岐（next を持つ or evt が policy を起動するもの）と、
+      メインパスが進まなかった POLICY の引き継ぎ先の展開チェーン。
+      {from: 分岐元 scenario 名, cond, evt, steps: [...]}。steps の形式はメインパスと同一
 
     `id` で narratives[].id を絞り込み可能。
     """
@@ -244,6 +348,7 @@ def flow_causality(model: dict, *, id: str | None = None, **_) -> Any:
 
     sc_idx = {s.get("name"): s for s in (model.get("scenarios") or []) if isinstance(s, dict)}
     policies_by_trg = _index_policies_by_trg(model)
+    by_cmd = _cmd_scenarios(sc_idx)
 
     result_flows = []
     for n in narratives:
@@ -253,28 +358,16 @@ def flow_causality(model: dict, *, id: str | None = None, **_) -> Any:
         if not entry:
             continue
         flow_id = n.get("id") or ""
+        via = n.get("via") if isinstance(n.get("via"), dict) else None
         visited_sc: set[str] = set()
         queue: deque = deque()
-        steps = _walk(
-            entry,
-            flow_id,
-            sc_idx=sc_idx,
-            policies_by_trg=policies_by_trg,
-            visited_sc=visited_sc,
-            queue=queue,
-        )
+        common = dict(sc_idx=sc_idx, policies_by_trg=policies_by_trg, visited_sc=visited_sc,
+                      queue=queue, via=via, by_cmd=by_cmd)
+        steps = _walk(entry, flow_id, **common)
         sidetracks: list = []
         while queue:
             from_name, br = queue.popleft()
-            st_steps = _walk(
-                br.get("next"),
-                flow_id,
-                sc_idx=sc_idx,
-                policies_by_trg=policies_by_trg,
-                visited_sc=visited_sc,
-                queue=queue,
-                lead_evt=br.get("evt"),
-            )
+            st_steps = _walk(br.get("next"), flow_id, lead_evt=br.get("evt"), origin=from_name, **common)
             if not st_steps:
                 continue
             st: dict = {"from": from_name}
@@ -287,24 +380,33 @@ def flow_causality(model: dict, *, id: str | None = None, **_) -> Any:
             "id": flow_id,
             "title": n.get("title") or flow_id,
             "kind": n.get("kind"),
-            "steps": steps,
         }
+        if via:
+            flow["via"] = via
+        flow["steps"] = steps
         if sidetracks:
             flow["sidetracks"] = sidetracks
         result_flows.append(flow)
     return {"flows": result_flows}
 
 
-def ai_decided(model: dict, **_) -> Any:
-    """本人未確認の決定（decided_by が ai-default / ai-persona）だけを一覧する。
+_AI = ("ai-default", "ai-persona", "ai-assumed")
 
-    自動実行や「おまかせ」で AI が選んだ決定を、本人に確認してもらうときの棚卸し用。"""
+
+def ai_decided(model: dict, **_) -> Any:
+    """本人未確認のもの（decided_by が ai-*）を一覧する。
+
+    自動実行や「おまかせ」で AI が選んだ・仮置きしたものを、本人に確認してもらうときの棚卸し用。
+    - `ai_decided`: decisions[]（従来どおり）
+    - `ai_elements`（v10）: decided_by が ai-* の aggregates / scenarios / policies / invariants /
+      contexts / scenarios[].brs[] / policies[].timer。`ai-assumed` は「仮置きの値」として、
+      その値（brs の after・timer の after など）を `value` に添える"""
     rows = []
     for d in model.get("decisions") or []:
         if not isinstance(d, dict):
             continue
         by = d.get("decided_by")
-        if by not in ("ai-default", "ai-persona"):
+        if by not in _AI:
             continue
         chosen = d.get("chosen")
         label = chosen
@@ -319,32 +421,91 @@ def ai_decided(model: dict, **_) -> Any:
             "affects": d.get("affects") or [],
             "note": d.get("note"),
         })
-    return {"ai_decided": rows, "count": len(rows)}
+
+    elems: list[dict] = []
+
+    def _add(kind: str, name, path: str, item: dict, value=None) -> None:
+        by = item.get("decided_by")
+        if by not in _AI:
+            return
+        row = {"kind": kind, "name": name, "path": path, "decided_by": by}
+        if by == "ai-assumed":
+            row["assumed"] = "仮置きの値（本人未確認）"
+        if value not in (None, "", [], {}):
+            row["value"] = value
+        if item.get("note"):
+            row["note"] = item["note"]
+        elems.append(row)
+
+    for i, c in enumerate(model.get("contexts") or []):
+        if isinstance(c, dict):
+            _add("context", c.get("name"), f"contexts[{i}]", c)
+    for i, a in enumerate(model.get("aggregates") or []):
+        if isinstance(a, dict):
+            _add("aggregate", a.get("name"), f"aggregates[{i}]", a,
+                 {k: a[k] for k in ("ctx", "states", "initial") if a.get(k)})
+    for i, sc in enumerate(model.get("scenarios") or []):
+        if not isinstance(sc, dict):
+            continue
+        _add("scenario", sc.get("name"), f"scenarios[{i}]", sc,
+             {k: sc[k] for k in ("cmd", "evt", "requires") if sc.get(k)})
+        for j, br in enumerate(sc.get("brs") or []):
+            if isinstance(br, dict):
+                _add("branch", f"{sc.get('name')} → {br.get('evt')}", f"scenarios[{i}].brs[{j}]", br,
+                     {k: br[k] for k in ("cond", "after", "requires", "to") if br.get(k)})
+    for i, p in enumerate(model.get("policies") or []):
+        if not isinstance(p, dict):
+            continue
+        _add("policy", p.get("name"), f"policies[{i}]", p,
+             {k: p[k] for k in ("trg", "trgs", "cmd", "within", "requires") if p.get(k)})
+        timer = p.get("timer")
+        if isinstance(timer, dict):
+            _add("timer", p.get("name"), f"policies[{i}].timer", timer,
+                 {k: timer[k] for k in ("after", "cancel_on", "repeat") if timer.get(k) is not None})
+    for i, inv in enumerate(model.get("invariants") or []):
+        if isinstance(inv, dict):
+            _add("invariant", inv.get("name"), f"invariants[{i}]", inv,
+                 {k: inv[k] for k in ("kind", "never", "when", "eventually") if inv.get(k)})
+    out: dict[str, Any] = {"ai_decided": rows, "count": len(rows)}
+    if elems:
+        out["ai_elements"] = elems
+        out["count_elements"] = len(elems)
+    return out
 
 
-def decisions(model: dict, **_) -> Any:
-    """意思決定ログ一覧。"""
-    return {"decisions": model.get("decisions") or []}
+def _filter_named(items: list, name: str | None, key: str = "name") -> list:
+    if not name:
+        return items
+    return [x for x in items if isinstance(x, dict) and x.get(key) == name]
 
 
-def queries(model: dict, **_) -> Any:
-    """リードモデル候補一覧。"""
-    return {"queries": model.get("queries") or []}
+def decisions(model: dict, *, id: str | None = None, name: str | None = None, **_) -> Any:
+    """意思決定ログ一覧。`--id`（または `--name`）で 1 件に絞る。"""
+    return {"decisions": _filter_named(model.get("decisions") or [], id or name, "id")}
 
 
-def scenarios(model: dict, *, ctx: str | None = None, **_) -> Any:
-    """scenarios[] を BC（ctx 名）で絞り込んで返す。"""
+def queries(model: dict, *, name: str | None = None, **_) -> Any:
+    """リードモデル候補一覧。`--name` で 1 件に絞る。"""
+    return {"queries": _filter_named(model.get("queries") or [], name)}
+
+
+def scenarios(model: dict, *, ctx: str | None = None, name: str | None = None, **_) -> Any:
+    """scenarios[] を BC（ctx 名）・シナリオ名（`--name`。cmd 名でも可）で絞り込んで返す。"""
     scs = model.get("scenarios") or []
     if ctx:
         scs = [s for s in scs if isinstance(s, dict) and s.get("ctx") == ctx]
+    if name:
+        scs = [s for s in scs if isinstance(s, dict) and name in (s.get("name"), s.get("cmd"))]
     return {"scenarios": scs}
 
 
-def policies(model: dict, *, ctx: str | None = None, **_) -> Any:
-    """policies[] を BC で絞り込んで返す。"""
+def policies(model: dict, *, ctx: str | None = None, name: str | None = None, **_) -> Any:
+    """policies[] を BC・POLICY 名（`--name`。cmd 名でも可）で絞り込んで返す。"""
     pols = model.get("policies") or []
     if ctx:
         pols = [p for p in pols if isinstance(p, dict) and p.get("ctx") == ctx]
+    if name:
+        pols = [p for p in pols if isinstance(p, dict) and name in (p.get("name"), p.get("cmd"))]
     return {"policies": pols}
 
 
@@ -368,7 +529,7 @@ def coverage(model: dict, **_) -> Any:
     検証（validate）や参照整合（check）とは別レイヤーで、**任意だが揃っているべき**
     フィールドの欠落を数える。期待フィールド:
 
-    - contexts:   description / lang / aggs
+    - contexts:   description / lang / aggs（external: true の BC は description だけ）
     - aggregates: purpose / background / constraints / states / transitions / attrs /
                   events（+ 各 event の params）
     - scenarios:  rules / errs / evt-or-brs
@@ -397,6 +558,9 @@ def coverage(model: dict, **_) -> Any:
         }
 
     def _ctx_expected(c: dict) -> list[str]:
+        if c.get("external") is True:
+            # 外部 BC（自社で変えられない相手）は集約・語彙を持たなくてよい
+            return [] if (c.get("description") or c.get("note")) else ["description|note"]
         return [f for f in ("description", "lang", "aggs") if not c.get(f)]
 
     def _agg_expected(a: dict) -> list[str]:

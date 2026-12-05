@@ -111,6 +111,7 @@ $defs:
       - Upstream-Downstream    # +CML
       - Open-Host-Service      # +CML
       - Published-Language     # +CML
+      - Separate-Ways          # v10・連携しない（意図的に別々に作る）
   relationshipRole:                             # CML ショートコード（roles / prRoles 要素）
     type: string
     enum: [U, D, S, C, OHS, PL, ACL, CF, SK, P]
@@ -126,6 +127,18 @@ $defs:
   bcType:
     type: string
     enum: [FEATURE, APPLICATION, SYSTEM, MICROSERVICE]
+  decidedBy:
+    # 誰が決めたか（任意・省略時は user 扱い）。user=本人 / ai-default=「おまかせ」で AI /
+    # ai-persona=自動実行で AI が顧客像に沿って代わりに選んだ / ai-assumed=AI の仮置き（数字・期間など。本人未確認）
+    type: string
+    enum: [user, ai-default, ai-persona, ai-assumed]
+  stateRef:
+    # 状態名 1 つ、または状態名の配列（「どの待ち状態からでも」の遷移元）
+    oneOf:
+      - { $ref: "#/$defs/upperSnake" }
+      - type: array
+        minItems: 1
+        items: { $ref: "#/$defs/upperSnake" }
   branchMode:
     type: string
     enum: [exclusive, concurrent, inclusive]    # X / + / O
@@ -191,7 +204,7 @@ $defs:
     additionalProperties: false
     required: [from, to, via]
     properties:
-      from: { $ref: "#/$defs/upperSnake" }
+      from: { $ref: "#/$defs/stateRef" }        # v10・単一 or 配列（どの状態からでも同じ CMD で移る）
       to:                                       # 単一 or 配列（分岐先）
         oneOf:
           - { $ref: "#/$defs/upperSnake" }
@@ -237,6 +250,9 @@ $defs:
       terminalStates:                           # 終端状態（出る遷移を持たなくてよい states の部分集合・任意）
         type: array                             # state_dead_end の除外に使う
         items: { $ref: "#/$defs/upperSnake" }
+      initial: { $ref: "#/$defs/upperSnake" }   # v10・モデルの範囲外で生まれる集約の初期状態（from: NONE の生成遷移を書かない場合に使う。モデル検査の初期値）
+      instances: { type: integer, minimum: 1, maximum: 3 }  # モデル検査で同時に扱う件数（既定 1）。2 以上は状態数が急増する（dml_to_quint.py 冒頭「多重の集約」）
+      decided_by: { $ref: "#/$defs/decidedBy" } # v10・この集約の切り方を誰が決めたか（AI が決めたら ai-*）
       attrs:
         type: array
         items: { $ref: "#/$defs/attribute" }
@@ -254,6 +270,9 @@ $defs:
       name: { $ref: "#/$defs/contextName" }
       # --- 拡張メタ（要素④・任意） ---
       type: { $ref: "#/$defs/bcType" }
+      external: { type: boolean }               # v10・自社で変えられない外部システム／他社（3PL・会計パッケージ・取引先 EDI 等）。
+                                                #   サブドメイン分類・集約・語彙の網羅チェックの対象外。HTML では外部として描く
+      decided_by: { $ref: "#/$defs/decidedBy" } # v10・この境界の切り方を誰が決めたか
       label_ja: { type: string }                # v5・BC の日本語短縮名（HTML 見出しで `fulfillment（物流）` のように併記）
       vision: { type: string }
       description: { type: string }             # v5・BC 散文（旧 .md §7 の「境界の理由・含むシナリオ」用の短い導入）
@@ -336,6 +355,10 @@ $defs:
       next: { type: string }                                # この分岐が発火した時に進む scenarios[].name
       terminal: { $ref: "#/$defs/contextName" }             # この分岐がフロー終端（narratives[].id 参照）
       after: { type: string }                               # タイムアウト分岐の待機時間（自然文。例「入金なく1週間」）
+      requires:                                             # v10・この分岐が選ばれる前提（他集約の状態）。モデル検査は前提を満たす分岐だけを選ぶ
+        type: array
+        items: { $ref: "#/$defs/stateCondition" }
+      decided_by: { $ref: "#/$defs/decidedBy" }             # v10・after などの値が AI の仮置きなら ai-assumed
       to:                                                   # この分岐で集約が移る状態（任意・モデル検査用）。transitions[].to のいずれか。
         oneOf:                                              # 書くと dml_to_quint.py が EVT と遷移先を正確に対応づける。
           - { $ref: "#/$defs/upperSnake" }                  # 分岐が多いのに書かないと順序で推測する（偽の反例の原因）。
@@ -378,6 +401,7 @@ $defs:
       requires:                                 # 他集約の状態に対する実行前提（読み取りのみ・任意）。モデル検査が配送の条件に使う
         type: array
         items: { $ref: "#/$defs/stateCondition" }
+      decided_by: { $ref: "#/$defs/decidedBy" } # v10・AI が補ったシナリオなら ai-*
       pivotal: { type: boolean }                # v9・節目イベント宣言。この scenario の evt がタイムラインを
                                                 # 大きく区切る Pivotal Event であることを示す（BC 境界候補の手がかり。
                                                 # 1 モデルに 2〜4 個が目安。HTML §3 で強調描画）
@@ -423,7 +447,24 @@ $defs:
       bulk: { type: boolean }
       evt: { $ref: "#/$defs/pascalCase" }
       agg: { $ref: "#/$defs/pascalCase" }        # v7・POL の cmd が変更する AGG（scenarios と対称化）
-      within: { type: string }                   # EVENTUAL-TX の遅延許容 SLA（自然文。例「火金の週2回」）
+      within: { type: string }                   # EVENTUAL-TX の遅延許容 SLA（最大の遅れ。自然文。例「火金の週2回」）
+      timer:                                     # v10・時間で起きる POLICY（trg / trgs の後、after だけ待って起動）。
+        type: object                             #   cancel_on のどれかが先に起きたら起動しない（例: 書類が届いたら督促しない）
+        additionalProperties: false
+        required: [after]
+        properties:
+          after: { type: string }                #   待つ時間（自然文。例「14日」「請求完了から30日」）
+          cancel_on:
+            type: array
+            items: { $ref: "#/$defs/pascalCase" }
+          repeat: { type: boolean }              #   起動後も同じ条件で繰り返す（督促など）。止める条件は cancel_on / requires
+          calendar: { type: string }             #   日数を数える暦（自然文。例「開館日」「営業日」「暦日」）。起点の数え方（翌開館日を 1 日目 など）もここか note に（S4-F7）
+          decided_by: { $ref: "#/$defs/decidedBy" }  # after の値が AI の仮置きなら ai-assumed
+          note: { type: string }
+      rules:                                     # v10・POLICY のガード（いつ起動してよいか・起動しないか。自然文）。
+        type: array                              #   機械検査に効かせるなら requires も書く
+        items: { $ref: "#/$defs/rule" }
+      decided_by: { $ref: "#/$defs/decidedBy" }  # v10・AI が補った POLICY なら ai-*
       requires:                                  # 他集約の状態に対する実行前提（読み取りのみ・任意）。モデル検査が配送の条件に使う
         type: array
         items: { $ref: "#/$defs/stateCondition" }
@@ -452,8 +493,13 @@ $defs:
       why: { type: string }                     # 採用理由（adopted: true のとき推奨）
       why_not: { type: string }                 # 不採用理由（adopted: false/未指定のとき推奨。理由が分からなければ省略してよい）
       note: { type: string }
-  # ---------- 集約状態の条件（invariants[] の部品） ----------
-  # 「集約 agg が in のいずれかの状態にある」。モデル検査では各集約を 1 インスタンスと見なす。
+  # ---------- 集約状態の条件（invariants[] / requires / brs[].requires の部品） ----------
+  # 「集約 agg が in のいずれかの状態にある」。モデル検査は既定で各集約を 1 件と見なす。
+  # aggregates[].instances が 2 以上の集約（多重）では、既定は「いずれかの件が in」（∃）。量化を変えるとき:
+  #   every: true … すべての件が in のどれか（∀）       例 {agg: WaitlistEntry, every: true, in: [NONE, FULFILLED]}
+  #   none: true  … どの件も in のどれでもない（¬∃）    例 {agg: WaitlistEntry, none: true, in: [WAITING, PROMOTED]}
+  # 命令の対象と同じ集約でも、every / none は対象の件を含めたすべての件。1 件の集約では every は既定と同じ、
+  # none は「in でない」（補集合を列挙しなくてよい。状態を足しても条件が壊れない）。every と none は同時に書かない。
   stateCondition:
     type: object
     additionalProperties: false
@@ -464,6 +510,10 @@ $defs:
         type: array
         minItems: 1
         items: { $ref: "#/$defs/upperSnake" }
+      every: { type: boolean }
+      none: { type: boolean }
+    not:
+      required: [every, none]
 
   # ---------- Invariant（集約をまたぐ性質・モデル検査用） ----------
   #   kind: safety   … never のすべての条件が同時に成り立つ状態は存在してはならない
@@ -481,6 +531,7 @@ $defs:
         items: { $ref: "#/$defs/stateCondition" }
       when: { $ref: "#/$defs/stateCondition" }
       eventually: { $ref: "#/$defs/stateCondition" }
+      decided_by: { $ref: "#/$defs/decidedBy" } # v10・AI が選んだ不変条件なら ai-*
       note: { type: string }
     allOf:
       - if: { properties: { kind: { const: safety } } }
@@ -509,9 +560,7 @@ $defs:
       affects:                                  # 影響する DML 要素名（任意）
         type: array
         items: { type: string }
-      decided_by:                               # 誰が選んだか（任意・省略時は user 扱い）
-        type: string                            #   user=本人 / ai-default=「おまかせ」で AI /
-        enum: [user, ai-default, ai-persona]    #   ai-persona=自動実行で AI が顧客像に沿って代わりに選んだ（本人未確認）
+      decided_by: { $ref: "#/$defs/decidedBy" } # 誰が選んだか（任意・省略時は user 扱い）
       note: { type: string }
 
   # ---------- Session（v5・セッションメタ：旧 .md ヘッダー相当） ----------
@@ -521,7 +570,7 @@ $defs:
     properties:
       id: { type: string }                      # セッション ID（例: 20260528-1209）
       domain: { type: string }                  # 対象ドメイン名
-      phase:                                    # v7・直近完了フェーズ（構造化）
+      phase:                                    # v7・直近に完了したフェーズ（いま進めているフェーズではない。init 直後は未設定）
         type: string                            #     SKILL.md ワークフロー 9 ステップに対応
         enum: ["1", "2", "3", "4", "4.5", "4.6", "5", "6", "7"]
         # HTML 進捗タブはこの値を最優先で参照する。"7" で全完了（最終 ✅）扱い。
@@ -549,6 +598,9 @@ $defs:
         type: string
         enum: [happy, alt]
       entry: { type: string }                   # v6・このフローの開始 scenarios[].name（指定時のみ §3 に描画）
+      via:                                      # v10・このフローが通る分岐（scenarios[].name → brs[].evt）。
+        type: object                            #   entry や途中のシナリオに分岐があるとき、どの分岐をたどるかを指定する。
+        additionalProperties: { $ref: "#/$defs/pascalCase" }   # 書かないと先頭の分岐をたどる。値に errs[].err を書くと「この流れでは断られて終わる」
       prose: { type: string }                   # 散文本文
       note: { type: string }
 

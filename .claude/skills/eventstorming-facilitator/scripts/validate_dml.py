@@ -71,12 +71,19 @@ def _format_error(err) -> str:
         # 名前つきの辞書（params / attrs / events / options …）の場所に、名前だけの文字列を渡した
         if exp == "object" and isinstance(err.instance, str) and "name" in (err.schema.get("properties") or {}):
             hint += f"（ヒント: 文字列ではなく {{name: {err.instance}}} で始まる辞書で書く）"
+        if exp == "object" and isinstance(err.instance, list):
+            hint += "（ヒント: リストを 1 要素として追加した可能性。各要素を足すなら add --item-file にリストのファイルを渡す）"
     elif err.validator == "required":
         missing = err.validator_value or []
         for prop in missing:
             if prop in _CONDITIONAL_REQUIRED and prop not in (err.instance or {}):
                 hint = f"（ヒント: {_CONDITIONAL_REQUIRED[prop]}）"
                 break
+    elif err.validator == "not" and not isinstance(err.instance, dict):
+        # 要素が辞書でない（リストを丸ごと 1 要素として足した等）と、`not: {required: …}` が
+        # 「同時に指定できません」と事実と違う文言になる。型違反（type）が同じ場所で別に出るので
+        # この行は出さない（S3-#12）
+        return ""
     elif err.validator == "not":
         # `not: {required: [a, b]}` 由来（brs[] の next/terminal、policy の trg/trgs）。
         # jsonschema の既定文言「{...} should not be valid under {'required': [...]}」は読みにくい。
@@ -111,7 +118,7 @@ def validate_dml_text(dml_text: str, schema: dict | None = None) -> list[str]:
         validator.iter_errors(data),
         key=lambda e: (list(e.absolute_path), e.message),
     )
-    return [_format_error(e) for e in errors]
+    return [m for m in (_format_error(e) for e in errors) if m]
 
 
 def validate_dml_file(path: Path | str, schema: dict | None = None) -> list[str]:

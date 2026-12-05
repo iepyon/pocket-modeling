@@ -51,11 +51,15 @@ python3 .claude/skills/eventstorming-facilitator/scripts/eventstorming_build.py 
 python3 .claude/skills/eventstorming-facilitator/scripts/eventstorming_build.py <yaml> --artifact
 ```
 
+CLI は `--artifact` の有無で **どちらか片方** を書く（`<session>.html` か `<session>-artifact.html`）。
+Python から両方を 1 回の描画で書くときは `build_variants(yaml_path, out_dir, page=True, artifact=True)`
+（書いたパスを通常版 → Artifact 版の順で返す）。`build(yaml_path, out_dir, artifact=...)` は従来どおり片方だけ。
+
 ---
 
 ## 4. HTML が含むセクション
 
-§0 進捗バー（ヘッダ）＋ §1〜§9 の **9 セクション** で構成される。
+§0 進捗バー（ヘッダ）＋ §1〜§11 の **11 セクション** で構成される（v10 で §8・§9 を追加し、リードモデル・DML を §10・§11 に繰り下げ）。
 
 | # | セクション | 駆動データ | HTML 表現 |
 |---|---|---|---|
@@ -65,10 +69,12 @@ python3 .claude/skills/eventstorming-facilitator/scripts/eventstorming_build.py 
 | 3 | 次のアクション | DML `actions[]` | `.next-actions` 緑カード。**読者の次の動きを最上部近くに置く** |
 | 4 | オープンクエスチョン / ホットスポット | DML `questions[]` | `.question`（青）`.hotspot`（赤）、`[CLOSED]` は緑背景 |
 | 5 | 意思決定ログ | **DML** `decisions[]` | `.decision-card`：採用（緑 `.opt.adopted`）／不採用（灰・取り消し線 `.opt.rejected`）の比較カード。`decisions[]` が空なら **見出しごと非表示** |
-| 6 | コンテキスト候補 | **DML** `contexts[]`（description / LANGUAGE / 依存方向） | `.bc-card` ＋ **コンテキストマップ SVG**。LANGUAGE と UPSTREAM/DOWNSTREAM は DML `contexts[].lang` / `up` / `dn` から merge して描画 |
-| 7 | 集約候補 | **DML** `aggregates[]` + 該当 `scenarios[].rules/errs` | `.bc-card` ＋ **属性表 `.attr-table` / イベントペイロード表 `.payload-table` / 不変条件 `.inv-section`（緑）/ エラーケース `.err-section`（赤）/ 状態遷移** |
-| 8 | リードモデル候補 | DML `queries[]` | `.bc-card`（緑左ボーダー） |
-| 9 | DML（YAML） | `.dml.yaml` 生 | `pre.code` ダークテーマ + 役割ベース意味色ハイライト |
+| 6 | コンテキスト候補 | **DML** `contexts[]`（description / LANGUAGE / 依存方向 / type / external / sub / note / decided_by）＋ `domains[].subs[]` | **コンテキストマップ SVG**（§5-4）＋ 関係一覧表 `.cm-rel-table` ＋ `.bc-card`（§5-5） |
+| 7 | 集約候補 | **DML** `aggregates[]` + 該当 `scenarios[].rules/errs` | `.bc-card` ＋ **属性表 `.attr-table` / イベントペイロード表 `.payload-table` / 不変条件 `.inv-section`（緑）/ エラーケース `.err-section`（赤）/ 状態遷移（`initial`・`from` の配列を含む）**。`decided_by: ai-*` は見出しに `.ai-mark` |
+| 8 | 自動処理（POLICY）とシナリオ | **DML** `policies[]` / `scenarios[]` | POLICY カード `.policy-card`（きっかけ・すること・⏱ `within`/`timer`・前提 `requires`・ガード `rules`・注記・AI の印）＋ シナリオカード `.scenario-detail-card`（だれが・命令・前提・分岐ごとの ⏱ `after`/前提/遷移先/次/terminal・AI の印）。§5-6 |
+| 9 | 集約をまたぐ決まり（不変条件）とモデル検査 | **DML** `invariants[]` ＋ `dist/verify/<session>.check.json` | 検査結果の帯 `.check-banner` ＋ 不変条件カード `.invariant-card`（safety=「同時に成り立ってはならない」／liveness=「〜なら、いずれ〜」）。§5-7 |
+| 10 | リードモデル候補 | DML `queries[]` | `.bc-card`（緑左ボーダー） |
+| 11 | DML（YAML） | `.dml.yaml` 生 | `pre.code` ダークテーマ + 役割ベース意味色ハイライト |
 
 未完成セクションは DML 側で対応するトップレベルフィールドを未記述にすると、HTML 側で `.todo-placeholder`（または見出しごと非表示、`decisions[]` 等）として縮退表示される。
 
@@ -92,13 +98,51 @@ python3 .claude/skills/eventstorming-facilitator/scripts/eventstorming_build.py 
 1. `entry` を持つ `narratives[]` エントリごとに 1 グリッド図。開始は `entry` の scenario、
    継続は `scenarios[].next`（string=共通 / dict=フロー別）、終端は `next` 無し or
    `brs[].terminal` 一致
-2. `brs[]` があるフローでは「アクティブな brs」を 1 つ選ぶ：`terminal == flow_id` 一致 > `terminal` 無し > 先頭
+2. `brs[]` があるフローでは「アクティブな brs」を 1 つ選ぶ（`_choose_branch()`）：
+   `narratives[].via[<scenario名>]` の evt と一致する分岐（v10）> `terminal == flow_id` 一致 > `terminal` 無し > 先頭
+   （`flow_walk.pick_active_branch(sc, flow_id, via)` を view と共用）。
+   via に書いた evt が分岐に無ければ先頭側にフォールバックし、図に注意を出す
 3. policy は `scenarios[].evt → policies[].trg` マッチで自動挿入（policy.evt から再帰追加）。
    policy ステップは常に EVENTUAL-TX 境界として前 Lane 末尾を `is_async=True` にマーク
 4. 同一 `ctx` の連続 sync ステップは 1 レーンに併合、`ctx` 変化・policy 遷移で新規 Lane ＋非同期矢印 `⚡`
-5. 特殊描画：`trgs` join → `.sync-bar`（Σ N）／`bulk: true` → `.note.fanout`（× N）／
+   （同じ BC の中の非同期境界は全付箋ビューでも横向きの `.arrow-h.async`）
+5. 特殊描画：`trgs` join → `.sync-bar`（`mode: all` / `concurrent` は Σ N、`any` / `or`（と旧 `exclusive` / `inclusive`）は
+   `.sync-bar.or-merge`「OR どれか」）／`bulk: true` → `.note.fanout`（× N）／
    `pivotal: true` の EVT → `.note.pivotal`（⭐ 節目バッジ）
 6. 同じ BC が複数回出現しても同じ grid-row に統合。横幅超過は `overflow-x: auto`
+7. v10 の描き分け（`build_flows_from_dml()`）:
+   - **排他な POLICY（分岐 X）**: 同じきっかけの POLICY どうしで `requires` が排他（同じ集約について許す状態が重ならない）なら
+     `group_exclusive_policies()` が 1 グループにまとめ、`.note.gateway`（「分岐 X / 前提で分かれる」と各 POLICY の前提）を置いて
+     **1 本だけ**たどる。たどる POLICY は via のキーが POLICY 名、または via の値がその POLICY の evt のもの、無ければ先頭。
+     選ばなかった POLICY の CMD を持つシナリオへは `next` でも進まない（引き継ぎ先があればそちらへ）
+   - **POLICY の引き継ぎ（二重描画の解消）**: flow-causality view と同じ規則。POLICY の cmd を実行するシナリオ
+     （同じ cmd）があれば、POLICY の付箋には evt を描かず、そのシナリオを引き継ぎ先にする。今のシナリオに `next` が
+     無ければ引き継ぎ先へ進む（POLICY → 命令 → EVT が 1 回だけ並ぶ）。`next` があればそちらを優先（view は引き継ぎ先を
+     sidetrack に出すが、図には描かない）。`next` が分岐 X で選ばなかった側のシナリオなら引き継ぎ先へ進む（S2-#5・S3-#15）
+   - **繰り返し**: 自分の後段から同じ POLICY に戻る輪・evt を持たない POLICY の CMD がこの図で既に描いたシナリオの CMD・
+     `next` が既出のシナリオに戻る、のどれかは、たどらずに直前の付箋へ `↩ 「…」に戻る（繰り返し）` の印（`nb-loop`）
+   - **図の上の注意 `.flow-warning`**（`Flow.warnings`）:
+     - alt の `entry` に分岐が 2 つ以上あり、via も terminal も無く、ハッピーパスと同じ分岐をたどるとき「via 未指定」
+     - happy の本線が `terminal: <happy の id>` の分岐で終わり、そのシナリオに続きの `next`（兄弟分岐か scenario 自身）があるとき
+       「ハッピーパスの本線が … で終わっています」（S3-T20 の誤用。チェック側は別に構造チェックを持つ）
+     - via の指定に一致する分岐が無いとき
+
+### 5-0a. 付箋の小さな印（v10・`Note.badges`）
+
+付箋の下に `.note-badges > .nb.nb-<種類>` で並べる。§8 のカードも同じ印を使う。
+
+| 種類 | 出どころ | 表示 |
+|---|---|---|
+| `timer` | `brs[].after` / `policies[].within` / `policies[].timer.after` | `⏱ 案内から30日` / `⏱ 遅くとも 翌営業日` / `⏱ 30日 待って起動` |
+| `timer assumed` | 上の値の `decided_by: ai-assumed`（brs は `brs[].decided_by`、within は `policies[].decided_by`、timer は `timer.decided_by`） | 末尾に `・仮置き（要確認）`、黄色の破線 |
+| `cancel` | `policies[].timer.cancel_on[]` | `✕ 書類が届いた が起きたら取り消し` |
+| `repeat` | `policies[].timer.repeat: true` | `🔁 繰り返す` |
+| `req` | `scenarios[].requires`（コマンドの付箋）/ `policies[].requires`（POLICY の付箋）/ `brs[].requires`（EVT の付箋） | `前提: 請求が 書類待ち／差し戻し中 ほか 3 のとき`（状態が多いと縮め、全文は title） |
+| `loop` | 繰り返し（上の 7.） | `↩ 「…」に戻る（繰り返し）` |
+| `gw` | EVT のみビューで、落とした分岐 X の付箋の代わり | `X 前提で分岐` |
+
+「イベントのみ」ビューでは POLICY・コマンドの付箋が落ちるため、それらの `timer` / `cancel` / `repeat` / `loop` / `req` / `gw` の印を
+**次の EVT の付箋**へ引き継ぐ（後ろに EVT が無ければ直前の EVT に付ける。`_events_only_steps()`）。
 
 ### 5-0b. 暫定フロー（entry 未設定時のフォールバック）
 
@@ -163,6 +207,64 @@ EVT のみビューのレイアウト規則（`_events_only_steps()` / `_render_
 間に落ちた Actor / Command / Policy / Read Model の情報は捨てるが、**TX 境界（非同期 / Join）は
 必ず矢印に残す**。EVT だけを繋いだ図が「全部 SAME-TX の同期連鎖」に見えてしまうのを防ぐため。
 
+### 5-4. コンテキストマップ（§6 冒頭・`render_context_map()`）
+
+- **辺**: `context_map_edges()` が `contexts[].dn`（自分＝上流）と `up`（自分＝下流）を「上流 → 下流」の 1 本に畳む。
+  A.dn に B・B.up に A の両方があれば 1 本（`sides` で片側だけの宣言を区別し、関係一覧表に「上流側だけに記入」と出す）。
+  `rel` が両側で違えば両方を並べる（例 `PL 公表された言語 + ACL 腐敗防止層`）。contexts[] に無い相手は捨てる
+- **配置**: 上流 → 下流の最長距離で層（行）を作り、同じ層の BC は横に並べる。上流を持たない BC（外部の供給元など）は
+  いちばん近い下流の 1 つ上の層まで下げる。2 層以上またぐ辺は途中の層に通り道（幅 36px）を確保して箱を横切らない。
+  並びは重心法（上下 4 往復）。輪は DFS の戻り辺を無視して切る
+- **描き方**: 矢印は上流の箱の下辺 → 下流の箱の上辺（縦向きのベジェ）。中央に rel の略称＋日本語（`ACL 腐敗防止層` など、
+  `REL_SHORT` / `REL_JA`）、両端に roles（上流側）・prRoles（下流側）。`Separate-Ways` は矢印なしの灰色の点線。
+  `contexts[].external: true` は白地・破線の箱と右上の「外部」札。箱は `label_ja`（あれば）＋ slug の 2 行
+- 図の下に凡例 `.cm-legend` と関係一覧表 `.cm-rel-table`（上流・下流・rel の日本語・両側の役割・注記）
+
+### 5-5. BC カード（§6）
+
+見出し（`label_ja — slug`、`decided_by: ai-*` なら `.ai-mark`）→ `.bc-chips`（`外部システム` / `種類: SYSTEM（システム）` /
+`サブドメイン: <sub>（中核|支援|汎用）`。種別は `domains[].subs[].type`）→ ビジョン → description（`- ` は箇条、
+**段落内の改行は `<br>` で残す**）→ 注記 `.bc-note`（`contexts[].note`）→ 上流・下流（相手の日本語名・`rel` の日本語・
+自分と相手の役割・注記）→ 目的/背景/制約 → 用語集。`external: true` のカードは `.bc-card.is-external`（破線枠）。
+
+### 5-6. POLICY・シナリオのカード（§8）
+
+- POLICY: きっかけ（`trg`、`trgs` は mode で「Σ 全部そろったら起動」「OR どれか 1 つで起動」）→ すること（cmd → evt・集約、
+  cmd 無しは「副作用のみ」）→ 参照 qry → 一括 → ⏱ の印（§5-0a）→ `timer.note` → 前提（`requires`）→ ガード（`rules[]`）→ 注記
+- シナリオ: だれが・命令・集約 → 前提（「満たさないときは断る」）→ 起きること（evt）→ 分岐（brMode の日本語、各分岐の cond → evt/err、
+  ⏱・前提の印、`to` の状態、`next`、`terminal` を「この分岐で『…』の流れが終わる」、`decided_by`）→ 次 → 決まり・エラーの件数 → 注記
+- `decided_by` の印（`decided_by_badge()`、§6〜§9 共通）: `ai-persona` / `ai-default` は「AI が決めた（要確認）」（`.ai-mark`）、
+  `ai-assumed` は「仮置き（要確認）」（`.ai-mark.is-assumed`）。§5 の決定カードは従来の `.ai-badge`（`ai-assumed` も「仮置き（要確認）」）
+
+### 5-7. 不変条件とモデル検査の結果（§9）
+
+- `invariants[]`: safety は `「A が X」 かつ 「B が Y」 — この組み合わせが同時に成り立ってはならない`、
+  liveness は `「A が X」なら、いずれ「B が Y」になる`。状態名は §5-8 の規則で日本語にする。`note`・`decided_by` も出す
+- **モデル検査の結果ファイル**（読み取りのみ。書くのは `dmlctl quint` 側）: `dist/verify/<session>.check.json`。
+  探す順は `<出力先>/../verify/`（既定の出力先 `dist/eventstorming/` なら `dist/verify/`）→ リポジトリの `dist/verify/`。
+  無ければ「モデル検査: 未検査」、JSON として読めなければ「結果を読めません」と理由を出す（ビルドは止めない）。想定する形:
+
+```json
+{
+  "checked_at": "2026-12-04T18:20:00+09:00",
+  "overall": "verified | bounded | counterexample | incomplete | error",
+  "summary": "人が読む 1〜数行の要約",
+  "invariants": [
+    {"name": "<invariants[].name>", "kind": "safety | liveness", "result": "<文字列>", "detail": "<文字列>"}
+  ]
+}
+```
+
+  `overall` の表示: verified=網羅して違反なし／bounded=決めた手数まで網羅（打ち切り・保証ではない）／counterexample=反例あり／
+  incomplete=確かめきれていない／error=検査の実行に失敗。`invariants[].result` は `name` で `invariants[]` と突き合わせ、
+  上の 5 語なら日本語を併記（それ以外の語もそのまま出す。ok/pass/verified は緑、counterexample/violated/fail は赤、他は黄）
+
+### 5-8. 状態名の日本語ラベル
+
+`state_label(agg, state)`: `contexts[].lang.states` のキー `Agg.STATE`（例 `Slot.OPEN: 空き`）を優先し、無ければ `STATE`。
+同じ BC の 2 集約が同名の状態を持つときの書き分け用（S3-#13）。§7 の状態・状態遷移図・§8 の遷移先・§9 の条件・前提の文で使う。
+`transitions[].from` の配列は from ごとに 1 本ずつ描く。`aggregates[].initial` は状態遷移図に `[*] --> 初期状態`、カードに「初期状態」。
+
 ---
 
 ## 6. 色とフォント
@@ -196,7 +298,8 @@ BC ごとに異なるグレートーン。最大 5 BC まで標準パレット�
 | 同期 `→`（同レーン） | `#546E7A` | 横線 + 右向き三角 |
 | 非同期 `⚡↓ / ⚡↑`（レーン跨ぎ） | `#7B1FA2` | 縦線 + 三角、`async-label` 表示 |
 | BULK Fanout（`bulk: true`） | `#7B1FA2` | 単線 → 3 本に分岐（`.arrow-h.fork`） |
-| Join シンクバー（`trgs` join） | `#263238` | 黒太線 + Σ N ラベル（BPMN sync bar） |
+| Join シンクバー（`trgs` join・mode all） | `#263238` | 黒太線 + Σ N ラベル（BPMN sync bar） |
+| OR 合流（`trgs` mode any / or） | `#6D4C41` | 茶の破線バー + 「OR どれか」ラベル（`.sync-bar.or-merge`） |
 | 非同期 `⚡→`（EVT のみビュー・同レーン） | `#7B1FA2` | 横線 + 三角、⚡ ラベル（`.arrow-h.async`） |
 
 ### 6-3.2. Fanout (`.note.fanout`) 視覚仕様
@@ -353,7 +456,12 @@ BULK POLICY 由来の Note に付くクラス。
 | scenarios[]（next 連鎖で訪問されたもの） | `scenarios[].actor` / `qry` / `cmd` / `evt`（または brs[active].evt）を順に Note 描画。Lane は `scenarios[].ctx` |
 | policies[]（scenarios[].evt → policies[].trg マッチで自動挿入） | `policies[].trg` → `cmd` → `evt` を Note 描画。Lane は `policies[].ctx`。前 Lane 末尾 Note に `is_async=True` |
 | `scenarios[].brs[].terminal` | 当該 `narratives[].id` と一致するフローはこの brs 発火後に終端 |
-| `policies[].trgs.evts` | 前 Lane の `joins_into_next=True`。`.sync-bar` + Σ N 描画 |
+| `policies[].trgs.evts` | 前 Lane の `joins_into_next=True`（`join_mode` = all / any）。`.sync-bar` + Σ N、any / or は `.sync-bar.or-merge` + OR |
+| `narratives[].via` | 分岐のあるシナリオ（と排他な POLICY）でたどる側を選ぶ（§5-0 の 2・7） |
+| `brs[].after` / `policies[].within` / `policies[].timer` | ⏱ などの印（§5-0a）。§8 のカードにも |
+| `requires`（scenarios / policies / brs） | 「前提: …のとき」の印・カードの行 |
+| `invariants[]` | §9 の不変条件カード |
+| `contexts[].external` / `type` / `sub` / `note` / `decided_by` | §6 のマップ・カード（§5-4・§5-5） |
 | `policies[].bulk: true` | 該当 Note に `.note.fanout` + 右上 `× N` バッジ |
 | `scenarios[].pivotal: true` | 発火 EVT の Note に `.note.pivotal` + 左上 `⭐ 節目` バッジ（同名 EVT を policy が emit する場合も強調） |
 | `contexts[].name` | `<div class="lane-name bc-default-N">{name}</div>` |
@@ -362,7 +470,8 @@ BULK POLICY 由来の Note に付くクラス。
 | `aggregates[].events[].params[]` | `table.attr-table.payload-table` (EVT 名見出し付き) |
 | `scenarios[].rules[]`（同一 agg） | `.inv-section`（緑・✓） |
 | `scenarios[].errs[]`（同一 agg） | `.err-section`（赤・⚠）、識別子はバックティックで `.err-code` |
-| `aggregates[].transitions[]` | 状態遷移リスト |
+| `aggregates[].transitions[]` | 状態遷移リスト（`from` の配列は from ごとに展開） |
+| `aggregates[].initial` / `decided_by` | 状態遷移図の `[*] -->`・「初期状態」／見出しの AI の印 |
 | `decisions[]` | `.decision-card` 群（`.opt.adopted` 緑 / `.opt.rejected` 灰） |
 
 時系列ステップ（grid-column）は付箋・矢印のたびに +1。同じ BC が複数回登場する場合も同じ grid-row に配置する。

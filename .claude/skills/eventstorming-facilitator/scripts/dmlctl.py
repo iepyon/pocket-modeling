@@ -22,23 +22,32 @@ DML ファイルへの **唯一の I/O 経路** になる。
         単一フィールドを更新する。長文は --value-file で渡す（シェル引数上限回避）。
 
     dmlctl add   <file> --to=<list-path> (--item=<lit> | --item-file=<path>)
-        リストに要素を 1 件追加する。
+        リストに要素を 1 件追加する。--item-file の中身が YAML のリストなら各要素を追加する。
 
     dmlctl update <file> --path=<list-path> --where=<key=value> \
-                  (--set-key=<k> --value=<v> | --merge-yaml=<dict-lit>)
-        リスト内の特定要素を find & update する。
+                  (--set-key=<k> --value=<v> | --merge-yaml=<dict-lit> | --unset-key=<k>)
+        リスト内の特定要素を find & update する。--unset-key はキーを消す（null を書かない）。
+        --merge-yaml はリストを丸ごと置き換える（置き換えたら警告する）。
 
-    dmlctl remove <file> --path=<a.b.c> [--where=<key=value>]
-        フィールド/要素を削除する。--where 指定時はリスト内検索で削除。
+    dmlctl remove <file> --path=<a.b.c> [--where=<key=value> ...]
+        フィールド/要素を削除する。--where 指定時はリスト内検索で削除（複数指定可・どれかに当たる要素）。
+        --where なしの --path=a.b.c は dict のキー削除（例: scenarios.3.next）。
 
-    dmlctl refs   <file> --name=<identifier> [--ctx=<bc>]
+    dmlctl purge <file> --name=<identifier> [--ctx=<bc> | --agg=<Agg>] [--apply] [--dry-run]
+        識別子 1 つ（概念 1 つ）を refs が拾う参照ごと消す。既定は計画の表示だけ。--apply で実行。
+        lang のキー・名簿のリスト要素・その名前の要素（scenarios[name=…]・transitions[via=…]・
+        brs[evt=…]・events[name=…]）・next/entry/terminal の参照を消し、cmd/evt/trg などは「手で直す」と報告。
+
+    dmlctl refs   <file> --name=<identifier> [--ctx=<bc> | --agg=<Agg>]
         識別子の全出現箇所（完全一致）と散文中の言及（部分一致）を JSON で列挙する。
         rename の事前調査・影響範囲の確認に使う。見つからなければ exit 1（grep 風）。
 
-    dmlctl rename <file> --from=<old> --to=<new> [--ctx=<bc>] [--dry-run]
+    dmlctl rename <file> --from=<old> --to=<new> [--ctx=<bc> | --agg=<Agg>] [--dry-run]
         識別子を全出現箇所で一括リネームする（完全一致のみ。`Event` は `EventId` に触れない）。
-        散文中の言及は置換せず ⚠ で報告する（手動フォロー用）。--ctx で BC 内に限定
-        （例: 特定 AGG の state 名だけ変える）。
+        原則「refs が拾う参照は rename がすべて置き換える」（lang のキー・lang.states の `Agg.STATE`・
+        invariants / requires / brs[].requires・transitions の from（配列）/ to・brs[].to・
+        narratives の entry / via・timer.cancel_on を含む）。散文中の言及は置換せず ⚠ で報告する。
+        --ctx で BC 内に限定、--agg で集約 1 つに限定（同じ BC の 2 集約が同じ状態名を持つとき）。
 
     dmlctl hint --path=<a.b.c>
         パスの期待型（型/enum/pattern/必須キー）と --value リテラル例を schema から提示する。
@@ -69,6 +78,7 @@ DML ファイルへの **唯一の I/O 経路** になる。
         集約・POLICY 連鎖を Quint の状態遷移系に変換し、invariants[] を検査する
         （dml_to_quint.py のラッパー。--check / --run / --verify は quint CLI が必要）。
         --check（標準）は TLC で網羅検査し、反例を手順に要約、各条件の到達も確かめる。
+        不変条件ごとに影響しうる部分だけを切り出して検査する（--no-slice で全体）。
 
 ## view / check 一覧
 
@@ -83,7 +93,13 @@ set/add/remove/update/init は `pip install ruamel.yaml` が必要。未導入�
 
 set/add/remove/update/init は成功後に build + validate を自動実行する
 （PreToolUse で Write/Edit がブロックされて PostToolUse hook が走らないため）。
-`--no-postprocess` で抑止可能（主にテスト用途）。
+`--no-postprocess` で build を抑止可能（主にテスト用途）。その場合も schema 検証だけは行い、
+違反があれば表示して終了コード 1 を返す（書き込みは行う）。
+`dist/eventstorming/<session>-artifact.html` が既にあれば `--artifact` のビルドも行い、再公開を促す。
+
+## 未知の引数
+
+`dmlctl quint` は、dmlctl が知らない引数を dml_to_quint.py にそのまま渡す。
 """
 
 from __future__ import annotations
@@ -107,9 +123,9 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from dml_filters.views import VIEWS  # noqa: E402
-from dml_filters.checks import CHECKS, finding_to_dict  # noqa: E402
+from dml_filters.checks import CHECKS, finding_to_dict, run_check  # noqa: E402
 from dml_filters.shared import PHASES  # noqa: E402
-from dml_filters.refs import collect_refs, apply_rename  # noqa: E402
+from dml_filters.refs import apply_purge, apply_rename, collect_refs, plan_purge  # noqa: E402
 from dml_filters.hints import resolve_hint  # noqa: E402
 
 
@@ -118,6 +134,8 @@ BUILD_SCRIPT = SCRIPT_DIR / "eventstorming_build.py"
 VALIDATE_SCRIPT = SCRIPT_DIR / "validate_dml.py"
 QUINT_SCRIPT = SCRIPT_DIR / "dml_to_quint.py"
 SCHEMA_PATH = SCRIPT_DIR.parent / "references" / "dml.schema.yaml"
+# eventstorming_build.py の DEFAULT_OUTPUT_DIR と同じ（scripts/ → skill → skills → .claude → ルート）
+ARTIFACT_DIR = SCRIPT_DIR.parents[3] / "dist" / "eventstorming"
 
 
 @functools.lru_cache(maxsize=1)
@@ -283,16 +301,25 @@ def _parse_value(text: str, prose_hint: bool = False):
         where = f"（{mark.line + 1} 行 {mark.column + 1} 文字目）" if mark else ""
         problem = getattr(e, "problem", None) or str(e).splitlines()[0]
         msg = f"❌ 値を YAML として読めません{where}: {problem}\n   値の先頭: {head!r}"
+        first = text.lstrip()[:1]
+        if first in ("[", "{"):
+            msg += (
+                f"\n   先頭が `{first}` なので YAML の{'リスト' if first == '[' else '辞書'}として読まれました。"
+                "\n   → 文字列（例: 「[外部] 会計パッケージ」）なら全体をクォートで囲むか、"
+                "`--value-file=<path>`（生テキスト扱い）を使ってください。"
+                f"\n   → {'リスト' if first == '[' else '辞書'}のつもりなら括弧の対応・`: ` の後の空白・カンマを確認してください"
+                "（長いものは `--item-file` / `set --value-file` ではなく YAML ファイルを `add --item-file` で）。"
+            )
         if prose_hint:
             msg += (
-                "\n   散文（先頭が `**` `- ` `*` `&` `!` `|` `>` の文、` : ` や `#` を含む長文）は YAML として誤読されます。"
+                "\n   散文（先頭が `**` `- ` `*` `&` `!` `|` `>` `[` `{` の文、` : ` や `#` を含む長文）は YAML として誤読されます。"
                 "\n   → `--value-file=<path>` を使ってください（中身を生テキストとして扱います）。"
                 "\n   → 短い値なら全体をクォートで囲んでください（例: --value='\"**境界の理由**: …\"'）。"
             )
         raise SystemExit(msg) from None
 
 
-def _deep_merge(dst, patch: dict) -> None:
+def _deep_merge(dst, patch: dict) -> list[str]:
     """patch（素の dict）を dst（ruamel map）へ **再帰的に** マージする。
 
     - `patch[k]` が dict かつ `dst[k]` も dict → 中へ降りて再帰マージ
@@ -302,11 +329,23 @@ def _deep_merge(dst, patch: dict) -> None:
 
     ネストした dict は残し、リーフ（スカラー/リスト）は丸ごと差し替える
     という直感的な merge セマンティクス。dict 全体を置き換えたい場合は
-    merge ではなく `update --set-key` を使う。"""
+    merge ではなく `update --set-key` を使う。
+
+    戻り値: 既存のリストを丸ごと置き換えたキーのパス（呼び出し側が警告する）。"""
+    replaced_lists: list[str] = []
+    _deep_merge_into(dst, patch, "", replaced_lists)
+    return replaced_lists
+
+
+def _deep_merge_into(dst, patch: dict, prefix: str, replaced_lists: list[str]) -> None:
     for k, v in patch.items():
+        kp = f"{prefix}.{k}" if prefix else str(k)
         if isinstance(v, dict) and isinstance(dst.get(k), dict):
-            _deep_merge(dst[k], v)
+            _deep_merge_into(dst[k], v, kp, replaced_lists)
         else:
+            old = dst.get(k)
+            if isinstance(old, list) and old != v:
+                replaced_lists.append(f"{kp}（{len(old)} 件 → {len(v) if isinstance(v, list) else 1} 件）")
             dst[k] = v
 
 
@@ -329,7 +368,14 @@ def _read_value_or_file(args, value_attr: str, file_attr: str):
     if file_path is not None:
         text = Path(file_path).read_text(encoding="utf-8")
         return text
-    return _parse_value(value, prose_hint=True)
+    parsed = _parse_value(value, prose_hint=True)
+    if parsed is None:
+        print(
+            f"⚠ --{value_attr.replace('_', '-')}={value!r} は YAML の null です。キーに null を書きます"
+            "（キーを消したいなら `remove --path=<a.b.c>`、または `update ... --unset-key=<k>`）",
+            file=sys.stderr,
+        )
+    return parsed
 
 
 def _parse_where(where: str) -> tuple[str, object]:
@@ -359,6 +405,25 @@ def _save(path: Path, yml, data, args) -> int:
     return _save_and_postprocess(path, yml, data, no_postprocess=args.no_postprocess, dry_run=args.dry_run)  # noqa: E501
 
 
+def _ok(args, msg: str) -> None:
+    """編集の結果を 1 行で知らせる。--dry-run のときは「（dry-run）〜します」と予定の形で出す
+    （完了形のままだと、本書き込みと並べたときにどちらが本物か紛らわしい）。"""
+    if getattr(args, "dry_run", False):
+        print(f"🔍 （dry-run）{msg.replace('しました', 'します')}", file=sys.stderr)
+    else:
+        # 書き込みが schema 違反で止まったときに「更新しました」と出さないよう、保存の成功後に出す
+        _PENDING_OK.append(f"✅ {msg}")
+
+
+_PENDING_OK: list[str] = []
+
+
+def _flush_ok() -> None:
+    for m in _PENDING_OK:
+        print(m, file=sys.stderr)
+    _PENDING_OK.clear()
+
+
 def _match_indices(target_list, key, expected) -> list[int]:
     """target_list（--where 対象リスト）内で dict かつ key==expected の要素 index を返す。"""
     return [
@@ -375,19 +440,55 @@ def _save_and_postprocess(
 
     dry_run=True のときは **本体ファイルへ書かず**、編集後の内容を一時ファイルへ
     dump して schema 検証だけ行い、その exit code を返す（書き込み前に違反を検出）。
+    no_postprocess=True のときも build は省くが、schema 検証だけは走らせる
+    （違反は表示し、終了コード 1 を返す。書き込みはそのまま行う。S2-#11）。
     通常時は 0 を返す。"""
     if dry_run:
         return _dry_run_validate(yml, data, path)
+    # 書く前に検証し、もともと schema OK だったファイルを違反の状態にする編集は止める（S4-F4:
+    # `--set-key=note --value='T4: …'` が dict として読まれ、違反のまま書き込まれた）
+    rc, report = _validate_data(yml, data, path)
+    if rc != 0 and _file_is_valid(path):
+        sys.stderr.write(report)
+        print(
+            f"❌ この編集で {path.name} が schema 違反になるため、書き込みを止めました（ファイルは未変更）。"
+            "\n   値が `キー: 値` の形の文字列なら YAML の辞書として読まれます。全体をクォートで囲むか、"
+            "`--value-file=<path>`（生テキスト扱い）を使ってください",
+            file=sys.stderr,
+        )
+        _PENDING_OK.clear()
+        return 1
     with path.open("w", encoding="utf-8") as f:
         yml.dump(data, f)
+    _flush_ok()
     if no_postprocess:
-        return 0
+        return _validate_only(path)
     _run_postprocess(path, data)
     return 0
 
 
-def _dry_run_validate(yml, data, path: Path) -> int:
-    """編集後の data を一時ファイルへ dump し、schema 検証だけ実行する。"""
+def _validate_only(path: Path) -> int:
+    """--no-postprocess の書き込み後に schema 検証だけ行う（違反があれば表示して 1）。"""
+    try:
+        result = subprocess.run(
+            ["python3", str(VALIDATE_SCRIPT), str(path)], check=False, capture_output=True, text=True
+        )
+    except FileNotFoundError:
+        return 0
+    if result.returncode != 0:
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+        print(
+            f"⚠ --no-postprocess: {path.name} に schema 違反があります（書き込みは行いました）。上の違反を直してください",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def _validate_data(yml, data, path: Path) -> tuple[int, str]:
+    """編集後の data を一時ファイルへ dump して schema 検証する。(終了コード, 出力) を返す。
+    出力中の一時ファイルのパスは本体のファイル名に置き換える（S4-F1）。"""
     import tempfile
 
     with tempfile.NamedTemporaryFile(
@@ -396,40 +497,65 @@ def _dry_run_validate(yml, data, path: Path) -> int:
         yml.dump(data, tf)
         tmp = Path(tf.name)
     try:
-        result = subprocess.run(
-            ["python3", str(VALIDATE_SCRIPT), str(tmp)],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if result.stdout:
-            sys.stderr.write(result.stdout)
-        if result.stderr:
-            sys.stderr.write(result.stderr)
-        if result.returncode == 0:
-            print(
-                f"✅ [dry-run] {path.name}: 編集後も schema OK（ファイルは未変更）",
-                file=sys.stderr,
+        try:
+            result = subprocess.run(
+                ["python3", str(VALIDATE_SCRIPT), str(tmp)], check=False, capture_output=True, text=True
             )
-        else:
-            print(
-                f"⚠ [dry-run] {path.name}: 上記の schema 違反あり（ファイルは未変更）",
-                file=sys.stderr,
-            )
-        return result.returncode
+        except FileNotFoundError:
+            return 0, ""
+        out = (result.stdout or "") + (result.stderr or "")
+        return result.returncode, out.replace(str(tmp), path.name)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _file_is_valid(path: Path) -> bool:
+    """書き込み前のファイルが schema OK か（存在しない・空も OK 扱い）。"""
+    if not path.exists() or not VALIDATE_SCRIPT.exists():
+        return True
+    result = subprocess.run(
+        ["python3", str(VALIDATE_SCRIPT), str(path)], check=False, capture_output=True, text=True
+    )
+    return result.returncode == 0
+
+
+def _dry_run_validate(yml, data, path: Path) -> int:
+    """編集後の data を一時ファイルへ dump し、schema 検証だけ実行する。"""
+    rc, out = _validate_data(yml, data, path)
+    sys.stderr.write(out)
+    if rc == 0:
+        print(f"✅ [dry-run] {path.name}: 編集後も schema OK（ファイルは未変更）", file=sys.stderr)
+    else:
+        print(f"⚠ [dry-run] {path.name}: 上記の schema 違反あり（ファイルは未変更）", file=sys.stderr)
+    return rc
 
 
 def _run_postprocess(path: Path, data=None) -> None:
     """build + validate を順に実行し、書き込み後の警告チェックを出す。
 
     失敗は stderr に出すが exit code は引き継がない。`data` は書き込んだ内容（メモリ上の
-    モデル）。警告チェックはこれを使い、ファイルを読み直さない。"""
+    モデル）。警告チェックはこれを使い、ファイルを読み直さない。
+
+    `dist/eventstorming/<session>-artifact.html` が既にあれば（Artifact で公開中のセッション）、
+    `eventstorming_build.py <dml> --artifact` も実行し、再公開を促す（S2-#3）。"""
     try:
         subprocess.run(["python3", str(BUILD_SCRIPT), str(path)], check=False)
     except FileNotFoundError:
         print(f"⚠ build スクリプトが見つかりません: {BUILD_SCRIPT}", file=sys.stderr)
+    artifact = _artifact_html_path(path)
+    if artifact is not None and artifact.exists():
+        try:
+            r = subprocess.run(["python3", str(BUILD_SCRIPT), str(path), "--artifact"], check=False)
+            if r.returncode == 0:
+                print(
+                    f"📣 {artifact} も作り直しました。Artifact を再公開してください"
+                    f"（Artifact ツールで同じ file_path を publish）",
+                    file=sys.stderr,
+                )
+            else:
+                print(f"⚠ Artifact 用 HTML の再ビルドに失敗しました（exit {r.returncode}）", file=sys.stderr)
+        except FileNotFoundError:
+            pass
     try:
         result = subprocess.run(
             ["python3", str(VALIDATE_SCRIPT), str(path)],
@@ -450,6 +576,17 @@ def _run_postprocess(path: Path, data=None) -> None:
         _warn_after_write(data)
 
 
+def _artifact_html_path(dml_path: Path) -> Path | None:
+    """DML に対応する Artifact 用 HTML（dist/eventstorming/<stem>-artifact.html）のパス。
+
+    eventstorming_build.py の既定の出力先（<プロジェクトルート>/dist/eventstorming/）と同じ場所を見る。"""
+    name = dml_path.name
+    if not name.endswith(".dml.yaml"):
+        return None
+    stem = name[: -len(".dml.yaml")]
+    return ARTIFACT_DIR / f"{stem}-artifact.html"
+
+
 # 書き込みのたびに件数だけ知らせる構造チェック（終了コードには影響しない）。
 # schema 検証だけでは `check --all` まで表に出ず、HTML が英語の識別子のまま出る原因になるもの。
 _POST_WRITE_CHECKS = {
@@ -460,7 +597,7 @@ _POST_WRITE_CHECKS = {
 
 def _warn_after_write(model: dict, limit: int = 5) -> None:
     for name, title in _POST_WRITE_CHECKS.items():
-        findings = CHECKS[name](model)
+        findings = run_check(name, model)
         if not findings:
             continue
         print(f"⚠ {title}: {len(findings)} 件", file=sys.stderr)
@@ -487,6 +624,19 @@ def cmd_view(args) -> int:
         kwargs["id"] = args.id
     if args.ctx is not None:
         kwargs["ctx"] = args.ctx
+    import inspect
+
+    accepted = {
+        p.name for p in inspect.signature(VIEWS[args.view]).parameters.values()
+        if p.kind == inspect.Parameter.KEYWORD_ONLY
+    }
+    ignored = [k for k in kwargs if k not in accepted]
+    if ignored:
+        print(
+            f"⚠ view '{args.view}' は {', '.join('--' + k for k in ignored)} で絞り込めません（全件を出します）。"
+            f"使える絞り込み: {', '.join('--' + k for k in sorted(accepted)) or 'なし'}",
+            file=sys.stderr,
+        )
     result = VIEWS[args.view](model, **kwargs)
 
     if args.view == "full":
@@ -539,17 +689,20 @@ def cmd_init(args) -> int:
     if data is None or not isinstance(data, dict):
         data = {}
 
+    # session.phase は「直近に完了したフェーズ」なので init 直後は書かない（フェーズ 1 の完了で advance）
     session = {
         "id": args.session_id,
         "domain": args.domain,
-        "phase": "1",
         "status": "Phase 1 (スコープ確認中)",
     }
     if args.goal:
         session["goal"] = args.goal
     if args.started_at:
         session["started_at"] = args.started_at
-    session["html_link"] = f"../../dist/eventstorming/{args.session_id}.html"
+    # HTML は DML のファイル名から作られる（eventstorming_build.py）ので、session-id ではなく
+    # 実ファイル名から組み立てる（session-id とファイル名が違うとリンク切れになる。S2/S3）
+    stem = path.name[: -len(".dml.yaml")] if path.name.endswith(".dml.yaml") else path.stem
+    session["html_link"] = f"../../dist/eventstorming/{stem}.html"
 
     data["session"] = session
 
@@ -591,7 +744,7 @@ def cmd_set(args) -> int:
         raise _missing(parent, last) from None
     n = len(value) if isinstance(value, (list, dict)) else None
     suffix = f"（{n} 件）" if n is not None else ""
-    print(f"✅ {args.path} を設定しました{suffix}", file=sys.stderr)
+    _ok(args, f"{args.path} を設定しました{suffix}")
     return _save(path, yml, data, args)
 
 
@@ -663,8 +816,20 @@ def cmd_add(args) -> int:
         item = _parse_value(text)
     else:
         item = _parse_value(args.item)
-    target.append(item)
-    print(f"✅ {args.to} に 1 件追加しました（計 {len(target)} 件）", file=sys.stderr)
+    if args.item_file is not None and isinstance(item, list):
+        # ファイルが YAML のリストなら各要素を追加する（複数件の初回投入。S3-#12）
+        for it in item:
+            target.append(it)
+        _ok(args, f"{args.to} に {len(item)} 件追加しました（--item-file のリストの各要素・計 {len(target)} 件）")
+    else:
+        if isinstance(item, list) and item and all(isinstance(x, dict) for x in item):
+            print(
+                "⚠ --item にリストを渡したので、リスト 1 つを 1 要素として追加します。"
+                "各要素を追加したいなら YAML リストのファイルを --item-file で渡してください",
+                file=sys.stderr,
+            )
+        target.append(item)
+        _ok(args, f"{args.to} に 1 件追加しました（計 {len(target)} 件）")
     return _save(path, yml, data, args)
 
 
@@ -675,22 +840,25 @@ def cmd_remove(args) -> int:
         return 0
 
     if args.where:
+        # --where は複数指定できる（どれかに当たる要素を消す。1 回の書き込みで複数件）
         target_list = _resolve_list(data, args.path)
-        key, expected = _parse_where(args.where)
+        conds = [_parse_where(w) for w in args.where]
+        missing = [
+            f"{k}={v!r}" for k, v in conds
+            if not any(isinstance(e, dict) and e.get(k) == v for e in target_list)
+        ]
+        if missing:
+            print(f"❌ {args.path} に {', '.join(missing)} の要素が見つかりません（何も消していません）", file=sys.stderr)
+            return 2
         matched_indices = [
             i
             for i, elem in enumerate(target_list)
-            if isinstance(elem, dict) and elem.get(key) == expected
+            if isinstance(elem, dict) and any(elem.get(k) == v for k, v in conds)
         ]
-        if not matched_indices:
-            print(f"❌ {args.path} に {key}={expected!r} の要素が見つかりません", file=sys.stderr)
-            return 2
         for idx in reversed(matched_indices):
             del target_list[idx]
-        print(
-            f"✅ {args.path}[{key}={expected!r}] を {len(matched_indices)} 件削除しました",
-            file=sys.stderr,
-        )
+        label = " / ".join(f"{k}={v!r}" for k, v in conds)
+        _ok(args, f"{args.path}[{label}] を {len(matched_indices)} 件削除しました")
     else:
         segments = _parse_path(args.path)
         parent, last = _resolve_parent(data, segments)
@@ -707,16 +875,13 @@ def cmd_remove(args) -> int:
             if len(parent) == before:
                 print(f"❌ {last.key}={last.val!r} の要素が見つかりません", file=sys.stderr)
                 return 2
-            print(
-                f"✅ {args.path} から {last.key}={last.val!r} の要素を削除しました",
-                file=sys.stderr,
-            )
+            _ok(args, f"{args.path} から {last.key}={last.val!r} の要素を削除しました")
         else:
             try:
                 del parent[last]
             except (KeyError, IndexError, TypeError):
                 raise _missing(parent, last) from None
-            print(f"✅ {args.path} を削除しました", file=sys.stderr)
+            _ok(args, f"{args.path} を削除しました")
     return _save(path, yml, data, args)
 
 
@@ -740,6 +905,21 @@ def cmd_update(args) -> int:
         )
         return 2
 
+    if args.unset_key is not None:
+        if args.set_key is not None or args.merge_yaml is not None:
+            print("❌ --unset-key は --set-key / --merge-yaml と同時に使えません", file=sys.stderr)
+            return 2
+        removed = 0
+        for idx in matched_indices:
+            elem = target_list[idx]
+            if args.unset_key in elem:
+                del elem[args.unset_key]
+                removed += 1
+        if not removed:
+            print(f"❌ {args.path}[{key}={expected!r}] にキー '{args.unset_key}' がありません", file=sys.stderr)
+            return 2
+        _ok(args, f"{args.path}[{key}={expected!r}] からキー '{args.unset_key}' を {removed} 件削除しました")
+        return _save(path, yml, data, args)
     if args.set_key is not None:
         value = _read_value_or_file(args, "value", "value_file")
         patch = {args.set_key: value}
@@ -749,16 +929,27 @@ def cmd_update(args) -> int:
             print(f"❌ --merge-yaml は dict を期待: 受信={patch!r}", file=sys.stderr)
             return 2
     else:
-        print("❌ --set-key + --value(-file) もしくは --merge-yaml が必須", file=sys.stderr)
+        print("❌ --set-key + --value(-file)、--merge-yaml、--unset-key のいずれかが必須", file=sys.stderr)
         return 2
 
+    replaced_lists: list[str] = []
     for idx in matched_indices:
         elem = target_list[idx]
-        _deep_merge(elem, patch)
-    print(
-        f"✅ {args.path}[{key}={expected!r}] を {len(matched_indices)} 件更新しました",
-        file=sys.stderr,
-    )
+        if args.set_key is not None:
+            old = elem.get(args.set_key)
+            if isinstance(old, list) and old != patch[args.set_key]:
+                replaced_lists.append(args.set_key)
+            elem[args.set_key] = patch[args.set_key]
+        else:
+            replaced_lists += _deep_merge(elem, patch)
+    if args.merge_yaml is not None and replaced_lists:
+        print(
+            "⚠ --merge-yaml はリストを要素ごとにマージせず丸ごと置き換えます。置き換えたリスト: "
+            + ", ".join(dict.fromkeys(replaced_lists))
+            + "（1 件足すだけなら `add --to='<path>[<key>=<value>].<list>'` を使う）",
+            file=sys.stderr,
+        )
+    _ok(args, f"{args.path}[{key}={expected!r}] を {len(matched_indices)} 件更新しました")
     return _save(path, yml, data, args)
 
 
@@ -769,7 +960,7 @@ def cmd_update(args) -> int:
 
 def cmd_refs(args) -> int:
     model = load_model(Path(args.file))
-    result = collect_refs(model, args.name, ctx=args.ctx)
+    result = collect_refs(model, args.name, ctx=args.ctx, agg=getattr(args, "agg", None))
     if args.ctx and not result["occurrences"] and not result["mentions"]:
         # ctx 指定が typo の可能性を案内（BC 名の実在確認）
         known = [c.get("name") for c in (model.get("contexts") or []) if isinstance(c, dict)]
@@ -796,7 +987,15 @@ def cmd_rename(args) -> int:
         return 2
 
     # リネーム先が既に識別子として存在する場合は警告（A7 のような用語統合では意図的なので中断しない）
-    pre = collect_refs(data, args.to, ctx=args.ctx)
+    if args.ctx and args.agg:
+        print("❌ --ctx と --agg は同時に使えません（--agg は集約 1 つに絞る）", file=sys.stderr)
+        return 2
+    if args.agg and not any(
+        isinstance(a, dict) and a.get("name") == args.agg for a in (data.get("aggregates") or [])
+    ):
+        print(f"❌ aggregates[] に '{args.agg}' がありません", file=sys.stderr)
+        return 2
+    pre = collect_refs(data, args.to, ctx=args.ctx, agg=args.agg)
     if pre["occurrences"]:
         print(
             f"⚠ '{args.to}' は既に {len(pre['occurrences'])} 箇所で使われています"
@@ -804,7 +1003,8 @@ def cmd_rename(args) -> int:
             file=sys.stderr,
         )
 
-    replaced, mentions, conflicts = apply_rename(data, args.from_, args.to, ctx=args.ctx)
+    labels = _lang_labels_of(data, args.from_)
+    replaced, mentions, conflicts = apply_rename(data, args.from_, args.to, ctx=args.ctx, agg=args.agg)
     if conflicts:
         print(
             f"❌ リネームすると同一 mapping 内でキー '{args.to}' が重複します（置換は未実行）:",
@@ -815,15 +1015,19 @@ def cmd_rename(args) -> int:
         print("   先に既存キーを整理するか、rename でなく手動マージしてください", file=sys.stderr)
         return 2
     if not replaced:
-        scope = f"（--ctx={args.ctx} 内）" if args.ctx else ""
+        scope = f"（--ctx={args.ctx} 内）" if args.ctx else (f"（--agg={args.agg} 内）" if args.agg else "")
         print(f"❌ 識別子 '{args.from_}' の完全一致箇所が見つかりません{scope}", file=sys.stderr)
         return 2
 
     rc = _save(path, yml, data, args)
-    prefix = "（dry-run）" if args.dry_run else ""
-    print(f"✅ {prefix}'{args.from_}' → '{args.to}': {len(replaced)} 箇所を置換しました", file=sys.stderr)
+    _ok(args, f"'{args.from_}' → '{args.to}': {len(replaced)} 箇所を置換しました")
     for p in replaced:
         print(f"   - {p}", file=sys.stderr)
+    carried = [(p, lab) for p, lab in labels if any(r.startswith(p) for r in replaced)]
+    if carried:
+        print("ℹ 日本語ラベルはそのまま引き継ぎました。意味が変わったならラベルも直してください:", file=sys.stderr)
+        for p, lab in carried:
+            print(f"   - {p}: {lab}", file=sys.stderr)
     if mentions:
         print(
             f"⚠ 散文・note 等の {len(mentions)} 箇所に '{args.from_}' への言及が残っています（rename は触りません）:",
@@ -831,6 +1035,61 @@ def cmd_rename(args) -> int:
         )
         for p in mentions:
             print(f"   - {p}", file=sys.stderr)
+    return rc
+
+
+def _lang_labels_of(data, name: str) -> list[tuple[str, str]]:
+    """contexts[].lang.<cat> で name（または `Agg.name`）をキーに持つラベルを (path, label) で。"""
+    out = []
+    for i, c in enumerate(data.get("contexts") or [] if isinstance(data, dict) else []):
+        lang = c.get("lang") if isinstance(c, dict) else None
+        if not isinstance(lang, dict):
+            continue
+        for cat, d in lang.items():
+            if not isinstance(d, dict):
+                continue
+            for k, v in d.items():
+                if isinstance(k, str) and (k == name or k.endswith("." + name)) and isinstance(v, str):
+                    out.append((f"contexts[{i}].lang.{cat}.{k}", v))
+    return out
+
+
+def cmd_purge(args) -> int:
+    """識別子 1 つ（概念 1 つ）を、refs が拾う参照ごと一括で消す。既定は計画の表示だけ（--apply で実行）。"""
+    yml, path, data = _load_doc(args.file)
+    if not isinstance(data, dict):
+        print("❌ DML が空です", file=sys.stderr)
+        return 2
+    ops = plan_purge(data, args.name, ctx=args.ctx, agg=args.agg)
+    if not ops:
+        print(f"❌ 識別子 '{args.name}' の完全一致箇所が見つかりません", file=sys.stderr)
+        return 2
+    labels = {
+        "delete-element": "要素ごと削除", "delete-key": "キーを削除", "remove-item": "リストから外す",
+        "drop-ref": "参照を外す", "manual": "手で直す（自動では消しません）",
+    }
+    auto = [o for o in ops if o["op"] != "manual"]
+    manual = [o for o in ops if o["op"] == "manual"]
+    head = "（実行）" if args.apply else "（計画のみ。--apply で実行）"
+    print(f"🧹 purge '{args.name}' {head}: 自動 {len(auto)} 件・手動 {len(manual)} 件", file=sys.stderr)
+    for o in ops:
+        note = f"（{o['note']}）" if o.get("note") else ""
+        print(f"   - [{labels[o['op']]}] {o['path']}{note}", file=sys.stderr)
+    mentions = collect_refs(data, args.name, ctx=args.ctx, agg=args.agg)["mentions"]
+    if mentions:
+        print(f"⚠ 散文・note 等の {len(mentions)} 箇所に '{args.name}' への言及があります（purge は触りません）:", file=sys.stderr)
+        for m in mentions:
+            print(f"   - {m['path']}: {m['excerpt']}", file=sys.stderr)
+    if not args.apply:
+        return 0
+    if not auto:
+        print("ℹ 自動で消せるものはありません（手動の箇所を直してください）", file=sys.stderr)
+        return 1 if manual else 0
+    apply_purge(auto)
+    rc = _save(path, yml, data, args)
+    _ok(args, f"'{args.name}' の参照 {len(auto)} 件を削除しました")
+    if manual:
+        print(f"⚠ 手で直す箇所が {len(manual)} 件残っています（上の一覧）", file=sys.stderr)
     return rc
 
 
@@ -876,7 +1135,7 @@ def cmd_advance(args) -> int:
     if args.status:
         session["status"] = args.status
     rc = _save(path, yml, data, args)
-    print(f"✅ session.phase: {current or '(未設定)'} → {target}", file=sys.stderr)
+    _ok(args, f"session.phase: {current or '(未設定)'} → {target}")
     return rc
 
 
@@ -922,7 +1181,7 @@ def cmd_derive_agg_events(args) -> int:
             agg["events"] = []
         agg["events"].extend({"name": ev} for ev in missing)
         total += len(missing)
-        print(f"✅ {name}.events に {len(missing)} 件追加: {', '.join(missing)}", file=sys.stderr)
+        _ok(args, f"{name}.events に {len(missing)} 件追加: {', '.join(missing)}")
     if total == 0:
         print("✅ 不足する events[] はありません（変更なし）", file=sys.stderr)
         return 0
@@ -952,7 +1211,7 @@ def cmd_action(args) -> int:
     target["done"] = done
     rc = _save(path, yml, data, args)
     state = "done" if done else "not done"
-    print(f"✅ action '{args.id}' を {state} にしました: {target.get('text', '')[:60]}", file=sys.stderr)
+    _ok(args, f"action '{args.id}' を {state} にしました: {target.get('text', '')[:60]}")
     return rc
 
 
@@ -997,8 +1256,8 @@ def cmd_check(args) -> int:
         results = []
         total = 0
         errors = 0
-        for name, fn in CHECKS.items():
-            findings = fn(model)
+        for name in CHECKS:
+            findings = run_check(name, model)
             if findings:
                 total += len(findings)
                 errors += _count_errors(findings)
@@ -1042,7 +1301,7 @@ def cmd_check(args) -> int:
     if args.check not in CHECKS:
         print(f"❌ 未知の check: {args.check}\n   利用可能: {', '.join(CHECKS)}", file=sys.stderr)
         return 1
-    findings = CHECKS[args.check](model)
+    findings = run_check(args.check, model)
     payload = {
         "check": args.check,
         "count": len(findings),
@@ -1067,6 +1326,7 @@ def cmd_quint(args) -> int:
     cmd = ["python3", str(QUINT_SCRIPT), args.file]
     if args.out:
         cmd += ["--out", args.out]
+    cmd += list(getattr(args, "extra", None) or [])  # dmlctl が知らない引数はそのまま渡す
     if args.duplicates:
         cmd.append("--duplicates")
     for flag in ("check", "run", "verify", "no_reach"):
@@ -1136,8 +1396,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_view.add_argument("file")
     p_view.add_argument("--view", required=True, help="view 名（dmlctl views で一覧）")
     p_view.add_argument("--out", choices=["yaml", "json"], default="yaml")
-    p_view.add_argument("--name", help="agg-detail / bc-language で対象を絞る name")
-    p_view.add_argument("--id", help="flow-causality で対象を絞る id")
+    p_view.add_argument("--name", help="agg-detail / bc-language / scenarios / policies / queries / decisions で対象を絞る name（scenarios / policies は cmd 名でも可）")
+    p_view.add_argument("--id", help="flow-causality / narratives / decisions で対象を絞る id")
     p_view.add_argument("--ctx", help="scenarios / policies で対象を絞る ctx 名")
     p_view.set_defaults(func=cmd_view)
 
@@ -1174,6 +1434,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_update.add_argument("--value", help="--set-key と組で使う YAML リテラル")
     p_update.add_argument("--value-file", help="--set-key と組で使う長文ファイル")
     p_update.add_argument("--merge-yaml", help="dict を YAML リテラルで指定し対象要素に再帰マージする（nested dict は保持、リーフは置換）")
+    p_update.add_argument("--unset-key", help="対象要素からこのキーを削除する（null を書くのではなく消す）")
     p_update.add_argument("--allow-multiple", action="store_true", help="複数マッチを許容して全件更新")
     _add_write_flags(p_update)
     p_update.set_defaults(func=cmd_update)
@@ -1181,7 +1442,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_remove = sub.add_parser("remove", help="フィールド/要素を削除する（ruamel.yaml）")
     p_remove.add_argument("file")
     p_remove.add_argument("--path", required=True)
-    p_remove.add_argument("--where", help="リスト内検索 key=value")
+    p_remove.add_argument("--where", action="append",
+                          help="リスト内検索 key=value（複数指定可: どれかに当たる要素を消す）。"
+                               "--where なしの --path=a.b.c は dict のキー削除にも使える")
     _add_write_flags(p_remove)
     p_remove.set_defaults(func=cmd_remove)
 
@@ -1189,16 +1452,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_refs.add_argument("file")
     p_refs.add_argument("--name", required=True, help="検索する識別子（完全一致 + 散文中の言及）")
     p_refs.add_argument("--ctx", help="BC 名で走査範囲を限定（contexts[name=ctx] とその ctx 配下要素）")
+    p_refs.add_argument("--agg", help="集約名で走査範囲を限定（その集約・agg がそれを指すシナリオ/POLICY・状態条件・lang.states）")
     p_refs.set_defaults(func=cmd_refs)
 
     p_rename = sub.add_parser("rename", help="識別子を全出現箇所で一括リネームする（ruamel.yaml）")
     p_rename.add_argument("file")
     p_rename.add_argument("--from", dest="from_", required=True, help="現在の識別子")
     p_rename.add_argument("--to", required=True, help="変更後の識別子")
-    p_rename.add_argument("--ctx", help="BC 名でリネーム範囲を限定（例: 特定 AGG の state だけ変える）")
+    p_rename.add_argument("--ctx", help="BC 名でリネーム範囲を限定（その BC の要素・集約を指す invariants/requires・narratives を含む）")
+    p_rename.add_argument("--agg", help="集約名でリネーム範囲を限定（同じ BC の 2 集約が同じ状態名を持つとき、片方だけ変える）")
     p_rename.add_argument("--no-postprocess", action="store_true")
     p_rename.add_argument("--dry-run", action="store_true", help="書かずに置換箇所の一覧と編集後 schema を検証")
     p_rename.set_defaults(func=cmd_rename)
+
+    p_purge = sub.add_parser("purge", help="識別子 1 つを参照ごと一括削除する（既定は計画の表示だけ）")
+    p_purge.add_argument("file")
+    p_purge.add_argument("--name", required=True, help="消す識別子（refs と同じ完全一致）")
+    p_purge.add_argument("--ctx", help="BC 名で範囲を限定")
+    p_purge.add_argument("--agg", help="集約名で範囲を限定")
+    p_purge.add_argument("--apply", action="store_true", help="計画を実行して書き込む（無ければ表示だけ）")
+    p_purge.add_argument("--no-postprocess", action="store_true")
+    p_purge.add_argument("--dry-run", action="store_true", help="--apply の結果を書かずに schema 検証する")
+    p_purge.set_defaults(func=cmd_purge)
 
     p_advance = sub.add_parser("advance", help="session.phase を次のフェーズへ進める（enum 検証つき）")
     p_advance.add_argument("file")
@@ -1277,9 +1552,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     parser = build_parser()
-    args = parser.parse_args()
+    args, extra = parser.parse_known_args()
+    if extra:
+        if args.command != "quint":
+            parser.error(f"unrecognized arguments: {' '.join(extra)}")
+        args.extra = extra  # dml_to_quint.py の新しい引数（未知の引数はそのまま転送）
     try:
-        return args.func(args)
+        try:
+            return args.func(args)
+        finally:
+            _flush_ok()
     except _PathError as e:
         target = getattr(args, "path", None) or getattr(args, "to", None) or ""
         print(f"❌ パス '{target}' を解決できません: {e}", file=sys.stderr)
