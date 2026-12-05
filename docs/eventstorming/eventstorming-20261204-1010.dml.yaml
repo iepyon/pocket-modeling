@@ -265,6 +265,26 @@ decisions:
     affects:
       - Payment
       - CancelPaymentOnDenial
+  - id: D15
+    topic: 支払期限の見張りが始まる前に、支払う・支払わないを決めてよいか
+    chosen: after-deadline-started
+    decided_by: ai-assumed
+    options:
+      - name: after-deadline-started
+        label: 見張りが始まってから決める（支払額の確定・不支払の決定の前提にする）
+        adopted: true
+        why: 支払額には期限に計上された遅延利息を上乗せする（D7）ので、確定は見張りを読む。見張りの開始は請求完了の当日中で、確定はその後になるのがふつう
+      - name: resolve-waits-for-start
+        label: 見張りを終える知らせを、見張りが始まるまで取っておく
+        why_not: 自動処理の側で順序を待たせる仕組みが要り、見張りを終える知らせが先に届く経路そのものは残る
+      - name: allow-any-order
+        label: 順序を決めない（今のまま）
+        why_not: モデル検査の反例で、見張りの開始の知らせが届く前に振込まで進むと、見張りを終える知らせが先に届いて捨てられ、後から期限が超過して見張りが終わらない（DeadlineResolvedAfterPayment）
+    affects:
+      - Payment
+      - PaymentDeadline
+      - ResolvePaymentDeadlineOnDecision
+    note: 2026-12-05 のモデル検査（dmlctl quint --check）の反例から。ResolvePaymentDeadline が StartPaymentDeadline より先に配送され、PaymentDeadline が NONE のため拒否された。現場の順序として正しいかは確認が要る（AI の仮置き）
 narratives:
   - id: happy
     kind: happy
@@ -640,11 +660,18 @@ scenarios:
       - agg: Assessment
         in:
           - AGREED
+      - agg: PaymentDeadline
+        in:
+          - RUNNING
+          - EXTENDED
+          - EXCEEDED
     rules:
       - rule: Payment can be determined only after the claim is completed and the repair cost is agreed
         why: D5
       - rule: Accrued late interest on the payment deadline is added to the payment amount
         why: D7。期限超過が確定前に起きても漏らさない
+      - rule: Payment is determined only once the payment deadline is being watched
+        why: D15。遅延利息（D7）は期限の見張りから読む。見張りの開始より先に支払いが決まると、見張りを終える知らせが先に届いて捨てられ、期限が後から超過して終わらない
   - name: 支払担当者が支払いを承認する
     ctx: payment
     actor: ClaimHandler
@@ -670,6 +697,8 @@ scenarios:
     rules:
       - rule: A denial notice states the reason in writing
         why: 不服申立ての根拠になる
+      - rule: A claim is denied only once the payment deadline is being watched
+        why: D15。不支払の決定でも見張りを終えるので、見張りの開始より先に決めない
     requires:
       - agg: Payment
         in:
@@ -677,6 +706,11 @@ scenarios:
           - DETERMINED
           - APPROVAL_PENDING
           - APPROVED
+      - agg: PaymentDeadline
+        in:
+          - RUNNING
+          - EXTENDED
+          - EXCEEDED
   - name: 支払課長が高額の支払いを承認する
     ctx: payment
     actor: ClaimsManager

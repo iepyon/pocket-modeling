@@ -25,9 +25,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from broken_models import PATTERNS, build_pattern  # noqa: E402
 from dml_filters.checks import invariant_refs  # noqa: E402
 from dml_to_quint import (  # noqa: E402
-    EXIT_INCOMPLETE, LOOP_MODULE, MODULE, build, check, check_loop, describe_trace, find_quint, generate, main,
+    EXIT_INCOMPLETE, LOOP_MODULE, MODULE, check, check_loop, describe_trace, find_quint, main,
     parse_tlc, report_quiet, report_safety, run_sim, run_tlc, verdict, verify_cmd,
 )
+
+import dml_to_quint as _dq  # noqa: E402
+
+
+# このファイルは生成の形（出す手と配送が別の手）を確かめる。発行と配送をまとめた形（既定）は
+# test_dml_to_quint_fuse.py が確かめる
+def build(dml: dict, duplicates: bool = False, fuse: bool | None = False):
+    return _dq.build(dml, duplicates, fuse)
+
+
+def generate(dml: dict, duplicates: bool = False, fuse: bool | None = False) -> str:
+    return _dq.generate(dml, duplicates, fuse)
 
 
 def guesses(gen) -> list[str]:

@@ -2812,10 +2812,15 @@ def render_invariants(
         ja, cls = CHECK_OVERALL_JA.get(overall, (overall or "不明", "partial"))
         at = check_result.get("checked_at") or ""
         summary = check_result.get("summary") or ""
+        # 前提つきの結果（--fuse-human など）は、見出しにも前提つきと出す
+        assumptions = [str(a) for a in check_result.get("assumptions") or [] if a]
+        if assumptions and overall in ("verified", "bounded", "incomplete"):
+            ja += "（前提つき）"
         banner = (
             f'<div class="check-banner is-{cls}"><strong>モデル検査: {esc(ja)}</strong>'
             + (f' <span class="why">（{esc(at)}）</span>' if at else "")
             + (f'<div class="check-summary">{esc(summary)}</div>' if summary else "")
+            + "".join(f'<div class="why">前提: {esc(a)}</div>' for a in assumptions)
             + (f'<div class="why">結果ファイル: <code>{esc(check_path)}</code></div>' if check_path else "")
             + "</div>"
         )

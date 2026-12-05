@@ -7,7 +7,8 @@
 使い方:
     python3 scripts/dml_to_quint.py <file.dml.yaml> [--out <file.qnt>] [--duplicates]
     python3 scripts/dml_to_quint.py <file.dml.yaml> --check [--timeout S] [--reach-timeout S] [--no-reach]
-                                                           [--first] [--no-slice] [--json <file>]
+                                                           [--first] [--no-slice] [--no-fuse | --fuse-human]
+                                                           [--json <file>]
     python3 scripts/dml_to_quint.py <file.dml.yaml> --run [--backend auto|rust|typescript] [--max-steps N] [--max-samples N]
     python3 scripts/dml_to_quint.py <file.dml.yaml> --verify [--verify-steps N]
 
@@ -24,7 +25,7 @@
           {"checked_at", "overall": verified|bounded|counterexample|incomplete|error, "summary",
            "invariants": [{"name", "kind": safety|liveness, "result": ok|violated|bounded|unreached|unchecked, "detail",
                            "slice": {"text", "aggregates", "dropped_aggregates", "scenarios", "policies", "counts"}}],
-           "slicing": true|false}
+           "slicing": true|false, "human_delivery": fused|fused-assumed|separate, "assumptions": [...]（前提つきのときだけ）}
 --run   は `quint run`（ランダムシミュレーション）。網羅しないので「違反なし」は保証ではない。
         --backend=auto（既定）は Rust 評価器を使い、取得できないとき（GitHub に届かない環境）は
         TypeScript 評価器に切り替える。
@@ -182,6 +183,33 @@ invariants[].slice に残す。全体が関係するときは元の .qnt をそ�
 - 制約: 依存は集約の状態単位なので、関係する集約の操作・タイマーはすべて残る。next の発行条件で別の集約の
   EVT を待つシナリオがあると、その集約も丸ごと入る（S2 では 5 集約すべてが残り、外せたのは通知だけの
   POLICY など 4 個）
+
+## 人の操作の発行と配送をまとめる（既定。--no-fuse で切る・--fuse-human で前提として広げる）
+
+人の操作（環境の一手）は、出す手（配送待ちに置く）と配送の手を別々にすると、配送待ちのあいだに自動処理・タイマー・
+ほかの人の操作が割り込む組み合わせで状態が大きく増える（S2 の safety が打ち切りになっていた主因）。そこで、
+まとめても判定が変わらないときは「出してすぐ配送」（`issue_<i>__deliver_…`）の 1 手にする（人だけが出す
+メッセージの単独の配送・拒否の手は書き出さない。POLICY・タイマー・自発操作も出すメッセージは、その分の配送を残す）。
+- まとめるのは、--duplicates でなく、人でない actor の自発操作（定時バッチ。POLICY に吸収されたものは除く）が
+  無いとき（`Model.fuse_mode == "exact"`）。このとき判定は変わらない:
+  * 出す手が書くのは「配送待ちへの追加」と autoRan の数え直しだけ。出す手のガード（next の先行 EVT が起きた・
+    同じメッセージが配送待ちでない）は、emitted が増える一方なので、後ろへずらしても成り立つ。配送待ちの人の
+    メッセージを読むのは、その配送・拒否と、同じメッセージを送る POLICY・再満了だけ。したがって、出してから配送
+    までのあいだの手は、出す手を配送の直前までずらしても同じく起きる（同じメッセージを POLICY が重ねて送って
+    1 通にまとまった場合は、人の出す手を落として POLICY の分の配送とみなす）。到達できる集約の状態・EVT・札の
+    組は、まとめる前と同じ。まとめた手は「出してすぐ配送」という元の経路なので、反例は元のモデルでも起きる
+  * step（safety・到達確認）は優先順位が無いので上のとおり。stepLive は自発操作が無ければ「静止なら停止」以外に
+    優先が無く、静止状態では配送待ちが空なので、静止状態の集合も同じ。stepInstant・stepLoop（システム側が先）では、
+    人が出した直後に有効になるシステム側の手はその配送・拒否だけなので、もともと出す手のすぐ後に配送が来る
+  * autoRan は自発操作が無ければ常に空なので、出してすぐ拒否される手は何も変えず、書き出さない
+- 自発操作があると、人の出す手が autoRan を数え直す位置（出したとき）と配送の位置がずれ、liveness で
+  「自発操作を人の操作より先に」の優先がかかる範囲が変わるので、既定ではまとめない（ℹ 変換で知らせる）。
+  --fuse-human はそれでもまとめる（`fuse_mode == "assumed"`）。結果は「人の操作は出した直後に配送される前提」で、
+  「網羅して違反なし」「打ち切り」の行・総合・check.json の summary / invariants[].detail / assumptions に前提を添える
+  （HTML §9 の見出しも「前提つき」）。拒否の手も autoRan を数え直すので残す
+- 壊れたモデルのパターン（tests/broken_models.py）すべてで、まとめの有無で判定が同じことを TLC で確かめている
+  （test_dml_to_quint_fuse.py）
+- 反例: まとめた手は「X が「…」を出す → すぐ配送 → 集約: A → B」と 1 行で出る
 
 ## 多重の集約（aggregates[].instances: N、N = 1〜3）
 
@@ -368,7 +396,9 @@ class Msg:
 class Model:
     """DML dict から変換に必要な情報を取り出す（索引は初期化時に 1 回だけ作る）。"""
 
-    def __init__(self, dml: dict, duplicates: bool = False):
+    def __init__(self, dml: dict, duplicates: bool = False, fuse: bool | None = None):
+        """fuse: 人の操作の発行と配送を 1 手にまとめるか。None = 判定が変わらないときだけ（既定）、
+        True = 人でない actor の自発操作があっても前提としてまとめる（--fuse-human）、False = まとめない（--no-fuse）。"""
         self.dml = dml
         self.duplicates = duplicates
         self.warnings: list[str] = []  # 変換時の注意（分岐の対応づけの推測・壊れていそうな箇所）
@@ -446,6 +476,30 @@ class Model:
         self._correlate()
         self._lint()
         self._lint_instances()
+        self.fuse_mode = self._fuse_mode(fuse)
+
+    def _fuse_mode(self, want: bool | None) -> str:
+        """人の操作の発行と配送をまとめるか: off / exact（判定は変わらない）/ assumed（前提として）。
+
+        まとめて判定が変わらないのは、--duplicates でなく、人でない actor の自発操作が無いとき（モジュール冒頭の
+        「人の操作の発行と配送をまとめる」）。自発操作があると、人の操作の発行で autoRan を数え直す位置が変わり、
+        liveness の優先順序（自発操作を人の操作より先に）がずれるので、既定ではまとめない。
+        """
+        if want is False:
+            return "off"
+        if self.duplicates:
+            if want:
+                self.note("--duplicates では人の操作の発行と配送をまとめない（配送待ちに残り続けるメッセージを表すため）")
+            return "off"
+        autos = [self.scenarios[i].get("name") for i in self.issue_cond if self.sc_kind[i] == "auto"]
+        if not autos:
+            return "exact"
+        if want:
+            return "assumed"
+        self.note("人でない actor の自発操作（" + "、".join(autos[:4]) + (" …" if len(autos) > 4 else "")
+                  + "）があるので、人の操作の発行と配送は別の手のまま（まとめると liveness の順序が変わる。"
+                  "--fuse-human で「人の操作は出した直後に配送される」前提としてまとめられる）")
+        return "off"
 
     # ---- 索引
     def _kind(self, sc: dict) -> str:
@@ -917,6 +971,10 @@ class Model:
         if msg not in self.warnings:
             self.warnings.append(msg)
 
+    def note(self, msg: str) -> None:
+        if msg not in self.notes:
+            self.notes.append(msg)
+
 
 _LIT = r'"((?:[^"\\]|\\.)*)"'  # Quint の文字列リテラル（qstr の逆）
 
@@ -997,6 +1055,11 @@ class Gen:
         self.accept: dict[str, str] = {}  # メッセージ → 受け付けられる条件（タイマー・自発操作のガード）
         self.progress: dict[str, str] = {}  # メッセージ → 受け付けると状態が変わる条件（repeat のタイマー）
         self.by_name: dict[str, Msg] = {m.name: m for m in model.msgs}
+        # 人の操作の発行と配送をまとめる（Model.fuse_mode）。dspecs: メッセージ → 配送・拒否の (名前, ガード, 代入,
+        # 説明, meta)。fused_only: 人の操作だけが出すメッセージ（単独の配送・拒否のアクションは書き出さない）
+        self.fuse = model.fuse_mode != "off"
+        self.dspecs: dict[str, list[tuple[str, list[str], dict[str, str], str, dict]]] = defaultdict(list)
+        self.fused_only: set[str] = self._fused_only() if self.fuse else set()
         # inbox 上の名前 → (メッセージ, 件 / "any" / None) と表示（多重の集約は件ごとに名前が分かれる）
         self.inbox_info: dict[str, tuple[Msg, int | str | None]] = {}
         self.inbox_label: dict[str, str] = {}
@@ -1016,6 +1079,25 @@ class Gen:
         self.inv_aggs: dict[str, list[str]] = {}  # 不変条件名 → 条件に出てくる集約（check.json の件数の表示）
         # 到達確認: (val 名, 表示, 使っている不変条件, 条件の Cnf)
         self.reach: list[tuple[str, str, list[str], Cnf]] = []
+
+    def _fused_only(self) -> set[str]:
+        """人の操作（環境の一手）だけが出すメッセージの inbox 上の名前。POLICY・タイマー・人でない actor の
+        自発操作も出すメッセージは、それらが送った分の単独の配送が要るので除く。"""
+        m = self.m
+
+        def names(msg: Msg, per: bool) -> list[str]:
+            agg = msg.key[0]
+            if agg in m.multi and per:
+                return [self.tag(msg.name, k) for k in range(m.inst[agg])]
+            return [msg.name]
+
+        env: set[str] = set()
+        other: set[str] = set()
+        for i in m.issue_cond:
+            (other if m.sc_kind[i] == "auto" else env).update(names(m.sc_msg[i], True))
+        for i, msg in m.pol_msg.items():
+            other.update(names(msg, bool(m.pol_corr.get(i))))
+        return env - other
 
     @property
     def sys_actions(self) -> list[str]:
@@ -1037,6 +1119,11 @@ class Gen:
             n += 1
             name = f"{base}_{n}"
         self._names.add(name)
+        mt = meta or {}
+        if mt.get("kind") in ("deliver", "reject") and not mt.get("fused") and self.fuse:
+            self.dspecs[mt["msg"]].append((name, list(guards), dict(assigns), desc, mt))
+            if mt["msg"] in self.fused_only:
+                return name  # 人の操作の発行とまとめた手（_issue）だけを書き出す
         self.rw[name] = (guard_atoms(guards), write_atoms(assigns, guards))
         self.rearm[name] = rearm_atoms(guards, assigns)
         if self.keep is not None and name not in self.keep:
@@ -1338,6 +1425,21 @@ class Gen:
                                      {**send, "autoRan": f"autoRan.union({qset([tag])})"},
                                      desc=desc + "（人でない actor・いずれ必ず起きる扱い）", group="auto_live",
                                      meta={**meta, "kind": "auto"}))
+        elif self.fuse:
+            # 人の操作の発行と配送を 1 手にまとめる（配送待ちに置かない）。配送・拒否の手ごとに 1 つ
+            names = []
+            guard_in = f"inbox.contains({qstr(inbox)})"
+            lab = sp(self.inbox_label.get(inbox, msg.label))
+            for dname, dg, da, ddesc, dmeta in self.dspecs.get(inbox, []):
+                if m.fuse_mode == "exact" and dmeta.get("kind") == "reject":
+                    continue  # 出してすぐ拒否される手は何も変えない（autoRan は自発操作が無いので常に空）
+                g = guards + [x for x in dg if x != guard_in]
+                a = {k: v for k, v in da.items() if k != "inbox"}
+                a["autoRan"] = "Set()"
+                rest = ddesc[len(lab) + 1:] if ddesc.startswith(lab + "を") else ddesc
+                names.append(self.action(f"issue_{i}{suffix}__{dname}", g, a, env=True,
+                                         desc=f"{desc} → すぐ{rest}",
+                                         meta={**dmeta, "fused": True, "scenario": sc.get("name")}))
         else:
             # 人の操作は liveness の「人の操作のあいだ」を区切る（autoRan を数え直す）
             names = [self.action(f"issue_{i}_{ident(sc['cmd'])}{suffix}", guards, {**send, "autoRan": "Set()"},
@@ -1540,13 +1642,13 @@ class Gen:
         return "\n".join(out)
 
 
-def build(dml: dict, duplicates: bool = False) -> tuple[str, Gen]:
-    gen = Gen(Model(dml, duplicates))
+def build(dml: dict, duplicates: bool = False, fuse: bool | None = None) -> tuple[str, Gen]:
+    gen = Gen(Model(dml, duplicates, fuse))
     return gen.build(), gen
 
 
-def generate(dml: dict, duplicates: bool = False) -> str:
-    return build(dml, duplicates)[0]
+def generate(dml: dict, duplicates: bool = False, fuse: bool | None = None) -> str:
+    return build(dml, duplicates, fuse)[0]
 
 
 def find_quint() -> list[str] | None:
@@ -1826,7 +1928,8 @@ def explain(prev: dict[str, str], st: dict[str, str], gen: Gen) -> tuple[str, bo
     if gone:
         name = gone[0]
         label = gen.inbox_label.get(name, name)
-        cands = [(n, mt) for n, mt in gen.meta.items() if mt.get("kind") == "deliver" and mt.get("msg") == name]
+        cands = [(n, mt) for n, mt in gen.meta.items() if mt.get("kind") == "deliver" and mt.get("msg") == name
+                 and not mt.get("fused")]
         if changes:
             hits = [(n, mt) for n, mt in cands if mt.get("var") in changes
                     and (mt.get("from"), mt.get("to")) == changes[mt["var"]]]
@@ -1840,6 +1943,20 @@ def explain(prev: dict[str, str], st: dict[str, str], gen: Gen) -> tuple[str, bo
         if hits:
             return gen.desc[hits[0][0]], bool(changes)
         return f"{sp(label)}を配送", False
+    if not sent:  # 人の操作の発行と配送をまとめた手（配送待ちを通らない）
+        fused = [(n, mt) for n, mt in gen.meta.items() if mt.get("fused") and mt.get("kind") == "deliver"]
+        added, _ = diff("emitted")
+        if changes:
+            hits = [n for n, mt in fused if mt.get("var") in changes
+                    and (mt.get("from"), mt.get("to")) == changes[mt["var"]]]
+        elif added or armed:
+            hits = [n for n, mt in fused if "to" not in mt and mt.get("evts")
+                    and {re.sub(r"/\d+$", "", e) for e in added} <= set(mt["evts"])
+                    and {re.sub(r"/\d+$", "", t) for t in armed} <= _tokens_of(mt["evts"], gen)]
+        else:
+            hits = []
+        if hits:
+            return gen.desc[hits[0]], bool(changes)
     pols = uniq(re.split(r"[@~/]", t)[0] for t in removed)
     if pols:
         fires = [n for n, mt in gen.meta.items() if mt.get("kind") == "fire" and mt.get("policy") in pols]
@@ -1924,16 +2041,39 @@ def depth_text(res: TlcResult) -> str:
     return "探索の深さを確認できず（判定なし）"
 
 
-def verdict(label: str, res: TlcResult) -> str:
+FUSE_ASSUMPTION = "人の操作は出した直後に配送される前提（--fuse-human）"
+
+
+def qualifier(gen: Gen | None) -> str:
+    """結果の文言に添える前提（--fuse-human で、まとめると判定が変わりうるのにまとめたとき）。"""
+    return f"（{FUSE_ASSUMPTION}）" if gen is not None and gen.m.fuse_mode == "assumed" else ""
+
+
+def fuse_note(gen: Gen) -> str | None:
+    """人の操作の発行と配送をまとめたかを 1 行で（何を見ていないかを読み違えないため）。"""
+    mode = gen.m.fuse_mode
+    if mode == "exact":
+        return ("ℹ 人の操作: 出す手と配送を 1 手にまとめて探索（人でない actor の自発操作が無く --duplicates でもないので、"
+                "まとめない場合と判定は同じ。人のメッセージが配送待ちのあいだの割り込みは、割り込みが先に起きて"
+                "から人が出す順序と同じ結果になる。--no-fuse で切る）")
+    if mode == "assumed":
+        return ("⚠ 前提: 人の操作は出した直後に配送される（--fuse-human）。人でない actor の自発操作があるので、"
+                "まとめない場合と判定が変わりうる（人の操作が配送待ちのあいだに定時バッチが先に走る順序を見ない）。"
+                "「網羅して違反なし」はこの前提つき")
+    return None
+
+
+def verdict(label: str, res: TlcResult, gen: Gen | None = None) -> str:
     n = f"、{res.distinct:,} 状態" if res.distinct else ""
     t = f"{res.elapsed:.0f} 秒"
+    q = qualifier(gen)
     if res.status == "ok":
-        return f"✅ {label}: 網羅して違反なし（{t}{n}）"
+        return f"✅ {label}: 網羅して違反なし{q}（{t}{n}）"
     if res.status == "violation":
         steps = f"{res.trace_steps} 手" if res.trace_steps is not None else "手数は読み取れず"
         return f"❌ {label}: 反例あり（{steps}、{t}）"
     if res.status == "timeout":
-        return f"⏱ {label}: 打ち切り — {depth_text(res)}（{t}{n}）"
+        return f"⏱ {label}: 打ち切り — {depth_text(res)}{q}（{t}{n}）"
     return f"⚠ {label}: TLC の実行に失敗"
 
 
@@ -2254,6 +2394,9 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
     gen.live_order = "instant-first" if instant_first else "interleaved"
     gen.slicing = slicing
     slicer = Slicer(gen, qnt, slicing)
+    note = fuse_note(gen)
+    if note:
+        print(note, flush=True)
     seen: list[dict[str, str]] = []  # 反例に出てきた状態（到達確認を TLC なしで済ませるのに使う）
 
     def mark(names, result: str, detail: str) -> None:
@@ -2282,7 +2425,7 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
             lab = label if remaining == names else f"{label}（残り {len(remaining)} 件）"
             print(f"▶ TLC: {lab} …", flush=True)
             res = run_tlc(quint, sqnt, inv, step, timeout)
-            print(verdict(lab, res))
+            print(verdict(lab, res, gen))
             if res.status == "ok":
                 mark(remaining, "ok", f"{res.distinct:,} 状態・{res.elapsed:.0f} 秒" if res.distinct else "")
                 return True
@@ -2381,6 +2524,11 @@ def check(quint: list[str], qnt: Path, gen: Gen, timeout: int, reach_timeout: in
 def _finish(gen: Gen, results: dict[str, dict], state: dict, rc: int) -> int:
     """不変条件ごとの合否一覧を出し、要約を gen.check_summary に残す。"""
     rows = list(results.values())
+    assumed = gen.m.fuse_mode == "assumed"
+    if assumed:  # 前提つきの結果（網羅して違反なし・打ち切り）には前提を残す
+        for r in rows:
+            if r["result"] in ("ok", "bounded"):
+                r["detail"] = "。".join(x for x in (r["detail"], FUSE_ASSUMPTION) if x)
     if gen.m.multi:  # 多重の集約があるときは、各不変条件が何件で検査されたかを detail に残す
         for r in rows:
             scope = "件数: " + "・".join(f"{a} {gen.m.inst.get(a, 1)}" for a in gen.inv_aggs.get(r["name"], []))
@@ -2400,6 +2548,8 @@ def _finish(gen: Gen, results: dict[str, dict], state: dict, rc: int) -> int:
         overall = "verified"
     head = {"verified": "網羅して違反なし", "bounded": "途中まで網羅して違反なし（打ち切り）",
             "counterexample": "反例あり", "incomplete": "確かめきれていない", "error": "検査の実行に失敗"}[overall]
+    if assumed and overall in ("verified", "bounded", "incomplete"):
+        head += qualifier(gen)
     parts = [f"{RESULT_TEXT[k]} {counts[k]}" for k in RESULT_TEXT if counts[k]]
     summary = f"{head} — 不変条件 {len(rows)} 件: " + "・".join(parts) if rows else \
         f"{head} — 不変条件（invariants[]）が無いので、何も確かめていない"
@@ -2417,6 +2567,10 @@ def _finish(gen: Gen, results: dict[str, dict], state: dict, rc: int) -> int:
         "overall": overall, "summary": summary, "invariants": rows,
     }
     gen.check_summary["slicing"] = getattr(gen, "slicing", False)
+    # 人の操作の配送: fused（出す手とまとめた。判定は同じ）/ fused-assumed（前提としてまとめた）/ separate
+    gen.check_summary["human_delivery"] = {"exact": "fused", "assumed": "fused-assumed"}.get(gen.m.fuse_mode, "separate")
+    if assumed:
+        gen.check_summary["assumptions"] = [FUSE_ASSUMPTION]
     if gen.liveness:  # liveness が探索した順序（interleaved: 配送と人の操作は順不同 / instant-first: 配送が先）
         gen.check_summary["liveness_order"] = getattr(gen, "live_order", "interleaved")
     if gen.m.multi:
@@ -2473,6 +2627,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="liveness で、即時の配送・自動処理を人の操作より先に済ませる（状態は減るが、配送と人の操作の競合を見ない）")
     ap.add_argument("--no-slice", action="store_true",
                     help="--check で不変条件ごとの切り出し（影響しない集約・自動処理・操作を外す）をしない")
+    ap.add_argument("--fuse-human", action="store_true",
+                    help="人でない actor の自発操作があっても、人の操作は出した直後に配送される前提で出す手と配送を "
+                         "1 手にまとめる（状態は減るが判定が変わりうる。結果には前提を添える）")
+    ap.add_argument("--no-fuse", action="store_true",
+                    help="人の操作の出す手と配送を別の手のまま探索する（既定は、判定が変わらないときだけまとめる）")
     ap.add_argument("--json", help="--check の結果の要約の書き出し先（省略時 <.qnt と同じフォルダ>/<name>.check.json）")
     ap.add_argument("--run", action="store_true", help="quint run（ランダム検査）で safety / liveness を検査する")
     ap.add_argument("--backend", choices=BACKENDS, default="auto", help="--run の評価器")
@@ -2489,7 +2648,9 @@ def main(argv: list[str] | None = None) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     json_path = Path(args.json) if args.json else out.parent / f"{stem}.check.json"
     try:
-        text, gen = build(dml, args.duplicates)
+        if args.fuse_human and args.no_fuse:
+            ap.error("--fuse-human と --no-fuse は同時に指定できません")
+        text, gen = build(dml, args.duplicates, False if args.no_fuse else True if args.fuse_human else None)
     except SystemExit:
         if args.check:
             write_summary(json_path, {
@@ -2515,6 +2676,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     rc = 0
+    if (args.run or args.verify) and fuse_note(gen):
+        print(fuse_note(gen))
     if args.check:
         rc = check(quint, out, gen, args.timeout, args.reach_timeout, not args.no_reach, first=args.first,
                    instant_first=args.instant_first, slicing=not args.no_slice)

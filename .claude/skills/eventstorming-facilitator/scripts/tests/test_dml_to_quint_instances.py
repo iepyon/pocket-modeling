@@ -22,8 +22,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from broken_models import PATTERNS, build_pattern  # noqa: E402
 from dml_to_quint import (  # noqa: E402
-    TlcResult, build, check, describe_trace, diagnose, generate, inbox_reasons, report_quiet, run_tlc,
+    TlcResult, check, describe_trace, diagnose, inbox_reasons, report_quiet, run_tlc,
 )
+
+import dml_to_quint as _dq  # noqa: E402
+
+
+# このファイルは生成の形（出す手と配送が別の手）を確かめる。発行と配送をまとめた形（既定）は
+# test_dml_to_quint_fuse.py が確かめる
+def build(dml: dict, duplicates: bool = False, fuse: bool | None = False):
+    return _dq.build(dml, duplicates, fuse)
+
+
+def generate(dml: dict, duplicates: bool = False, fuse: bool | None = False) -> str:
+    return _dq.generate(dml, duplicates, fuse)
 
 
 def double_booking(n: int = 2) -> dict:
