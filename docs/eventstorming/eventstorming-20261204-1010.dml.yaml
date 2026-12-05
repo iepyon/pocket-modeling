@@ -268,7 +268,7 @@ decisions:
   - id: D15
     topic: 支払期限の見張りが始まる前に、支払う・支払わないを決めてよいか
     chosen: after-deadline-started
-    decided_by: ai-assumed
+    decided_by: user
     options:
       - name: after-deadline-started
         label: 見張りが始まってから決める（支払額の確定・不支払の決定の前提にする）
@@ -284,7 +284,7 @@ decisions:
       - Payment
       - PaymentDeadline
       - ResolvePaymentDeadlineOnDecision
-    note: 2026-12-05 のモデル検査（dmlctl quint --check）の反例から。ResolvePaymentDeadline が StartPaymentDeadline より先に配送され、PaymentDeadline が NONE のため拒否された。現場の順序として正しいかは確認が要る（AI の仮置き）
+    note: 2026-12-05 のモデル検査（dmlctl quint --check）の反例から。ResolvePaymentDeadline が StartPaymentDeadline より先に配送され、PaymentDeadline が NONE のため拒否された。2026-12-05 に本人が「見張りが始まってから決める」で確定
 narratives:
   - id: happy
     kind: happy
