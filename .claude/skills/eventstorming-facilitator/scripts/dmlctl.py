@@ -40,7 +40,8 @@ DML ファイルへの **唯一の I/O 経路** になる。
 
     dmlctl refs   <file> --name=<identifier> [--ctx=<bc> | --agg=<Agg>]
         識別子の全出現箇所（完全一致）と散文中の言及（部分一致）を JSON で列挙する。
-        rename の事前調査・影響範囲の確認に使う。見つからなければ exit 1（grep 風）。
+        rename の事前調査・影響範囲の確認に使う。終了コードは常に 0。
+        --expect-none を付けると、識別子として 1 件でも残っていれば exit 1（改名・削除の確かめ用。散文中の言及は数えない）。
 
     dmlctl rename <file> --from=<old> --to=<new> [--ctx=<bc> | --agg=<Agg>] [--dry-run]
         識別子を全出現箇所で一括リネームする（完全一致のみ。`Event` は `EventId` に触れない）。
@@ -92,7 +93,8 @@ set/add/remove/update/init は `pip install ruamel.yaml` が必要。未導入�
 ## 書き込み後の自動処理
 
 set/add/remove/update/init は成功後に build + validate を自動実行する
-（DML への直接の Write/Edit は PreToolUse フックで止まるため、後処理は dmlctl が受け持つ）。
+（DML への直接の Read/Edit/Write は PreToolUse フックで止まるため、後処理は dmlctl が受け持つ。
+Bash の `sed -i` などはフックを通らず、検証も再ビルドもされない）。
 `--no-postprocess` で build を抑止可能（主にテスト用途）。その場合も schema 検証だけは行い、
 違反があれば表示して終了コード 1 を返す（書き込みは行う）。
 `dist/eventstorming/<session>-artifact.html` が既にあれば `--artifact` のビルドも行い、再公開を促す。
@@ -299,7 +301,10 @@ def _step(cursor, seg):
         if not hits:
             raise _PathError(f"{seg} の要素が見つかりません")
         if len(hits) > 1:
-            print(f"⚠ {seg} に当たる要素が {len(hits)} 件あります。先頭の 1 件を使います（条件を足すと絞れます）", file=sys.stderr)
+            raise _PathError(
+                f"{seg} に当たる要素が {len(hits)} 件あります。条件を足して 1 件に絞ってください"
+                "（例: `[from=A,to=B]`、または `[N]` の添字）"
+            )
         return hits[0]
     try:
         return cursor[seg]
@@ -460,13 +465,17 @@ def _read_value_or_file(args, value_attr: str, file_attr: str, schema_path: str 
             return _parse_value(text)
         return text
     if _expects_string(schema_path) and value.strip() not in ("null", "~", ""):
-        try:
-            parsed = yaml.safe_load(value)
-        except yaml.YAMLError:
-            parsed = value
-        if not isinstance(parsed, str):
-            parsed = value
-        return parsed
+        # 全体をクォートで囲んだ値だけ YAML として読む（`'...'` / `"..."`）。それ以外は生テキスト
+        # （YAML として読むと ` #` 以降がコメントとして消え、改行が空白に畳まれるため）
+        v = value.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+            try:
+                parsed = yaml.safe_load(v)
+                if isinstance(parsed, str):
+                    return parsed
+            except yaml.YAMLError:
+                pass
+        return value
     parsed = _parse_value(value, prose_hint=True)
     if parsed is None:
         print(
@@ -475,15 +484,6 @@ def _read_value_or_file(args, value_attr: str, file_attr: str, schema_path: str 
             file=sys.stderr,
         )
     return parsed
-
-
-def _parse_where(where: str) -> tuple[str, object]:
-    """`key=value` 文字列を (key, value) に分解する。value は YAML literal として評価。"""
-    if "=" not in where:
-        raise SystemExit(f"❌ --where は key=value 形式で指定してください: 受信={where}")
-    key, _, raw = where.partition("=")
-    key = key.strip()
-    return key, _parse_value(raw.strip())
 
 
 def _load_doc(file: str):
@@ -541,7 +541,7 @@ def _save_and_postprocess(
     if rc != 0 and _file_is_valid(path):
         sys.stderr.write(report)
         msg = f"❌ この編集で {path.name} が schema 違反になるため、書き込みを止めました（ファイルは未変更）。原因は上の行"
-        if "is not of type 'string'" in report:
+        if "is not of type 'string'" in report or "is not valid under any of the given schemas" in report:
             msg += (
                 "\n   値が `キー: 値` の形の文字列なら YAML の辞書として読まれます。全体をクォートで囲むか、"
                 "`--value-file=<path>`（生テキスト扱い）を使ってください"
@@ -934,22 +934,20 @@ def cmd_remove(args) -> int:
     if args.where:
         # --where は複数指定できる（どれかに当たる要素を消す。1 回の書き込みで複数件）
         target_list = _resolve_list(data, args.path)
-        conds = [_parse_where(w) for w in args.where]
-        missing = [
-            f"{k}={v!r}" for k, v in conds
-            if not any(isinstance(e, dict) and e.get(k) == v for e in target_list)
-        ]
+        # --where 1 つの中の `k1=v1,k2=v2` はすべてを満たす要素、--where どうしはどれか
+        sels = [_Selector(_parse_conds(w)) for w in args.where]
+        missing = [str(sel) for sel in sels if not any(sel.matches(e) for e in target_list)]
         if missing:
             print(f"❌ {args.path} に {', '.join(missing)} の要素が見つかりません（何も消していません）", file=sys.stderr)
             return 2
         matched_indices = [
             i
             for i, elem in enumerate(target_list)
-            if isinstance(elem, dict) and any(elem.get(k) == v for k, v in conds)
+            if any(sel.matches(elem) for sel in sels)
         ]
         for idx in reversed(matched_indices):
             del target_list[idx]
-        label = " / ".join(f"{k}={v!r}" for k, v in conds)
+        label = " / ".join(str(sel)[1:-1] for sel in sels)
         _ok(args, f"{args.path}[{label}] を {len(matched_indices)} 件削除しました")
     else:
         segments = _parse_path(args.path)
@@ -1005,8 +1003,13 @@ def cmd_update(args) -> int:
                 del elem[args.unset_key]
                 removed += 1
         if not removed:
-            print(f"⚠ {args.path}[{_lbl}] にキー '{args.unset_key}' はもともとありません（何も変えていません）", file=sys.stderr)
-            return 0
+            keys = sorted({str(k) for i in matched_indices for k in target_list[i]})
+            print(
+                f"❌ {args.path}[{_lbl}] にキー '{args.unset_key}' はありません（何も変えていません。綴りを確認: "
+                f"{', '.join(keys)}）",
+                file=sys.stderr,
+            )
+            return 2
         _ok(args, f"{args.path}[{_lbl}] からキー '{args.unset_key}' を {removed} 件削除しました")
         return _save(path, yml, data, args)
     if args.set_key is not None:

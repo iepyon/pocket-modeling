@@ -906,17 +906,40 @@ class PathSelectorTest(CtlTestBase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.load()["aggregates"][0]["transitions"][0]["when"], "w")
 
-    def test_ambiguous_selector_warns(self):
+    def test_ambiguous_selector_fails(self):
+        before = self.f.read_text(encoding="utf-8")
         r = run_ctl("set", str(self.f), "--path=aggregates[name=Order].transitions[from=NEW].when", "--value=w",
                     "--no-postprocess")
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotEqual(r.returncode, 0)
         self.assertIn("2 件", r.stderr)
+        self.assertEqual(self.f.read_text(encoding="utf-8"), before)
 
-    def test_unset_missing_key_is_noop(self):
-        r = run_ctl("update", str(self.f), "--path=questions", "--where=id=Q1", "--unset-key=decision_id",
+    def test_unset_missing_key_fails_with_keys(self):
+        r = run_ctl("update", str(self.f), "--path=questions", "--where=id=Q1", "--unset-key=topik",
                     "--no-postprocess")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("topic", r.stderr)
+
+    def test_string_value_keeps_hash_and_newline(self):
+        for v in ["Issue #12 を直す", "a\nb"]:
+            r = run_ctl("set", str(self.f), "--path=session.goal", f"--value={v}", "--no-postprocess")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.load()["session"]["goal"], v)
+        r = run_ctl("set", str(self.f), "--path=session.goal", "--value='quoted: x'", "--no-postprocess")
+        self.assertEqual(self.load()["session"]["goal"], "quoted: x")
+
+    def test_remove_where_multi_condition(self):
+        r = run_ctl("remove", str(self.f), "--path=aggregates[name=Order].transitions",
+                    "--where=from=NEW,to=SHIPPED", "--no-postprocess")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("もともとありません", r.stderr)
+        ts = self.load()["aggregates"][0]["transitions"]
+        self.assertEqual([(t["from"], t["to"]) for t in ts], [("NEW", "PAID"), ("PAID", "SHIPPED")])
+
+    def test_oneof_violation_shows_quote_hint(self):
+        run_ctl("add", str(self.f), "--to=contexts", "--item={name: bc}", "--no-postprocess")
+        r = run_ctl("set", str(self.f), "--path=contexts[name=bc].resp", "--value=a: b", "--no-postprocess")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("クォート", r.stderr)
 
     def test_refs_exit_codes(self):
         self.assertEqual(run_ctl("refs", str(self.f), "--name=Nope").returncode, 0)

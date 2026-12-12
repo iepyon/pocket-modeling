@@ -25,8 +25,9 @@ Claude Code の CLI/PC/スマホアプリではチャット本文の生 `<svg>` 
 
 ## 2. 自動再生成のフロー
 
-dmlctl 経由の書き込みは dmlctl 自身が build + validate を実行する（DML への直接の Write/Edit は
-PreToolUse フックで止まるので、それ以外の経路は無い）。
+dmlctl 経由の書き込みは dmlctl 自身が build + validate を実行する（DML への直接の Read/Edit/Write は
+PreToolUse フックで止まる。Bash の `sed -i` などで書き換えた場合は検証も再ビルドもされないので、
+`dmlctl validate` / `build` を手で回す）。
 
 ---
 
