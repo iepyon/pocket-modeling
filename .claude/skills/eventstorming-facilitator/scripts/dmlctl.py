@@ -417,15 +417,21 @@ def _deep_merge_into(dst, patch: dict, prefix: str, replaced_lists: list[str]) -
             dst[k] = v
 
 
-def _expects_string(schema_path: str | None) -> bool:
-    """schema 上、そのパスの値が文字列だけを取るか（oneOf などは False）。"""
+def _expected_type(schema_path: str | None) -> str | None:
+    """schema 上、そのパスの値の型（string / object / array など）。1 つに決まらなければ None。"""
     if not schema_path:
-        return False
+        return None
     try:
         hint = resolve_hint(_load_schema(), schema_path).get("hint")
     except Exception:
-        return False
-    return isinstance(hint, dict) and hint.get("type") == "string"
+        return None
+    t = hint.get("type") if isinstance(hint, dict) else None
+    return t if isinstance(t, str) else None
+
+
+def _expects_string(schema_path: str | None) -> bool:
+    """schema 上、そのパスの値が文字列だけを取るか（oneOf などは False）。"""
+    return _expected_type(schema_path) == "string"
 
 
 def _read_value_or_file(args, value_attr: str, file_attr: str, schema_path: str | None = None):
@@ -449,6 +455,9 @@ def _read_value_or_file(args, value_attr: str, file_attr: str, schema_path: str 
         )
     if file_path is not None:
         text = Path(file_path).read_text(encoding="utf-8")
+        if _expected_type(schema_path) in ("object", "array"):
+            # 辞書・リストを取る項目（lang・rules など）では、ファイルを YAML として読む
+            return _parse_value(text)
         return text
     if _expects_string(schema_path) and value.strip() not in ("null", "~", ""):
         try:
@@ -531,12 +540,13 @@ def _save_and_postprocess(
     rc, report = _validate_data(yml, data, path)
     if rc != 0 and _file_is_valid(path):
         sys.stderr.write(report)
-        print(
-            f"❌ この編集で {path.name} が schema 違反になるため、書き込みを止めました（ファイルは未変更）。"
-            "\n   値が `キー: 値` の形の文字列なら YAML の辞書として読まれます。全体をクォートで囲むか、"
-            "`--value-file=<path>`（生テキスト扱い）を使ってください",
-            file=sys.stderr,
-        )
+        msg = f"❌ この編集で {path.name} が schema 違反になるため、書き込みを止めました（ファイルは未変更）。原因は上の行"
+        if "is not of type 'string'" in report:
+            msg += (
+                "\n   値が `キー: 値` の形の文字列なら YAML の辞書として読まれます。全体をクォートで囲むか、"
+                "`--value-file=<path>`（生テキスト扱い）を使ってください"
+            )
+        print(msg, file=sys.stderr)
         _PENDING_OK.clear()
         return 1
     with path.open("w", encoding="utf-8") as f:
@@ -1499,7 +1509,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_set.add_argument("file")
     p_set.add_argument("--path", required=True, help="例: session.status")
     p_set.add_argument("--value", help="YAML リテラル")
-    p_set.add_argument("--value-file", help="長文値を含むファイル（生テキストとして埋め込む）")
+    p_set.add_argument("--value-file", help="値のファイル（文字列の項目なら生テキスト、辞書・リストの項目なら YAML として読む）")
     _add_write_flags(p_set)
     p_set.set_defaults(func=cmd_set)
 

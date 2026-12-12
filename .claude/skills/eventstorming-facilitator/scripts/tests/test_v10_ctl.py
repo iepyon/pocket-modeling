@@ -927,3 +927,18 @@ class PathSelectorTest(CtlTestBase):
         r = run_ctl("add", str(self.f), "--to=scenarios.0.rules", "--item={rule: Ship in 3 days, unless held}",
                     "--dry-run")
         self.assertIn("カンマで割れた", r.stderr)
+
+    def test_value_file_reads_yaml_for_dict_path(self):
+        lang = self.dir / "lang.yaml"
+        lang.write_text("cmds:\n  A: えー\n", encoding="utf-8")
+        run_ctl("add", str(self.f), "--to=contexts", "--item={name: bc}", "--no-postprocess")
+        r = run_ctl("set", str(self.f), "--path=contexts[name=bc].lang", f"--value-file={lang}", "--no-postprocess")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.load()["contexts"][0]["lang"], {"cmds": {"A": "えー"}})
+
+    def test_value_file_keeps_prose_raw_for_string_path(self):
+        prose = self.dir / "p.txt"
+        prose.write_text("**境界**: x\n- y", encoding="utf-8")
+        r = run_ctl("set", str(self.f), "--path=session.goal", f"--value-file={prose}", "--no-postprocess")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.load()["session"]["goal"], "**境界**: x\n- y")

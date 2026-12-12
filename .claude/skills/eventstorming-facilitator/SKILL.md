@@ -7,7 +7,7 @@ description: Facilitate DDD domain modeling sessions via EventStorming conversat
 
 会話でドメインイベントを発見し、DML（Domain Modeling Language）に圧縮する。**`docs/eventstorming/<session>.dml.yaml` 1 ファイルがモデルの唯一の真実源**で、モデル本体も散文（narratives / questions / decisions など）もこの中にある。
 
-- **読み書きは `scripts/dmlctl.py` 経由だけ**（直接の Read/Edit/Write はフックが止める）。読むのは `view --view=<name>`、書くのは `init` / `set` / `add` / `update` / `remove`、識別子の改名は `rename`。パスは `contexts[name=billing].lang` / `transitions[from=A,to=B]` / `rules[0]` のように書ける。期待する型が分からないときは `hint --path=<p>`。各コマンドの詳細は `--help`
+- **読み書きは `scripts/dmlctl.py` 経由だけ**（直接の Read/Edit/Write はフックが止める）。読むのは `view --view=<name>`、書くのは `init` / `set` / `add` / `update` / `remove`、識別子の改名は `rename`。パスは `contexts[name=billing].lang` / `transitions[from=A,to=B]` / `rules[0]` のように書ける。`--value-file` / `--item-file` は、文字列の項目ならファイルの中身をそのまま、辞書・リストの項目なら YAML として読む。`update --merge-yaml` はリストを丸ごと置き換える（1 件足すなら `add`。`add` は末尾に足す）。期待する型が分からないときは `hint --path=<p>`。各コマンドの詳細は `--help`
 - 書き込みのたびに schema 検証と HTML（`dist/eventstorming/<session>.html`）の再ビルドが自動で走る。schema 違反になる編集は書き込まれない。HTML は手で編集しない
 - チャットに DML 全文を流さない（Claude Code のチャットでは図が描画されないので、構造化テーブル＋HTML の案内にする）
 - **`Artifact` ツールがあるセッションでは `references/artifact-grill.md` を最初に読んで従う**（HTML を Artifact で公開し、質問はページ上部のパネルに 1 問ずつ出す）
@@ -41,6 +41,9 @@ description: Facilitate DDD domain modeling sessions via EventStorming conversat
 - 代替フローには `narratives[].via` を書く（書かないと図がハッピーパスと同じ道になる）。失敗の分岐に `terminal: happy` を書かない（playbook §12）
 - 他の集約の状態が出てくる決まりは自然文の `rules` だけだと検査されない。前提なら `requires`（分岐ごとなら `brs[].requires`）、同時に成り立ってはいけない組なら `invariants[]`。そこに出る集約は生成を `from: NONE` の遷移で書く（範囲外で生まれるなら `aggregates[].initial`）（playbook §3・§8）
 - `rules` / `errs` は全シナリオの義務ではない。業務価値のある所に絞る（`view --view=coverage` の残欠はバグではない）
+- サブドメインには CORE が 1 つ以上要る（`subdomain_classification`）。小さな題材でも、いちばん業務の差が出る BC を CORE にする
+- 2 つの集約が同じ状態名を持つとき（`cross_bc_state_name_collision`）は、`lang.states` のラベルを BC ごとに言い分ける。出る遷移が無いのが正しい状態は `aggregates[].terminalStates` に書く
+- 決定の `options[].name` に BC 名・状態名などの識別子を埋め込まない（`rename` は決定の slug を置き換えない）
 
 ---
 
@@ -54,8 +57,9 @@ description: Facilitate DDD domain modeling sessions via EventStorming conversat
 - **決まった瞬間に `decisions[]` へ記録する**（フェーズ 6 まで持ち越さない。決めた直後でないと `why` / `why_not` を業務の言葉で書けない）。`id`（D1, D2, …）/ `topic` / `chosen` / `options[]`（採用案に `why`、不採用案に `why_not`）/ `affects`。未確認の前提の上の暫定決定は `note` に再検討条件を書き、`questions[]` を open で残す。回答者が理由を言わずに選んだ案の `why_not` は省略してよい（定型文や推測の理由を量産しない）
 - **`？` シグナル**（同じ論点で何回目かで変える。論点が変わればリセット）: ① 判断の軸を 2〜3 点 ② 比喩・対比・小さな表で噛み砕くか、仮候補を 1 つ添える ③ 有識者にそのまま聞ける具体的な質問文（業務の言葉・Yes/No か二択）を渡し、`questions[]` に `[有識者相談推奨]` で記録して、仮置きで進めるか確認する。テンプレは `references/chat-output-format.md`
 - **「おまかせ」**: 合理的なデフォルトを理由 1 行付きで選び、決定に `decided_by: ai-default`。AI が決めてよいのは書き方・案の選び方だけ。業務の事実（今どうしているか・現行システムの動き）は `questions[]` に open で残す
+- **決定の選び直し**: 決定は消さない。`chosen` と `adopted` を付け替え、旧採用案に `why_not`（理由を言われたときだけ）、`note` に「選び直し: 前 → 後（日付）」。その決定を前提に閉じた `questions[]` があれば、前提が崩れたことを note に書き、必要なら open に戻す。依存するルール・散文は `refs` と grep で探して直す
 - **AI が仮置きした数字**（期限・日数・回数・金額など）は、その要素に `decided_by: ai-assumed` を付け、`questions[]` に確認を残す。一覧は `view --view=ai-decided`
-- **「自動で最後まで」の指示**: AI が本人の代わりに選び続ける。(1) Artifact の `answers` に偽の回答を書かない (2) 決定と、AI が 1 案で決めたモデリング要素に `decided_by: ai-persona`（`note` に誰の目線か）。ラベル・改名のように印を付ける場所が無いものは 1 件の決定にまとめる (3) 業務の事実と、数字・期限は AI が決めない（`questions[]` か `ai-assumed`） (4) 終わったら「AI が選んだ決定を確認してください」という質問を 1 本出し、`actions[]` に本人確認を足す
+- **「自動で最後まで」の指示**: AI が本人の代わりに選び続ける。(1) Artifact の `answers` に偽の回答を書かない (2) 決定と、AI が 1 案で決めたモデリング要素に `decided_by: ai-persona`（`note` に誰の目線か）。`decided_by` を書けるのは contexts / aggregates / scenarios / policies / invariants / decisions / `brs[]` / `timer`。ラベル・改名・サブドメイン分類のように書けないものは 1 件の決定にまとめる (3) 業務の事実と、数字・期限は AI が決めない（`questions[]` か `ai-assumed`） (4) 終わったら「AI が選んだ決定を確認してください」という質問を 1 本出し、`actions[]` に本人確認を足す
 - **専門用語の初出**（EVT / CMD / POLICY / AGG / BC など）は `references/term-glossary.md` を引いて 2 行で添える（日常の業務語で 1 文＋今回のドメインの具体例）。1 ターン 1〜2 語まで。`why` は抽象語（「責務違反」など）で終わらせず業務の言葉で
 - **git**: セッション中は AI から commit / push しない（ユーザーが頼んだときだけ）。クラウドのセッションでは冒頭に 1 回だけ「区切りごとにコミットしてよいか」を聞く
 
