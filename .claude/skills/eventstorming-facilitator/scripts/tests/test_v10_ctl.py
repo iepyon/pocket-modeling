@@ -687,7 +687,8 @@ class CtlTest(CtlTestBase):
 
     def test_no_postprocess_still_validates(self):
         before = self.load()["session"].get("phase")
-        r = run_ctl("set", str(self.f), "--path=session.phase", "--value=3", "--no-postprocess")
+        # phase は文字列の enum。'9' は enum に無いので違反（数字は生テキストとして文字列で書かれる）
+        r = run_ctl("set", str(self.f), "--path=session.phase", "--value=9", "--no-postprocess")
         self.assertEqual(r.returncode, 1)
         self.assertIn("schema 違反", r.stderr)
         # もともと schema OK のファイルを違反にする編集は書かない（S4-F4）。「更新しました」も出さない
@@ -697,15 +698,25 @@ class CtlTest(CtlTestBase):
 
     def test_invalid_file_can_still_be_edited(self):
         # すでに違反のあるファイルは、直すための編集ができるよう書き込みを止めない
-        run_ctl("set", str(self.f), "--path=session.phase", "--value=3", "--no-postprocess")
+        run_ctl("set", str(self.f), "--path=session.phase", "--value=9", "--no-postprocess")
         text = self.f.read_text(encoding="utf-8").replace("session:", "session:\n  phase: 3", 1)
         self.f.write_text(text, encoding="utf-8")
         r = run_ctl("set", str(self.f), "--path=session.status", "--value=x", "--no-postprocess")
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.load()["session"]["status"], "x")
 
-    def test_bracket_value_hint(self):
+    def test_string_path_takes_raw_text(self):
+        # 文字列だけを取る項目では、`[` や `: ` で始まる値も生テキストとして書く
         r = run_ctl("set", str(self.f), "--path=session.status", "--value=[外部] 会計: 取込", "--no-postprocess")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.load()["session"]["status"], "[外部] 会計: 取込")
+        r = run_ctl("set", str(self.f), "--path=session.phase", "--value=3", "--no-postprocess")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.load()["session"]["phase"], "3")
+
+    def test_bracket_value_hint(self):
+        # 文字列でない項目では従来どおり YAML として読み、読めなければ案内する
+        r = run_ctl("set", str(self.f), "--path=session", "--value=[外部] 会計: 取込", "--no-postprocess")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("先頭が `[`", r.stderr)
         self.assertIn("--value-file", r.stderr)
@@ -852,3 +863,67 @@ class ProseOpenMarkerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PathSelectorTest(CtlTestBase):
+    """パス指定の改善（[N] の添字・複数条件・選択値の中のドット）と、失敗にしなくてよい操作。"""
+
+    def setUp(self):
+        super().setUp()
+        self.f.write_text(yaml.safe_dump({
+            "session": {"id": "t", "domain": "d"},
+            "scenarios": [{"name": "v1.2 を公開する", "ctx": "bc", "actor": "X", "cmd": "A", "evt": "E",
+                           "rules": [{"rule": "r0"}, {"rule": "r1"}]}],
+            "aggregates": [{"name": "Order", "ctx": "bc", "states": ["NEW", "PAID", "SHIPPED"],
+                            "transitions": [{"from": "NEW", "to": "PAID", "via": "Pay"},
+                                            {"from": "PAID", "to": "SHIPPED", "via": "Ship"},
+                                            {"from": "NEW", "to": "SHIPPED", "via": "Ship"}]}],
+            "questions": [{"id": "Q1", "topic": "t1"}],
+        }, allow_unicode=True), encoding="utf-8")
+
+    def test_bracket_index(self):
+        r = run_ctl("set", str(self.f), "--path=scenarios[0].rules[1].rule", "--value=x", "--no-postprocess")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.load()["scenarios"][0]["rules"][1]["rule"], "x")
+
+    def test_dot_inside_selector_value(self):
+        r = run_ctl("set", str(self.f), "--path=scenarios[name=v1.2 を公開する].rules.0.why", "--value=w",
+                    "--no-postprocess")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.load()["scenarios"][0]["rules"][0]["why"], "w")
+
+    def test_multi_condition_selector(self):
+        r = run_ctl("set", str(self.f), "--path=aggregates[name=Order].transitions[from=NEW,to=SHIPPED].when",
+                    "--value=前払いなし: 直送", "--no-postprocess")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        ts = self.load()["aggregates"][0]["transitions"]
+        self.assertEqual(ts[2]["when"], "前払いなし: 直送")
+        self.assertNotIn("when", ts[0])
+
+    def test_update_where_multi_condition(self):
+        r = run_ctl("update", str(self.f), "--path=aggregates[name=Order].transitions", "--where=from=NEW,to=PAID",
+                    "--set-key=when", "--value=w", "--no-postprocess")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.load()["aggregates"][0]["transitions"][0]["when"], "w")
+
+    def test_ambiguous_selector_warns(self):
+        r = run_ctl("set", str(self.f), "--path=aggregates[name=Order].transitions[from=NEW].when", "--value=w",
+                    "--no-postprocess")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("2 件", r.stderr)
+
+    def test_unset_missing_key_is_noop(self):
+        r = run_ctl("update", str(self.f), "--path=questions", "--where=id=Q1", "--unset-key=decision_id",
+                    "--no-postprocess")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("もともとありません", r.stderr)
+
+    def test_refs_exit_codes(self):
+        self.assertEqual(run_ctl("refs", str(self.f), "--name=Nope").returncode, 0)
+        self.assertEqual(run_ctl("refs", str(self.f), "--name=Nope", "--expect-none").returncode, 0)
+        self.assertEqual(run_ctl("refs", str(self.f), "--name=Order", "--expect-none").returncode, 1)
+
+    def test_flow_mapping_comma_split_warns(self):
+        r = run_ctl("add", str(self.f), "--to=scenarios.0.rules", "--item={rule: Ship in 3 days, unless held}",
+                    "--dry-run")
+        self.assertIn("カンマで割れた", r.stderr)

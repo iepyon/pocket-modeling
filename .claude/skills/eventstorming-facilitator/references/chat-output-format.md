@@ -194,8 +194,6 @@ DML 抜粋は ` ```dml ` コードブロックで囲む。
 
 HTML は dmlctl 書き込みのたびに自動再生成されるが、**ブラウザの自動リロードは無い**（meta-refresh は出力されない）。外部ブラウザは必要に応じて手動リロード。
 
-**Claude Code preview panel への反映**は、フェーズ完了時にチャット応答の最後で `Read dist/eventstorming/<session>.html` を必ず呼ぶ。HTML は数千行になるので、この `Read` は `limit` 付き（冒頭 数十行）で可 — 目的は preview 反映のトリガーであり、全文をコンテキストに載せる必要はない。
-
 ---
 
 ## 7. ホットスポット / 未確認事項の管理

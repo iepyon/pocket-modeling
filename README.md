@@ -36,7 +36,7 @@ docs/eventstorming/*.dml.yaml ──┬──→ eventstorming_build.py ──�
                                 └──→ dmlctl.py         (views / checks / set / add / remove)
 ```
 
-**DML への I/O は `dmlctl.py` 経由のみ。** `docs/eventstorming/*.dml.yaml` への `Read`/`Edit`/`Write` は PreToolUse フック（`.claude/settings.json` → `scripts/hooks/block_direct_dml.py`）がブロックする。`dmlctl` の書き込み系コマンド（`init`/`set`/`add`/`update`/`remove`）は build＋validate を自動実行する。PostToolUse hook は直接書き込みがすり抜けた場合の安全網。手動編集が必要なら Claude Code の外のエディタを使う。
+**DML への I/O は `dmlctl.py` 経由のみ。** `docs/eventstorming/*.dml.yaml` への `Read`/`Edit`/`Write` は PreToolUse フック（`.claude/settings.json` → `scripts/hooks/block_direct_dml.py`）がブロックする。`dmlctl` の書き込み系コマンド（`init`/`set`/`add`/`update`/`remove`）は build＋validate を自動実行する。手動編集が必要なら Claude Code の外のエディタを使う。
 
 ## ディレクトリ構成
 
@@ -52,6 +52,7 @@ docs/eventstorming/*.dml.yaml ──┬──→ eventstorming_build.py ──�
     ├── references/
     │   ├── ddd-playbook.md       # DDD モデリングルールの正典（概念軸で横断集約）
     │   ├── dml.schema.yaml       # DML の JSON Schema（Draft 2020-12）
+    │   ├── artifact-grill.md     # Artifact 上のグリルの進め方（Artifact ツールがあるとき）
     │   ├── checks/*.md           # 意味チェック 6 観点（LLM ベース）
     │   └── ...                   # quality-check / causal-check / session-guide ほか
     ├── scripts/
@@ -112,7 +113,7 @@ open dist/eventstorming/*.html   # または任意のブラウザで開く
 
 ### 使い始める
 
-Claude Code に話しかけるだけ。「イベントストーミングやろう」などでスキルが起動する。新規 DML は `dmlctl init` で作る。Artifact ツールが使えるセッションでは、HTML を Artifact として公開し、質問パネルに 1 問ずつ出して回答を DML に反映するグリル運用ができる（`eventstorming_build.py <dml> --artifact`、詳細は SKILL.md「Artifact 上のグリル」）。
+Claude Code に話しかけるだけ。「イベントストーミングやろう」などでスキルが起動する。新規 DML は `dmlctl init` で作る。Artifact ツールが使えるセッションでは、HTML を Artifact として公開し、質問パネルに 1 問ずつ出して回答を DML に反映するグリル運用ができる（`eventstorming_build.py <dml> --artifact`、詳細は `references/artifact-grill.md`）。
 
 ## よく使うコマンド
 

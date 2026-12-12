@@ -92,7 +92,7 @@ set/add/remove/update/init は `pip install ruamel.yaml` が必要。未導入�
 ## 書き込み後の自動処理
 
 set/add/remove/update/init は成功後に build + validate を自動実行する
-（PreToolUse で Write/Edit がブロックされて PostToolUse hook が走らないため）。
+（DML への直接の Write/Edit は PreToolUse フックで止まるため、後処理は dmlctl が受け持つ）。
 `--no-postprocess` で build を抑止可能（主にテスト用途）。その場合も schema 検証だけは行い、
 違反があれば表示して終了コード 1 を返す（書き込みは行う）。
 `dist/eventstorming/<session>-artifact.html` が既にあれば `--artifact` のビルドも行い、再公開を促す。
