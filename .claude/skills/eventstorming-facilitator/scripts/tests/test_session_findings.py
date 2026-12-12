@@ -310,7 +310,11 @@ class DmlctlTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_unparsable_value_guides_to_value_file(self):
-        r = _dmlctl("set", self.file, "--path=session.goal", "--value=**境界の理由**: x", "--no-postprocess")
+        # 文字列の項目なら生テキストとして通る
+        ok = _dmlctl("set", self.file, "--path=session.goal", "--value=**境界の理由**: x", "--no-postprocess")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        # 文字列でない項目では YAML として読めず、--value-file を案内する
+        r = _dmlctl("set", self.file, "--path=narratives", "--value=**境界の理由**: x", "--no-postprocess")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--value-file", r.stderr)
         self.assertNotIn("Traceback", r.stderr)

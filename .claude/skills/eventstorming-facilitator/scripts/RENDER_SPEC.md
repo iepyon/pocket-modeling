@@ -25,9 +25,9 @@ Claude Code の CLI/PC/スマホアプリではチャット本文の生 `<svg>` 
 
 ## 2. 自動再生成のフロー
 
-dmlctl 経由の書き込みは dmlctl 自身が build + validate を実行する。直接 Write/Edit が
-すり抜けた場合の安全網として PostToolUse hook（`.claude/settings.json`）が同じ build + validate を
-起動する。hook 設定の実体は `.claude/settings.json` が真実源（ここには再掲しない）。
+dmlctl 経由の書き込みは dmlctl 自身が build + validate を実行する（DML への直接の Read/Edit/Write は
+PreToolUse フックで止まる。Bash の `sed -i` などで書き換えた場合は検証も再ビルドもされないので、
+`dmlctl validate` / `build` を手で回す）。
 
 ---
 
@@ -47,7 +47,7 @@ python3 .claude/skills/eventstorming-facilitator/scripts/eventstorming_build.py 
 python3 .claude/skills/eventstorming-facilitator/scripts/eventstorming_build.py <yaml> --out custom/dir/
 
 # Artifact 用（外枠・Mermaid CDN を除去し、上部にグリル質問パネル templates/grill-panel.html を差し込む。
-# Artifact ツールで公開する。手順は SKILL.md「Artifact 上のグリル」）
+# Artifact ツールで公開する。手順は references/artifact-grill.md）
 python3 .claude/skills/eventstorming-facilitator/scripts/eventstorming_build.py <yaml> --artifact
 ```
 

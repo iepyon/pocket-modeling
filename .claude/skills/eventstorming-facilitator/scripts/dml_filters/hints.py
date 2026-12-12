@@ -22,13 +22,30 @@ from typing import Any
 # 「配列の要素へ降りる」ことを表す内部マーカー
 _ITEM = object()
 
-_SELECTOR_RE = re.compile(r"^([^\[\].]+)\[[^\[\]]*\]$")  # base[...] / base[]
+_SELECTOR_RE = re.compile(r"^([^\[\]]+)\[[^\[\]]*\]$")  # base[...] / base[]
+
+
+def _split_path(path: str) -> list[str]:
+    """ドットで割る。`[...]` の中のドット（選択値の一部）では割らない。"""
+    parts, buf, depth = [], [], 0
+    for ch in path:
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth = max(0, depth - 1)
+        if ch == "." and depth == 0:
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    return parts
 
 
 def parse_hint_path(path: str) -> list:
     """ドット区切りパスをセグメント列（str | _ITEM）に変換する。"""
     segments: list = []
-    for seg in path.split("."):
+    for seg in _split_path(path):
         if not seg:
             continue
         m = _SELECTOR_RE.match(seg)

@@ -40,7 +40,8 @@ DML ファイルへの **唯一の I/O 経路** になる。
 
     dmlctl refs   <file> --name=<identifier> [--ctx=<bc> | --agg=<Agg>]
         識別子の全出現箇所（完全一致）と散文中の言及（部分一致）を JSON で列挙する。
-        rename の事前調査・影響範囲の確認に使う。見つからなければ exit 1（grep 風）。
+        rename の事前調査・影響範囲の確認に使う。終了コードは常に 0。
+        --expect-none を付けると、識別子として 1 件でも残っていれば exit 1（改名・削除の確かめ用。散文中の言及は数えない）。
 
     dmlctl rename <file> --from=<old> --to=<new> [--ctx=<bc> | --agg=<Agg>] [--dry-run]
         識別子を全出現箇所で一括リネームする（完全一致のみ。`Event` は `EventId` に触れない）。
@@ -92,7 +93,8 @@ set/add/remove/update/init は `pip install ruamel.yaml` が必要。未導入�
 ## 書き込み後の自動処理
 
 set/add/remove/update/init は成功後に build + validate を自動実行する
-（PreToolUse で Write/Edit がブロックされて PostToolUse hook が走らないため）。
+（DML への直接の Read/Edit/Write は PreToolUse フックで止まるため、後処理は dmlctl が受け持つ。
+Bash の `sed -i` などはフックを通らず、検証も再ビルドもされない）。
 `--no-postprocess` で build を抑止可能（主にテスト用途）。その場合も schema 検証だけは行い、
 違反があれば表示して終了コード 1 を返す（書き込みは行う）。
 `dist/eventstorming/<session>-artifact.html` が既にあれば `--artifact` のビルドも行い、再公開を促す。
@@ -198,36 +200,74 @@ def _require_ruamel():
 
 
 class _Selector:
-    """リスト要素をキー値で選択するパスセグメント（`contexts[name=billing]`）。"""
+    """リスト要素をキー値で選択するパスセグメント。
 
-    __slots__ = ("key", "val")
+    `contexts[name=billing]`（1 条件）と `transitions[from=A,to=B]`（すべてを満たす要素）。"""
 
-    def __init__(self, key: str, val):
-        self.key = key
-        self.val = val
+    __slots__ = ("conds",)
+
+    def __init__(self, conds: list[tuple[str, object]]):
+        self.conds = conds
+
+    def matches(self, elem) -> bool:
+        return isinstance(elem, dict) and all(elem.get(k) == v for k, v in self.conds)
 
     def __repr__(self):
-        return f"[{self.key}={self.val!r}]"
+        return "[" + ",".join(f"{k}={v!r}" for k, v in self.conds) + "]"
 
 
-# `base[selKey=selVal]` 形式（base はネスト不可・selVal に `]` を含まない）
-_SELECTOR_RE = re.compile(r"^([^\[\].]+)\[([^=\[\]]+)=([^\[\]]+)\]$")
+# `base[...]` 形式（base はネスト不可）
+_BRACKET_RE = re.compile(r"^([^\[\]]+)\[([^\[\]]*)\]$")
+# 条件の区切り: `,` の直後に `key=` が続く位置だけ（値の中のカンマでは割らない）
+_COND_SPLIT_RE = re.compile(r",\s*(?=[A-Za-z_][\w-]*\s*=)")
+
+
+def _split_path(path: str) -> list[str]:
+    """ドットでセグメントに割る。ただし `[...]` の中のドットでは割らない。"""
+    parts, buf, depth = [], [], 0
+    for ch in path:
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth = max(0, depth - 1)
+        if ch == "." and depth == 0:
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    return parts
+
+
+def _parse_conds(text: str) -> list[tuple[str, object]]:
+    """`k1=v1,k2=v2` を [(k1, v1), (k2, v2)] にする（値は YAML として評価）。"""
+    conds = []
+    for part in _COND_SPLIT_RE.split(text):
+        if "=" not in part:
+            raise _PathError(f"[{text}] の '{part}' が key=value の形ではありません")
+        k, _, v = part.partition("=")
+        conds.append((k.strip(), _parse_value(v.strip())))
+    return conds
 
 
 def _parse_path(path: str) -> list:
     """ドット区切りパスをセグメント列に変換する。
 
-    - 数値インデックス: `users.0.name`
+    - 数値インデックス: `users.0.name` / `users[0].name`
     - リスト要素のキー選択: `contexts[name=billing].lang.states`
-      （`contexts` リストから `name == billing` の要素を選び、その配下へ降りる）
+    - 複数条件（すべてを満たす要素）: `aggregates[name=Order].transitions[from=NEW,to=PAID]`
+    - 選択値の中のドットはそのまま使える: `scenarios[name=v1.2 を公開する]`
     """
     segments = []
-    for seg in path.split("."):
-        m = _SELECTOR_RE.match(seg)
+    for seg in _split_path(path):
+        m = _BRACKET_RE.match(seg)
         if m:
-            base, sel_key, sel_val = m.group(1), m.group(2), m.group(3)
-            segments.append(base)
-            segments.append(_Selector(sel_key, _parse_value(sel_val)))
+            base, inner = m.group(1), m.group(2).strip()
+            segments.append(int(base) if base.isdigit() else base)
+            if inner.isdigit():
+                segments.append(int(inner))
+            else:
+                segments.append(_Selector(_parse_conds(inner)))
         elif seg.isdigit():
             segments.append(int(seg))
         else:
@@ -257,10 +297,15 @@ def _step(cursor, seg):
     if isinstance(seg, _Selector):
         if not isinstance(cursor, list):
             raise _PathError(f"{seg} はリストにのみ適用できます")
-        for elem in cursor:
-            if isinstance(elem, dict) and elem.get(seg.key) == seg.val:
-                return elem
-        raise _PathError(f"{seg.key}={seg.val!r} の要素が見つかりません")
+        hits = [e for e in cursor if seg.matches(e)]
+        if not hits:
+            raise _PathError(f"{seg} の要素が見つかりません")
+        if len(hits) > 1:
+            raise _PathError(
+                f"{seg} に当たる要素が {len(hits)} 件あります。条件を足して 1 件に絞ってください"
+                "（例: `[from=A,to=B]`、または `[N]` の添字）"
+            )
+        return hits[0]
     try:
         return cursor[seg]
     except (KeyError, IndexError, TypeError):
@@ -319,6 +364,34 @@ def _parse_value(text: str, prose_hint: bool = False):
         raise SystemExit(msg) from None
 
 
+def _warn_flow_split(text: str, parsed) -> None:
+    """インラインの `{...}` で、値の中のカンマで項目が割れたらしいときに知らせる。
+
+    例: `{rule: Ship within 3 days, unless held}` → `unless held` が値の無いキーになる。"""
+    if not text.lstrip().startswith(("{", "[")):
+        return
+    suspects: list[str] = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if v is None and isinstance(k, str) and " " in k.strip():
+                    suspects.append(k)
+                walk(v)
+        elif isinstance(node, list):
+            for x in node:
+                walk(x)
+
+    walk(parsed)
+    if suspects:
+        print(
+            "⚠ 値の無いキー " + ", ".join(repr(k) for k in suspects[:3])
+            + " があります。インラインの `{...}` の値の中のカンマで割れた可能性があります"
+            "（値をクォートで囲むか、YAML ファイルを `--item-file` で渡してください）",
+            file=sys.stderr,
+        )
+
+
 def _deep_merge(dst, patch: dict) -> list[str]:
     """patch（素の dict）を dst（ruamel map）へ **再帰的に** マージする。
 
@@ -349,11 +422,31 @@ def _deep_merge_into(dst, patch: dict, prefix: str, replaced_lists: list[str]) -
             dst[k] = v
 
 
-def _read_value_or_file(args, value_attr: str, file_attr: str):
+def _expected_type(schema_path: str | None) -> str | None:
+    """schema 上、そのパスの値の型（string / object / array など）。1 つに決まらなければ None。"""
+    if not schema_path:
+        return None
+    try:
+        hint = resolve_hint(_load_schema(), schema_path).get("hint")
+    except Exception:
+        return None
+    t = hint.get("type") if isinstance(hint, dict) else None
+    return t if isinstance(t, str) else None
+
+
+def _expects_string(schema_path: str | None) -> bool:
+    """schema 上、そのパスの値が文字列だけを取るか（oneOf などは False）。"""
+    return _expected_type(schema_path) == "string"
+
+
+def _read_value_or_file(args, value_attr: str, file_attr: str, schema_path: str | None = None):
     """`--value` と `--value-file` の排他処理。値を Python 値で返す。
 
     long-prose の安全な書き込みのため、--value-file は **生テキスト** として
     読み込み、文字列値として埋め込む（YAML literal 評価しない）。
+    schema 上の型が文字列だけのパス（note・prose・phase など）では、`--value` も
+    YAML として読めないか文字列以外になるときは生テキストとして扱う
+    （`: ` を含む散文や `3` のような数字を、クォートなしで渡せる）。
     """
     value = getattr(args, value_attr, None)
     file_path = getattr(args, file_attr, None)
@@ -367,7 +460,22 @@ def _read_value_or_file(args, value_attr: str, file_attr: str):
         )
     if file_path is not None:
         text = Path(file_path).read_text(encoding="utf-8")
+        if _expected_type(schema_path) in ("object", "array"):
+            # 辞書・リストを取る項目（lang・rules など）では、ファイルを YAML として読む
+            return _parse_value(text)
         return text
+    if _expects_string(schema_path) and value.strip() not in ("null", "~", ""):
+        # 全体をクォートで囲んだ値だけ YAML として読む（`'...'` / `"..."`）。それ以外は生テキスト
+        # （YAML として読むと ` #` 以降がコメントとして消え、改行が空白に畳まれるため）
+        v = value.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+            try:
+                parsed = yaml.safe_load(v)
+                if isinstance(parsed, str):
+                    return parsed
+            except yaml.YAMLError:
+                pass
+        return value
     parsed = _parse_value(value, prose_hint=True)
     if parsed is None:
         print(
@@ -376,15 +484,6 @@ def _read_value_or_file(args, value_attr: str, file_attr: str):
             file=sys.stderr,
         )
     return parsed
-
-
-def _parse_where(where: str) -> tuple[str, object]:
-    """`key=value` 文字列を (key, value) に分解する。value は YAML literal として評価。"""
-    if "=" not in where:
-        raise SystemExit(f"❌ --where は key=value 形式で指定してください: 受信={where}")
-    key, _, raw = where.partition("=")
-    key = key.strip()
-    return key, _parse_value(raw.strip())
 
 
 def _load_doc(file: str):
@@ -424,15 +523,6 @@ def _flush_ok() -> None:
     _PENDING_OK.clear()
 
 
-def _match_indices(target_list, key, expected) -> list[int]:
-    """target_list（--where 対象リスト）内で dict かつ key==expected の要素 index を返す。"""
-    return [
-        i
-        for i, elem in enumerate(target_list)
-        if isinstance(elem, dict) and elem.get(key) == expected
-    ]
-
-
 def _save_and_postprocess(
     path: Path, yml, data, *, no_postprocess: bool = False, dry_run: bool = False
 ) -> int:
@@ -450,12 +540,13 @@ def _save_and_postprocess(
     rc, report = _validate_data(yml, data, path)
     if rc != 0 and _file_is_valid(path):
         sys.stderr.write(report)
-        print(
-            f"❌ この編集で {path.name} が schema 違反になるため、書き込みを止めました（ファイルは未変更）。"
-            "\n   値が `キー: 値` の形の文字列なら YAML の辞書として読まれます。全体をクォートで囲むか、"
-            "`--value-file=<path>`（生テキスト扱い）を使ってください",
-            file=sys.stderr,
-        )
+        msg = f"❌ この編集で {path.name} が schema 違反になるため、書き込みを止めました（ファイルは未変更）。原因は上の行"
+        if "is not of type 'string'" in report or "is not valid under any of the given schemas" in report:
+            msg += (
+                "\n   値が `キー: 値` の形の文字列なら YAML の辞書として読まれます。全体をクォートで囲むか、"
+                "`--value-file=<path>`（生テキスト扱い）を使ってください"
+            )
+        print(msg, file=sys.stderr)
         _PENDING_OK.clear()
         return 1
     with path.open("w", encoding="utf-8") as f:
@@ -729,7 +820,7 @@ def cmd_set(args) -> int:
     if data is None:
         data = {}
     segments = _parse_path(args.path)
-    value = _read_value_or_file(args, "value", "value_file")
+    value = _read_value_or_file(args, "value", "value_file", schema_path=args.path)
     parent, last = _resolve_parent(data, segments)
     if isinstance(last, _Selector):
         print(
@@ -816,6 +907,7 @@ def cmd_add(args) -> int:
         item = _parse_value(text)
     else:
         item = _parse_value(args.item)
+        _warn_flow_split(args.item, item)
     if args.item_file is not None and isinstance(item, list):
         # ファイルが YAML のリストなら各要素を追加する（複数件の初回投入。S3-#12）
         for it in item:
@@ -842,22 +934,20 @@ def cmd_remove(args) -> int:
     if args.where:
         # --where は複数指定できる（どれかに当たる要素を消す。1 回の書き込みで複数件）
         target_list = _resolve_list(data, args.path)
-        conds = [_parse_where(w) for w in args.where]
-        missing = [
-            f"{k}={v!r}" for k, v in conds
-            if not any(isinstance(e, dict) and e.get(k) == v for e in target_list)
-        ]
+        # --where 1 つの中の `k1=v1,k2=v2` はすべてを満たす要素、--where どうしはどれか
+        sels = [_Selector(_parse_conds(w)) for w in args.where]
+        missing = [str(sel) for sel in sels if not any(sel.matches(e) for e in target_list)]
         if missing:
             print(f"❌ {args.path} に {', '.join(missing)} の要素が見つかりません（何も消していません）", file=sys.stderr)
             return 2
         matched_indices = [
             i
             for i, elem in enumerate(target_list)
-            if isinstance(elem, dict) and any(elem.get(k) == v for k, v in conds)
+            if any(sel.matches(elem) for sel in sels)
         ]
         for idx in reversed(matched_indices):
             del target_list[idx]
-        label = " / ".join(f"{k}={v!r}" for k, v in conds)
+        label = " / ".join(str(sel)[1:-1] for sel in sels)
         _ok(args, f"{args.path}[{label}] を {len(matched_indices)} 件削除しました")
     else:
         segments = _parse_path(args.path)
@@ -867,15 +957,11 @@ def cmd_remove(args) -> int:
                 print(f"❌ {last} はリストにのみ適用できます", file=sys.stderr)
                 return 2
             before = len(parent)
-            parent[:] = [
-                e
-                for e in parent
-                if not (isinstance(e, dict) and e.get(last.key) == last.val)
-            ]
+            parent[:] = [e for e in parent if not last.matches(e)]
             if len(parent) == before:
-                print(f"❌ {last.key}={last.val!r} の要素が見つかりません", file=sys.stderr)
+                print(f"❌ {last} の要素が見つかりません", file=sys.stderr)
                 return 2
-            _ok(args, f"{args.path} から {last.key}={last.val!r} の要素を削除しました")
+            _ok(args, f"{args.path} から {last} の要素を {before - len(parent)} 件削除しました")
         else:
             try:
                 del parent[last]
@@ -892,14 +978,15 @@ def cmd_update(args) -> int:
         return 2
 
     target_list = _resolve_list(data, args.path)
-    key, expected = _parse_where(args.where)
-    matched_indices = _match_indices(target_list, key, expected)
+    sel = _Selector(_parse_conds(args.where))
+    matched_indices = [i for i, e in enumerate(target_list) if sel.matches(e)]
+    _lbl = ",".join(f"{k}={v!r}" for k, v in sel.conds)
     if not matched_indices:
-        print(f"❌ {args.path} に {key}={expected!r} の要素が見つかりません", file=sys.stderr)
+        print(f"❌ {args.path} に {_lbl} の要素が見つかりません", file=sys.stderr)
         return 2
     if len(matched_indices) > 1 and not args.allow_multiple:
         print(
-            f"❌ {args.path} に {key}={expected!r} の要素が {len(matched_indices)} 件見つかりました。\n"
+            f"❌ {args.path} に {_lbl} の要素が {len(matched_indices)} 件見つかりました。\n"
             f"   複数件への適用を許可するには --allow-multiple を指定してください。",
             file=sys.stderr,
         )
@@ -916,15 +1003,23 @@ def cmd_update(args) -> int:
                 del elem[args.unset_key]
                 removed += 1
         if not removed:
-            print(f"❌ {args.path}[{key}={expected!r}] にキー '{args.unset_key}' がありません", file=sys.stderr)
+            keys = sorted({str(k) for i in matched_indices for k in target_list[i]})
+            print(
+                f"❌ {args.path}[{_lbl}] にキー '{args.unset_key}' はありません（何も変えていません。綴りを確認: "
+                f"{', '.join(keys)}）",
+                file=sys.stderr,
+            )
             return 2
-        _ok(args, f"{args.path}[{key}={expected!r}] からキー '{args.unset_key}' を {removed} 件削除しました")
+        _ok(args, f"{args.path}[{_lbl}] からキー '{args.unset_key}' を {removed} 件削除しました")
         return _save(path, yml, data, args)
     if args.set_key is not None:
-        value = _read_value_or_file(args, "value", "value_file")
+        value = _read_value_or_file(
+            args, "value", "value_file", schema_path=f"{args.path}[].{args.set_key}"
+        )
         patch = {args.set_key: value}
     elif args.merge_yaml is not None:
         patch = _parse_value(args.merge_yaml)
+        _warn_flow_split(args.merge_yaml, patch)
         if not isinstance(patch, dict):
             print(f"❌ --merge-yaml は dict を期待: 受信={patch!r}", file=sys.stderr)
             return 2
@@ -949,7 +1044,7 @@ def cmd_update(args) -> int:
             + "（1 件足すだけなら `add --to='<path>[<key>=<value>].<list>'` を使う）",
             file=sys.stderr,
         )
-    _ok(args, f"{args.path}[{key}={expected!r}] を {len(matched_indices)} 件更新しました")
+    _ok(args, f"{args.path}[{_lbl}] を {len(matched_indices)} 件更新しました")
     return _save(path, yml, data, args)
 
 
@@ -974,7 +1069,10 @@ def cmd_refs(args) -> int:
     }
     sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2))
     sys.stdout.write("\n")
-    return 0 if result["occurrences"] else 1  # grep 風: 見つからなければ 1
+    if getattr(args, "expect_none", False):
+        # 改名・削除の後の確かめ用: 識別子として残っていれば 1（散文中の言及は数えない）
+        return 1 if result["occurrences"] else 0
+    return 0
 
 
 def cmd_rename(args) -> int:
@@ -1414,7 +1512,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_set.add_argument("file")
     p_set.add_argument("--path", required=True, help="例: session.status")
     p_set.add_argument("--value", help="YAML リテラル")
-    p_set.add_argument("--value-file", help="長文値を含むファイル（生テキストとして埋め込む）")
+    p_set.add_argument("--value-file", help="値のファイル（文字列の項目なら生テキスト、辞書・リストの項目なら YAML として読む）")
     _add_write_flags(p_set)
     p_set.set_defaults(func=cmd_set)
 
@@ -1429,7 +1527,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_update = sub.add_parser("update", help="リスト内の特定要素を find & update する（ruamel.yaml）")
     p_update.add_argument("file")
     p_update.add_argument("--path", required=True, help="リストへのパス（例: scenarios）")
-    p_update.add_argument("--where", required=True, help="key=value の絞り込み式")
+    p_update.add_argument("--where", required=True, help="key=value の絞り込み式（`from=A,to=B` ですべてを満たす要素）")
     p_update.add_argument("--set-key", help="単一キー更新時のキー名")
     p_update.add_argument("--value", help="--set-key と組で使う YAML リテラル")
     p_update.add_argument("--value-file", help="--set-key と組で使う長文ファイル")
@@ -1453,6 +1551,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_refs.add_argument("--name", required=True, help="検索する識別子（完全一致 + 散文中の言及）")
     p_refs.add_argument("--ctx", help="BC 名で走査範囲を限定（contexts[name=ctx] とその ctx 配下要素）")
     p_refs.add_argument("--agg", help="集約名で走査範囲を限定（その集約・agg がそれを指すシナリオ/POLICY・状態条件・lang.states）")
+    p_refs.add_argument("--expect-none", action="store_true", help="識別子として 1 件でも残っていれば exit 1（改名・削除の確かめ用。散文中の言及は数えない）")
     p_refs.set_defaults(func=cmd_refs)
 
     p_rename = sub.add_parser("rename", help="識別子を全出現箇所で一括リネームする（ruamel.yaml）")
