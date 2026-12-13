@@ -61,7 +61,9 @@ questions:
   - id: Q1
     topic: 予約の締切日は具体的に何月何日か（全員共通の 1 日）
     why: 締切が工房の製造数を確定するきっかけになるかを決めるため。12/20 は質問の例として出しただけで未確認
-    status: open
+    status: closed
+    note: '回答: 12/20 頃（受け取りの 3 日ほど前）（2026-12-13）。業務の事実なので決定は作らない'
+    decision_id: D10
   - id: Q2
     topic: キャンセルしたときの返金の扱い（締切前後で変わるか）
     why: 最初は「いつでも返金しない」と回答。キャンセルを受け付けて枠を戻すと決まったので、回答者から聞き直しの依頼があった
@@ -70,8 +72,10 @@ questions:
     decision_id: D1
   - id: Q3
     topic: 受け取り日として選べる日付の範囲と、予約受付の開始日
-    why: 物語では日付を書いていない。選択肢の例（12/22〜25）は未確認
-    status: open
+    why: 物語では日付を書いていない。受け取り日の範囲は回答済み、開始日だけ未確認
+    status: closed
+    note: '回答: 受け取り日は 12/23〜25 の 3 日間、予約受付の開始は 11 月初め（2026-12-13）。業務の事実なので決定は作らない'
+    decision_id: D11
   - id: Q4
     topic: 工房で作ったケーキを、受け取り日ごとに各店舗へ届けているか（前日にまとめて届けるのか）
     why: 物語の仮置き。製造と店舗への配送の区切りがモデルの境目になるため
@@ -93,13 +97,19 @@ questions:
     topic: 受け取りのお知らせは受け取り日の前日に送るのでよいか
     why: AI が前日と仮に置いた（ai-assumed）
   - id: Q8
-    status: open
+    status: closed
     topic: 当日売りで値下げしても売れ残ったケーキを、今はどうしているか
     why: D6 で AI が「値下げした翌日に廃棄」と推奨した。業務の事実を確認したい
+    decision_id: D6
+    note: '回答: 25 日の夜に値下げし、残りはその日のうちに廃棄（2026-12-13）'
   - id: Q9
     status: open
     topic: 店舗に届いたケーキの数が受け取り予定より足りないとき（製造の失敗・配送の事故など）、どう対応するか
     why: AI のモデルでは扱っていない例外
+  - id: Q10
+    topic: 23・24 日の売れ残りの扱いと、25 日に取りに来なかった予約のケーキの扱い
+    why: 25 日の扱いは回答済み（Q8）。23・24 日は「値下げして翌日も売る」と読んで仮置きした。25 日に取りに来なかった分は翌日の当日売りに回せない
+    status: open
 narratives:
   - id: happy-path
     title: 予約から受け取りまで
@@ -141,8 +151,8 @@ narratives:
     title: 当日売りの売れ残り
     kind: alt
     entry: 店舗スタッフが当日売りのケーキを販売する
-    note: AI が追加。廃棄は AI の推奨（D6・Q8）
-    prose: 予約なしのお客さんに当日売りのケーキを販売する。閉店までに売れ残ったら、翌日に値下げして売る。値下げしても翌日の閉店までに売れ残ったら廃棄する。
+    note: AI が追加。25 日の扱いは回答済み（D6・Q8）。23・24 日の扱いは仮置き（Q10）
+    prose: 予約なしのお客さんに当日売りのケーキを販売する。23・24 日に閉店まで売れ残ったら、翌日に値下げして売る。最終日の 25 日は夜に値下げし、閉店までに売れ残ったらその日のうちに廃棄する。
 contexts:
   - name: reservation
     label_ja: 予約受付
@@ -509,8 +519,10 @@ scenarios:
     evt: LeftoverCakeMarkedDown
     agg: WalkInStock
     rules:
-      - rule: 当日売りで閉店までに売れ残ったケーキは、値下げして翌日も売る
+      - rule: 23・24 日に閉店まで売れ残ったケーキは、値下げして翌日も売る
         why: 回答者の選択（売れ残りの扱い）
+      - rule: 最終日の 25 日は、夜に値下げして売る
+        why: 回答者の回答（Q8・D6）
     next: 店舗スタッフが値下げしても売れ残ったケーキを廃棄する
   - name: 店舗スタッフが値下げしても売れ残ったケーキを廃棄する
     ctx: store-sales
@@ -520,8 +532,8 @@ scenarios:
     agg: WalkInStock
     decided_by: user
     rules:
-      - rule: 値下げした翌日の閉店までに売れ残ったら廃棄する
-        why: 生ケーキで日持ちしないため（AI の推奨。D6・Q8 で確認）
+      - rule: 25 日の閉店までに売れ残ったら、その日のうちに廃棄する
+        why: 回答者の回答（Q8・D6）
 decisions:
   - id: D1
     topic: お客さん都合でキャンセルしたときの返金
@@ -613,21 +625,25 @@ decisions:
     topic: アプリ登録を断るお客さん（スマホを持たない人など）の店頭予約
   - affects:
       - DiscardLeftoverCake
-    chosen: discard-after-markdown-day
+    chosen: markdown-25th-night-discard-same-day
     decided_by: user
     id: D6
-    note: AI の推奨を本人が確認（2026-12-13）。今どうしているかは業務の事実なので Q8 で確認する
+    note: '選び直し: 値下げした翌日の閉店で廃棄（AI の推奨）→ 25 日の夜に値下げし、残りはその日のうちに廃棄（今のやり方の回答、2026-12-13）'
     options:
-      - adopted: true
+      - name: markdown-25th-night-discard-same-day
+        label: 25 日の夜に値下げし、残りはその日のうちに廃棄する
+        adopted: true
+        why: 回答者の回答（今のやり方。Q8）
+      - name: discard-after-markdown-day
         label: 値下げした翌日の閉店で廃棄する
-        name: discard-after-markdown-day
-        why: 生ケーキは日持ちしないので、値下げは 1 日だけにする（AI の推奨）
-      - label: もう一度値下げして売る
-        name: markdown-again
-        why_not: 品質が落ちたケーキを売ることになる（AI の推測）
-      - label: 従業員に配るなど廃棄以外で処分する
-        name: staff-distribution
-    topic: 値下げしても売れ残ったケーキの扱い
+        why_not: 今のやり方と違う（当初の AI の推奨）
+      - name: discard-without-markdown
+        label: 値下げはせず、閉店後に廃棄する
+      - name: markdown-after-26th
+        label: 26 日以降も値下げして売る
+      - name: staff-distribution
+        label: 従業員に配るなど廃棄以外で処分する
+    topic: 販売最終日に売れ残ったケーキの扱い
   - affects:
       - PlanProductionOnReservationsClosed
       - SchedulePickupsOnReservationsClosed
@@ -676,6 +692,41 @@ decisions:
     affects:
       - DeliverCakesToStore
       - ProductionBatch
+  - id: D10
+    topic: 予約の締切日
+    chosen: dec-20
+    decided_by: user
+    options:
+      - name: dec-15
+        label: 12/15 頃（受け取りの 1 週間ほど前）
+      - name: dec-20
+        label: 12/20 頃（受け取りの 3 日ほど前）
+        adopted: true
+        why: 回答者の回答（業務の事実）
+      - name: until-sold-out
+        label: 締切日は設けず、予定数に達したら終了
+    note: 選択肢は一般的な洋菓子店・百貨店の例を調べて作った（2026-12-13）
+    affects:
+      - CloseReservationsAtDeadline
+      - ReservationCampaign
+  - id: D11
+    topic: 受け取り日の範囲と予約受付の開始日
+    chosen: dec-23-25-from-early-nov
+    decided_by: user
+    options:
+      - name: dec-23-25-from-early-nov
+        label: 受け取りは 12/23〜25 の 3 日間、受付開始は 11 月初め
+        adopted: true
+        why: 回答者の回答（業務の事実）
+      - name: dec-24-25
+        label: 受け取りは 12/24・25 の 2 日間だけ
+      - name: from-dec-20
+        label: 受け取りは 12/20 頃〜25 の長め
+    note: 選択肢は一般的な洋菓子店・百貨店の例を調べて作った（2026-12-13）
+    affects:
+      - ReservationCampaign
+      - Pickup
+      - OpenReservations
 aggregates:
   - name: ReservationCampaign
     ctx: reservation
@@ -906,7 +957,8 @@ aggregates:
     purpose: 店舗ごと・日ごとの当日売りのケーキの数と値段を持ち、売れ残りを値下げ・廃棄まで追えることを保証する
     background: 当日売りの分・取りに来なかった分・締切後キャンセルの分が入り、売れ残りは値下げ→廃棄
     constraints:
-      - 値下げは売れ残った翌日だけ（D6）
+      - 23・24 日の売れ残りは値下げして翌日も売る（Q10 で確認）
+      - 25 日は夜に値下げし、売れ残りはその日のうちに廃棄（D6）
     events:
       - name: WalkInCakeSold
       - name: LeftoverCakeMarkedDown
@@ -986,7 +1038,7 @@ policies:
     evt: ReservationsClosed
     agg: ReservationCampaign
     timer:
-      after: 全員共通の予約締切日になったら（日付は Q1）
+      after: 全員共通の予約締切日（12/20 頃）になったら
     rules:
       - rule: 締切日を過ぎたら、店頭でもネットでも新しい予約を受け付けない
         why: 締切で予約数を確定させ、製造数を決めるため
