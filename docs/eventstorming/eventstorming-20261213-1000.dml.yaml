@@ -52,11 +52,11 @@
 session:
   id: xmas-cake-preorder
   domain: クリスマスケーキの予約販売（数店舗の洋菓子チェーン・セントラル工房で一括製造）
-  status: Phase 1 (スコープ確認中)
+  status: 推奨案で進行中（AI 決定は本人確認待ち）
   html_link: ../../dist/eventstorming/eventstorming-20261213-1000.html
   goal: クリスマスケーキの予約システムを作る（入れ替える）ための業務モデルを整理する
   note: '範囲: 予約の受付・変更・キャンセル／作る数の決定と製造／当日の受け渡し／取りに来なかった分・売れ残りの扱い。予約の窓口: 各店舗の店頭と自社サイト・アプリ（店頭は現状は紙の予約票。新しいシステムでは紙をやめ、その場で入力する: D2）。受け取り: 予約した店舗の店頭でだけ受け取る（別の店舗での受け取り・配送はしない）。支払い: 予約するときに全額前払い。受け取り日時: 日付だけ選んでもらう（時間帯の枠はない）。予約の上限: 商品ごとにチェーン全体で上限がある（店頭とネットで同じ枠を取り合う）。予約の締切: 受け取り日によらず全員同じ日。変更: 予約の中身は変えられない（キャンセルして予約し直す）。キャンセル: 受け付ける。締切前なら全額返金して上限に空きを戻す。締切後は返金しない（D1）。製造数: 締切後、予約数＋当日売りの分。当日売りの分は昨年の実績から決まった割合で自動的に決まる。配送: 工房から受け取り日ごとに、その日の朝店舗へ届く。取りに来なかった分: 受け取り日の閉店後、翌日の店頭で当日売りに出す'
-  phase: '3'
+  phase: '6'
 questions:
   - id: Q1
     topic: 予約の締切日は具体的に何月何日か（全員共通の 1 日）
@@ -77,6 +77,7 @@ questions:
     why: 物語の仮置き。製造と店舗への配送の区切りがモデルの境目になるため
     status: closed
     note: '回答: 受け取り日ごとに、その日の朝届く（2026-12-13）。業務の事実なので決定は作らない'
+    decision_id: D9
   - id: Q5
     topic: アプリを使わず店頭で予約したお客さんは、受け取りのとき何で予約を確かめるか
     why: 確認手段がアプリの QR コードだけだと、店頭予約のお客さんが受け取れない
@@ -85,123 +86,442 @@ questions:
   - id: Q6
     topic: アプリ登録を断るお客さん（スマホを持たない人など）の店頭予約はどうするか
     why: D3 で店頭予約にもアプリ登録をお願いすることにしたが、断られた場合の扱いが決まっていない
+    status: closed
+    decision_id: D5
+  - id: Q7
     status: open
+    topic: 受け取りのお知らせは受け取り日の前日に送るのでよいか
+    why: AI が前日と仮に置いた（ai-assumed）
+  - id: Q8
+    status: open
+    topic: 当日売りで値下げしても売れ残ったケーキを、今はどうしているか
+    why: D6 で AI が「値下げした翌日に廃棄」と推奨した。業務の事実を確認したい
+  - id: Q9
+    status: open
+    topic: 店舗に届いたケーキの数が受け取り予定より足りないとき（製造の失敗・配送の事故など）、どう対応するか
+    why: AI のモデルでは扱っていない例外
 narratives:
   - id: happy-path
     title: 予約から受け取りまで
     kind: happy
     prose: "チェーンの各店舗の店頭と自社サイト・アプリで、クリスマスケーキの予約受付が始まる。お客さんは商品と個数、受け取る店舗、受け取り日（日付だけ。時間帯の枠はない）を選び、その場で代金を全額支払う。商品ごとにチェーン全体の予約上限があり、店頭の予約（スタッフがその場で入力する）もネットの予約も同じ枠を使うので、上限に達した商品はどの窓口でも予約できなくなる。\n予約締切日（全員共通の 1 日）を過ぎると、予約数が確定する。工房は商品ごとの予約数に、昨年の実績から決まった割合の当日売りの分を足して製造数を決め、受け取り日ごとに製造して各店舗へ届ける。\n受け取り日、お客さんは予約した店舗の店頭に来て、予約を確かめてもらい、ケーキを受け取る。支払いは済んでいるので、その場のやり取りは受け渡しだけで終わる。\n当日売りの分は、予約なしで来たお客さんに店頭で販売する。\n\n"
+    entry: 本部スタッフが予約受付を開始する
   - id: cancel-before-deadline
     title: 締切前にキャンセル・予約し直す
     kind: alt
     prose: "予約したお客さんが、締切前に「やっぱりやめたい」と店頭かネットで申し出る。締切前なのでキャンセルを受け付け、代金を全額返金する。その分の予約枠はチェーン全体の上限に戻り、ほかのお客さんが予約できるようになる。\n受け取り日や商品を変えたいときも、予約の中身は変えられない。いったんキャンセルして（締切前なので全額返金）、あらためて予約し直してもらう。\n締切後に申し出があった場合もキャンセルは受け付けるが、返金はしない。製造数はすでに決まっているので、そのケーキはそのまま作られる。\n"
+    entry: お客さんが予約をキャンセルする
+    via:
+      お客さんが予約をキャンセルする: ReservationCancelledWithRefund
   - id: no-show
     title: 受け取り日に来なかった
     kind: alt
     prose: "受け取り日の閉店までに、予約したお客さんが店舗に来なかった。代金は前払いで受け取っており、返金はしない。取りに来なかったケーキは、翌日の店頭で当日売りとして販売する。\n"
+    entry: 店舗スタッフが取りに来なかったケーキを当日売りに回す
   - id: sold-out
     title: 上限に達して予約できない
     kind: alt
     prose: "人気の商品が締切前にチェーン全体の上限に達した。店頭でもネットでもその商品は予約できなくなり、お客さんにはほかの商品をすすめる。締切前に誰かがキャンセルすると枠が戻り、また予約できるようになる。\n"
+    entry: お客さんがネットでケーキを予約する
+    via:
+      お客さんがネットでケーキを予約する: ReservationRejectedSoldOut
+  - id: pickup-day
+    title: 受け取り日の製造と受け渡し（予約から受け取りまでの続き）
+    kind: alt
+    entry: 工房スタッフがケーキを製造する
+    note: ハッピーパスの後半。製造は受け取り日ごとに始まるので、別の入口から描く（AI が追加）
+    prose: 締切後に製造数が決まると、工房は受け取り日ごとに、予約分と当日売りの分を作る。受け取り日の朝に各店舗へ届け、店舗スタッフは受け取り予定の一覧を見ながら、来店したお客さんの予約をアプリの QR コード（アプリ登録を断った人は予約番号の控え）で確かめて引き渡す。受け取り日の前日には、お客さんに受け取り日・店舗・QR コードのお知らせが届いている。
+  - id: store-reservation
+    title: 店頭で予約する
+    kind: alt
+    entry: 店舗スタッフが店頭で予約を受け付ける
+    note: AI が追加
+    prose: お客さんが店頭で予約したいと言うと、店舗スタッフはその場でシステムに入力し、代金を全額受け取る。入力した時点でチェーン全体の予約枠を使う。お客さんにはアプリ登録をお願いし、予約をアカウントに紐づける。登録を断られたら、予約番号を印刷した控えを渡す。
+  - id: leftover
+    title: 当日売りの売れ残り
+    kind: alt
+    entry: 店舗スタッフが当日売りのケーキを販売する
+    note: AI が追加。廃棄は AI の推奨（D6・Q8）
+    prose: 予約なしのお客さんに当日売りのケーキを販売する。閉店までに売れ残ったら、翌日に値下げして売る。値下げしても翌日の閉店までに売れ残ったら廃棄する。
 contexts:
-  - label_ja: 予約受付
+  - name: reservation
+    label_ja: 予約受付
+    sub: reservation-core
+    vision: チェーン全体の予約枠と締切を守りながら、店頭とネットの予約を一つの台帳で受け付ける
+    description: "予約受付期間の開始から締切まで、**予約・キャンセル・予約枠** を受け持つ文脈。\n- **目的**: 店頭とネットが同じ上限を取り合っても売り越さないこと、締切で予約数を確定させること\n- **制約**: 予約は全額前払い。締切前のキャンセルだけ全額返金して枠を戻す\n"
+    aggs:
+      - ReservationCampaign
+      - ProductQuota
+      - Reservation
+    up:
+      - ctx: payment
+        rel: Customer-Supplier
+        roles:
+          - D
+          - ACL
+        prRoles:
+          - U
+          - OHS
+    dn:
+      - ctx: production
+        rel: Customer-Supplier
+        roles:
+          - U
+          - OHS
+        prRoles:
+          - D
+          - CF
+      - ctx: store-sales
+        rel: Customer-Supplier
+        roles:
+          - U
+          - OHS
+        prRoles:
+          - D
+          - CF
     lang:
+      aggs:
+        ReservationCampaign: 予約受付期間
+        ProductQuota: 商品ごとの予約枠
+        Reservation: 予約
       actors:
         Customer: お客さん
         StoreStaff: 店舗スタッフ
+        HeadOfficeStaff: 本部スタッフ
       cmds:
-        CancelReservation: 予約をキャンセルする
+        OpenReservations: 予約受付を開始する
         PlaceReservation: ケーキを予約する
+        CancelReservation: 予約をキャンセルする
+        CloseReservations: 予約受付を締め切る
+        MarkQuotaSoldOut: 予約枠を売り切れにする
+        ReopenQuota: 予約枠を戻す
       evts:
-        ReservationCancelled: 予約がキャンセルされた
+        ReservationsOpened: 予約受付が始まった
         ReservationPlaced: 予約された
-    name: reservation
-  - label_ja: 工房での製造
+        ReservationRejectedSoldOut: 上限に達していて予約できなかった
+        ReservationCancelledWithRefund: 締切前に予約がキャンセルされた（全額返金）
+        ReservationCancelledWithoutRefund: 締切後に予約がキャンセルされた（返金なし）
+        ReservationsClosed: 予約受付が締め切られ予約数が確定した
+        QuotaSoldOut: 予約枠が売り切れになった
+        QuotaReopened: 予約枠が戻った
+      pols:
+        CloseReservationsAtDeadline: 締切日になったら予約受付を締め切る
+        MarkSoldOutWhenQuotaReached: 予約数が上限に達したら売り切れにする
+        ReopenQuotaOnCancellationBeforeDeadline: 締切前のキャンセルで枠を戻す
+        RefundOnCancellationBeforeDeadline: 締切前のキャンセルで全額返金する
+      qrys:
+        RemainingQuotaByProduct: 商品ごとの残り枠
+        ConfirmedReservations: 確定した予約の一覧
+      states:
+        OPEN: 受付中
+        CLOSED: 締切済み
+        AVAILABLE: 枠あり
+        SOLD_OUT: 売り切れ
+        PLACED: 予約済み
+        CANCELLED_REFUNDED: キャンセル（返金済み）
+        CANCELLED_NO_REFUND: キャンセル（返金なし）
+  - name: production
+    label_ja: 工房での製造
+    sub: production-sub
+    vision: 確定した予約数と当日売りの見込みから、受け取り日ごとに作って届ける
+    description: "締切後の **製造数の決定・製造・店舗への配送** を受け持つ文脈。\n- **目的**: 作りすぎと作り足りないを減らす\n- **制約**: 製造数は予約数＋当日売りの分（昨年の実績から決まった割合）。受け取り日の朝に店舗へ届ける\n"
+    aggs:
+      - ProductionBatch
+    up:
+      - ctx: reservation
+        rel: Customer-Supplier
+        roles:
+          - D
+          - CF
+        prRoles:
+          - U
+          - OHS
+    dn:
+      - ctx: store-sales
+        rel: Customer-Supplier
+        roles:
+          - U
+          - OHS
+        prRoles:
+          - D
+          - CF
     lang:
+      aggs:
+        ProductionBatch: 受け取り日ごとの製造分
       actors:
         Baker: 工房スタッフ
       cmds:
+        PlanProduction: 製造数を決める
         BakeCakes: ケーキを製造する
         DeliverCakesToStore: 店舗へケーキを届ける
       evts:
+        ProductionPlanned: 製造数が決まった
         CakesBaked: ケーキが製造された
         CakesDeliveredToStore: 店舗にケーキが届いた
-    name: production
-  - label_ja: 店頭での受け渡し・販売
+      pols:
+        PlanProductionOnReservationsClosed: 予約数が確定したら製造数を決める
+      qrys:
+        ProductionQuantityByDay: 受け取り日ごとの製造数
+      states:
+        PLANNED: 製造予定
+        BAKED: 製造済み
+        DELIVERED: 配送済み
+  - name: store-sales
+    label_ja: 店頭での受け渡し・販売
+    sub: store-sub
+    vision: 予約のケーキを確実に渡し、残りは当日売りで売り切る
+    description: "各店舗での **予約のケーキの受け渡し・当日売り・売れ残りの扱い** を受け持つ文脈。\n- **目的**: 予約したお客さんに確実に渡すこと、余ったケーキを無駄にしないこと\n- **制約**: 受け取りは予約した店舗だけ。取りに来なかった分は翌日の当日売りに回す\n"
+    aggs:
+      - Pickup
+      - WalkInStock
+    up:
+      - ctx: reservation
+        rel: Customer-Supplier
+        roles:
+          - D
+          - CF
+        prRoles:
+          - U
+          - OHS
+      - ctx: production
+        rel: Customer-Supplier
+        roles:
+          - D
+          - CF
+        prRoles:
+          - U
+          - OHS
+    dn: []
     lang:
+      aggs:
+        Pickup: 受け取り予定
+        WalkInStock: 当日売りの在庫
       actors:
         StoreStaff: 店舗スタッフ
       cmds:
+        SchedulePickup: 受け取り予定を作る
         HandOverReservedCake: 予約のケーキを引き渡す
-        MoveUncollectedCakeToWalkIn: 取りに来なかったケーキを当日売りに回す
         SellWalkInCake: 当日売りのケーキを販売する
+        MoveUncollectedCakeToWalkIn: 取りに来なかったケーキを当日売りに回す
+        ReleasePickupToWalkIn: キャンセルされた予約のケーキを当日売りに回す
         MarkDownLeftoverCake: 売れ残ったケーキを値下げする
+        DiscardLeftoverCake: 値下げしても売れ残ったケーキを廃棄する
       evts:
+        PickupScheduled: 受け取り予定が作られた
+        PickupReminderSent: 受け取り日の前日にお知らせが送られた
         ReservedCakeHandedOver: 予約のケーキが引き渡された
-        UncollectedCakeMovedToWalkIn: 取りに来なかったケーキが当日売りに回された
         WalkInCakeSold: 当日売りのケーキが売れた
+        UncollectedCakeMovedToWalkIn: 取りに来なかったケーキが当日売りに回された
+        PickupReleasedToWalkIn: キャンセルされた予約のケーキが当日売りに回された
         LeftoverCakeMarkedDown: 売れ残ったケーキが値下げされた
-    name: store-sales
+        LeftoverCakeDiscarded: 値下げしても売れ残ったケーキが廃棄された
+      pols:
+        SchedulePickupsOnReservationsClosed: 予約数が確定したら店舗ごとの受け取り予定を作る
+        RemindCustomerBeforePickup: 受け取り日の前日にお客さんへ知らせる
+        ReleasePickupOnCancellationAfterDeadline: 締切後のキャンセルで受け取り予定を当日売りに回す
+      qrys:
+        PickupListByStore: 店舗ごとの受け取り予定一覧
+      states:
+        WAITING: 受け取り待ち
+        HANDED_OVER: 引き渡し済み
+        UNCOLLECTED: 取りに来なかった
+        RELEASED: キャンセルで当日売りへ
+  - name: payment
+    label_ja: 支払い・返金
+    sub: payment-sub
+    vision: 予約時の前払いと、締切前キャンセルの返金を確実に行う
+    description: "予約時の **全額前払い** と **返金** を受け持つ文脈。決済サービスに任せる汎用の領域。\n"
+    aggs:
+      - Payment
+    up: []
+    dn:
+      - ctx: reservation
+        rel: Customer-Supplier
+        roles:
+          - U
+          - OHS
+        prRoles:
+          - D
+          - ACL
+    lang:
+      aggs:
+        Payment: 支払い
+      cmds:
+        RefundPayment: 代金を返金する
+      evts:
+        PaymentRefunded: 代金が返金された
+      states:
+        PAID: 支払い済み
+        REFUNDED: 返金済み
 scenarios:
-  - actor: Customer
-    cmd: PlaceReservation
+  - name: 本部スタッフが予約受付を開始する
     ctx: reservation
-    evt: ReservationPlaced
-    name: お客さんがネットでケーキを予約する
+    actor: HeadOfficeStaff
+    cmd: OpenReservations
+    evt: ReservationsOpened
+    agg: ReservationCampaign
+    next: お客さんがネットでケーキを予約する
+    decided_by: user
+    rules:
+      - rule: 受付開始時に、商品ごとのチェーン全体の予約上限と、全員共通の締切日を決めておく
+        why: 締切で予約数を確定させ、上限で売り越しを防ぐため（開始日・締切日の具体的な日付は Q1・Q3）
+  - name: お客さんがネットでケーキを予約する
+    ctx: reservation
+    actor: Customer
+    cmd: PlaceReservation
+    agg: Reservation
     pivotal: true
-  - actor: StoreStaff
-    cmd: PlaceReservation
+    brMode: exclusive
+    rules:
+      - rule: 商品・個数・受け取る店舗・受け取り日（日付だけ）を選び、その場で全額を支払ったときに予約が成立する
+        why: 前払いで、取りに来ないお客さんの分の損を防ぐため
+      - rule: 予約の中身は後から変えられない。変えたいときはキャンセルして予約し直す
+        why: 回答者の選択
+    brs:
+      - cond: 締切前で、その商品の予約枠が残っている
+        evt: ReservationPlaced
+        to: PLACED
+        requires:
+          - agg: ReservationCampaign
+            in:
+              - OPEN
+          - agg: ProductQuota
+            in:
+              - AVAILABLE
+      - cond: その商品の予約枠が上限に達している
+        evt: ReservationRejectedSoldOut
+        terminal: sold-out
+        requires:
+          - agg: ProductQuota
+            in:
+              - SOLD_OUT
+  - name: 店舗スタッフが店頭で予約を受け付ける
     ctx: reservation
-    evt: ReservationPlaced
-    name: 店舗スタッフが店頭で予約を受け付ける
+    actor: StoreStaff
+    cmd: PlaceReservation
+    agg: Reservation
+    brMode: exclusive
     rules:
       - rule: 店頭の予約は紙に書かず、受け付けたその場でシステムに入力する（その時点でチェーン全体の上限を使う）
         why: 店頭とネットが同じ上限を取り合うため（D2）
       - rule: 店頭で予約するお客さんにもアプリ登録をお願いし、予約はそのお客さんのアカウントに紐づける
         why: 受け取りの確かめ方をアプリの QR コードにそろえるため（D3）
-  - actor: Customer
-    cmd: CancelReservation
+      - rule: アプリ登録を断られたときは、予約番号を印刷した控えを渡す
+        why: スマホを持たない人も予約できるようにするため（D5）
+    brs:
+      - cond: 締切前で、その商品の予約枠が残っている
+        evt: ReservationPlaced
+        to: PLACED
+        requires:
+          - agg: ReservationCampaign
+            in:
+              - OPEN
+          - agg: ProductQuota
+            in:
+              - AVAILABLE
+      - cond: その商品の予約枠が上限に達している
+        evt: ReservationRejectedSoldOut
+        terminal: sold-out
+        requires:
+          - agg: ProductQuota
+            in:
+              - SOLD_OUT
+  - name: お客さんが予約をキャンセルする
     ctx: reservation
-    evt: ReservationCancelled
-    name: お客さんが予約をキャンセルする
-  - actor: Baker
+    actor: Customer
+    cmd: CancelReservation
+    agg: Reservation
+    brMode: exclusive
+    rules:
+      - rule: キャンセルはいつでも受け付ける。締切前なら全額返金して枠を戻し、締切後は返金しない
+        why: 締切後は製造数が決まっていて、ケーキは作られるため（D1）
+    brs:
+      - cond: 締切前
+        evt: ReservationCancelledWithRefund
+        to: CANCELLED_REFUNDED
+        terminal: cancel-before-deadline
+        requires:
+          - agg: ReservationCampaign
+            in:
+              - OPEN
+      - cond: 締切後
+        evt: ReservationCancelledWithoutRefund
+        to: CANCELLED_NO_REFUND
+        terminal: cancel-before-deadline
+        requires:
+          - agg: ReservationCampaign
+            in:
+              - CLOSED
+  - name: 工房スタッフがケーキを製造する
+    ctx: production
+    actor: Baker
     cmd: BakeCakes
-    ctx: production
     evt: CakesBaked
-    name: 工房スタッフがケーキを製造する
+    agg: ProductionBatch
     pivotal: true
-  - actor: Baker
-    cmd: DeliverCakesToStore
+    next: 工房スタッフが店舗へケーキを届ける
+    rules:
+      - rule: 受け取り日ごとに、決まった製造数だけ作る
+        why: 受け取り日の朝に店舗へ届けるため
+  - name: 工房スタッフが店舗へケーキを届ける
     ctx: production
+    actor: Baker
+    cmd: DeliverCakesToStore
     evt: CakesDeliveredToStore
-    name: 工房スタッフが店舗へケーキを届ける
-  - actor: StoreStaff
-    cmd: HandOverReservedCake
+    agg: ProductionBatch
+    next: 店舗スタッフが予約のケーキを引き渡す
+    rules:
+      - rule: 受け取り日の朝に、その日に受け取られる予約分と当日売りの分を店舗ごとに届ける
+        why: 回答者の回答（受け取り日ごとに、その日の朝届く）
+  - name: 店舗スタッフが予約のケーキを引き渡す
     ctx: store-sales
+    actor: StoreStaff
+    cmd: HandOverReservedCake
     evt: ReservedCakeHandedOver
-    name: 店舗スタッフが予約のケーキを引き渡す
+    agg: Pickup
     pivotal: true
     rules:
-      - rule: 予約はアプリの QR コードで確かめてから引き渡す
-        why: 受け取りに来た人が予約した本人（の代理）であることを確かめるため。回答者の選択
-  - actor: StoreStaff
+      - rule: 予約はアプリの QR コード（アプリ登録を断った人は予約番号の控え）で確かめてから引き渡す
+        why: 受け取りに来た人の予約を取り違えないため（D3・D5）
+      - rule: 受け取りは予約した店舗だけ
+        why: 回答者の回答
+  - name: 店舗スタッフが当日売りのケーキを販売する
+    ctx: store-sales
+    actor: StoreStaff
     cmd: SellWalkInCake
-    ctx: store-sales
     evt: WalkInCakeSold
-    name: 店舗スタッフが当日売りのケーキを販売する
-  - actor: StoreStaff
-    cmd: MoveUncollectedCakeToWalkIn
+    agg: WalkInStock
+    next: 店舗スタッフが売れ残ったケーキを値下げする
+  - name: 店舗スタッフが取りに来なかったケーキを当日売りに回す
     ctx: store-sales
+    actor: StoreStaff
+    cmd: MoveUncollectedCakeToWalkIn
     evt: UncollectedCakeMovedToWalkIn
-    name: 店舗スタッフが取りに来なかったケーキを当日売りに回す
+    agg: Pickup
+    next: 店舗スタッフが当日売りのケーキを販売する
+    rules:
+      - rule: 受け取り日の閉店後に、取りに来なかった予約のケーキを翌日の当日売りに回す。返金はしない
+        why: 前払い済みで、ケーキを無駄にしないため（回答者の回答）
   - name: 店舗スタッフが売れ残ったケーキを値下げする
     ctx: store-sales
     actor: StoreStaff
     cmd: MarkDownLeftoverCake
     evt: LeftoverCakeMarkedDown
+    agg: WalkInStock
     rules:
       - rule: 当日売りで閉店までに売れ残ったケーキは、値下げして翌日も売る
         why: 回答者の選択（売れ残りの扱い）
+    next: 店舗スタッフが値下げしても売れ残ったケーキを廃棄する
+  - name: 店舗スタッフが値下げしても売れ残ったケーキを廃棄する
+    ctx: store-sales
+    actor: StoreStaff
+    cmd: DiscardLeftoverCake
+    evt: LeftoverCakeDiscarded
+    agg: WalkInStock
+    decided_by: user
+    rules:
+      - rule: 値下げした翌日の閉店までに売れ残ったら廃棄する
+        why: 生ケーキで日持ちしないため（AI の推奨。D6・Q8 で確認）
 decisions:
   - id: D1
     topic: お客さん都合でキャンセルしたときの返金
@@ -255,3 +575,520 @@ decisions:
     affects:
       - PlaceReservation
       - HandOverReservedCake
+  - affects:
+      - PlaceReservation
+      - ProductQuota
+      - MarkSoldOutWhenQuotaReached
+    chosen: count-on-placement
+    decided_by: user
+    id: D4
+    note: AI の推奨を本人が確認（2026-12-13）。AI の推奨。売り越しが出てもよい（あとで断る）運用なら選び直す
+    options:
+      - adopted: true
+        label: 予約を受け付けたのと同じ処理で数え、上限に達したらすぐ売り切れにする
+        name: count-on-placement
+        why: 店頭とネットが同じ枠を取り合うので、あとで数えると上限を超えて予約を受けてしまう
+      - label: 予約を受け付けたあと、まとめて数える
+        name: count-later
+        why_not: 数えるまでの間に売り越しが起きうる
+    topic: 予約枠（チェーン全体の上限）をいつ数えるか
+  - affects:
+      - PlaceReservation
+      - HandOverReservedCake
+    chosen: printed-reservation-number
+    decided_by: user
+    id: D5
+    note: AI の推奨を本人が確認（2026-12-13）。AI の推奨。Q6 を閉じる
+    options:
+      - adopted: true
+        label: 予約番号を印刷した控えを渡し、それで確かめる
+        name: printed-reservation-number
+        why: スマホを持たないお客さんも予約できる。店頭で控えを渡すのは紙の予約票の頃と同じ感覚で受け入れられやすい
+      - label: 予約をお断りする
+        name: decline
+        why_not: クリスマスケーキの常連にはスマホを持たない年配のお客さんもいると考えられ、売上を落とす（AI の推測）
+      - label: 名前と電話番号で確かめる
+        name: name-and-phone
+        why_not: 混雑する受け取り日に検索の手間がかかり、取り違えも起きやすい
+    topic: アプリ登録を断るお客さん（スマホを持たない人など）の店頭予約
+  - affects:
+      - DiscardLeftoverCake
+    chosen: discard-after-markdown-day
+    decided_by: user
+    id: D6
+    note: AI の推奨を本人が確認（2026-12-13）。今どうしているかは業務の事実なので Q8 で確認する
+    options:
+      - adopted: true
+        label: 値下げした翌日の閉店で廃棄する
+        name: discard-after-markdown-day
+        why: 生ケーキは日持ちしないので、値下げは 1 日だけにする（AI の推奨）
+      - label: もう一度値下げして売る
+        name: markdown-again
+        why_not: 品質が落ちたケーキを売ることになる（AI の推測）
+      - label: 従業員に配るなど廃棄以外で処分する
+        name: staff-distribution
+    topic: 値下げしても売れ残ったケーキの扱い
+  - affects:
+      - PlanProductionOnReservationsClosed
+      - SchedulePickupsOnReservationsClosed
+      - RemindCustomerBeforePickup
+    chosen: production-and-stores-and-customers
+    decided_by: user
+    id: D7
+    note: AI の推奨を本人が確認（2026-12-13）。AI の推奨。お知らせを送るタイミング（前日）は Q7 で確認する
+    options:
+      - adopted: true
+        label: 工房に製造数、各店舗に受け取り予定、お客さんに受け取り日の前日のお知らせ
+        name: production-and-stores-and-customers
+        why: 工房と店舗は確定した数がないと動けない。お客さんへの前日のお知らせは、取りに来ない人を減らすため
+      - label: 工房と各店舗にだけ知らせる
+        name: production-and-stores
+        why_not: 取りに来ないお客さんを減らす手が打てない
+    topic: 予約数が確定したら誰に知らせるか
+  - affects:
+      - reservation
+      - production
+      - store-sales
+      - payment
+    chosen: as-modeled
+    decided_by: user
+    id: D8
+    options:
+      - adopted: true
+        label: 予約受付（中核）・工房での製造・店頭での受け渡し・販売・支払い（汎用）の 4 つに分け、日本語ラベルを付けた
+        name: as-modeled
+        why: 予約の上限と締切がこの業務でいちばん差が出るところなので、予約受付を中核にした
+    topic: AI が決めたラベル・改名・担当範囲の分け方
+    note: AI の推奨を本人が確認（2026-12-13）。
+  - id: D9
+    topic: 工房から店舗へケーキを届けるタイミング
+    chosen: morning-of-pickup-day
+    decided_by: user
+    options:
+      - name: morning-of-pickup-day
+        label: 受け取り日ごとに、その日の朝届く
+        adopted: true
+        why: 回答者の回答（業務の事実）
+      - name: day-before
+        label: 受け取り日の前日に届く
+      - name: all-at-once
+        label: 全部まとめて 1 回で届く
+    affects:
+      - DeliverCakesToStore
+      - ProductionBatch
+aggregates:
+  - name: ReservationCampaign
+    ctx: reservation
+    decided_by: user
+    purpose: 予約を受け付けてよい期間（開始から全員共通の締切まで）の単一の真実源
+    background: 締切で予約数を確定させ、工房の製造数を決めるきっかけにする
+    constraints:
+      - 締切日は全員共通の 1 日（日付は Q1）
+      - 締切後は新しい予約を受け付けない
+    states:
+      - OPEN
+      - CLOSED
+    terminalStates:
+      - CLOSED
+    transitions:
+      - from: NONE
+        to: OPEN
+        via: OpenReservations
+      - from: OPEN
+        to: CLOSED
+        via: CloseReservations
+        when: 締切日になったとき
+    attrs:
+      - name: campaignId
+        type: CampaignId
+        required: true
+      - name: deadline
+        type: date
+        required: true
+        note: 全員共通の締切日
+      - name: pickupDates
+        type: list<date>
+        required: true
+        note: 受け取り日として選べる日付（Q3）
+    events:
+      - name: ReservationsOpened
+      - name: ReservationsClosed
+  - name: ProductQuota
+    ctx: reservation
+    decided_by: user
+    purpose: 商品ごとのチェーン全体の予約上限と、いまの予約数を守る。店頭とネットを合わせて上限を超えないことを保証する
+    background: 店頭とネットが同じ上限を取り合うので、受け付けたその場で数えないと売り越す（D2・D4）
+    constraints:
+      - 予約数は上限を超えない
+      - 締切前のキャンセルの分だけ枠を戻す
+    initial: AVAILABLE
+    states:
+      - AVAILABLE
+      - SOLD_OUT
+    transitions:
+      - from: AVAILABLE
+        to: SOLD_OUT
+        via: MarkQuotaSoldOut
+        when: 予約数が上限に達したとき
+      - from:
+          - AVAILABLE
+          - SOLD_OUT
+        to: AVAILABLE
+        via: ReopenQuota
+        when: 締切前のキャンセルで枠が戻ったとき
+    attrs:
+      - name: productId
+        type: ProductId
+        required: true
+      - name: limit
+        type: int
+        required: true
+        note: チェーン全体の上限
+      - name: reserved
+        type: int
+        required: true
+        note: いまの予約数（上限以下）
+    events:
+      - name: QuotaSoldOut
+      - name: QuotaReopened
+  - name: Reservation
+    ctx: reservation
+    purpose: お客さん 1 人の 1 回の予約（商品・個数・受け取る店舗・受け取り日・支払い）
+    background: 前払いで成立し、変更はできずキャンセルして取り直す
+    constraints:
+      - 予約時に全額前払い
+      - 受け取り日は日付だけ（時間帯の枠はない）
+      - 中身は変えられない（キャンセルして予約し直す）
+    states:
+      - PLACED
+      - CANCELLED_REFUNDED
+      - CANCELLED_NO_REFUND
+    terminalStates:
+      - CANCELLED_REFUNDED
+      - CANCELLED_NO_REFUND
+    transitions:
+      - from: NONE
+        to: PLACED
+        via: PlaceReservation
+        when: 締切前で枠が残り、支払いが済んだとき
+      - from: PLACED
+        to: CANCELLED_REFUNDED
+        via: CancelReservation
+        when: 締切前
+      - from: PLACED
+        to: CANCELLED_NO_REFUND
+        via: CancelReservation
+        when: 締切後
+    attrs:
+      - name: reservationId
+        type: ReservationId
+        required: true
+      - name: customerAccount
+        type: AccountId
+        required: false
+        note: アプリ登録を断った人は無し（D5）
+      - name: productId
+        type: ProductId
+        required: true
+      - name: quantity
+        type: int
+        required: true
+      - name: storeId
+        type: StoreId
+        required: true
+      - name: pickupDate
+        type: date
+        required: true
+      - name: paymentId
+        type: PaymentId
+        required: true
+      - name: channel
+        type: enum(店頭/ネット)
+        required: true
+    events:
+      - name: ReservationPlaced
+      - name: ReservationRejectedSoldOut
+      - name: ReservationCancelledWithRefund
+      - name: ReservationCancelledWithoutRefund
+  - name: ProductionBatch
+    ctx: production
+    decided_by: user
+    purpose: 商品・受け取り日ごとに、作る数（予約数＋当日売りの分）と製造・配送の進み具合を持ち、受け取り日の朝までに届くことを保証する
+    background: 締切後に一度だけ決まり、受け取り日の朝に店舗へ届く
+    constraints:
+      - 製造数＝確定した予約数＋当日売りの分（昨年の実績から決まった割合）
+    states:
+      - PLANNED
+      - BAKED
+      - DELIVERED
+    terminalStates:
+      - DELIVERED
+    transitions:
+      - from: NONE
+        to: PLANNED
+        via: PlanProduction
+      - from: PLANNED
+        to: BAKED
+        via: BakeCakes
+      - from: BAKED
+        to: DELIVERED
+        via: DeliverCakesToStore
+        when: 受け取り日の朝
+    attrs:
+      - name: productId
+        type: ProductId
+        required: true
+      - name: pickupDate
+        type: date
+        required: true
+      - name: reservedQty
+        type: int
+        required: true
+      - name: walkInQty
+        type: int
+        required: true
+        note: 昨年の実績から決まった割合で計算
+    events:
+      - name: CakesBaked
+      - name: CakesDeliveredToStore
+      - name: ProductionPlanned
+  - name: Pickup
+    ctx: store-sales
+    decided_by: user
+    purpose: 店舗ごとの予約 1 件分の受け取り予定。引き渡し・取りに来なかった・キャンセルで当日売りへ、のどれか一つで終わることを保証する
+    background: 締切で予約が確定したら、受け取る店舗に予定を渡す（D7）
+    constraints:
+      - 受け取りは予約した店舗だけ
+      - 受け取り日の閉店までに来なければ、翌日の当日売りに回す
+    states:
+      - WAITING
+      - HANDED_OVER
+      - UNCOLLECTED
+      - RELEASED
+    terminalStates:
+      - HANDED_OVER
+      - UNCOLLECTED
+      - RELEASED
+    transitions:
+      - from: NONE
+        to: WAITING
+        via: SchedulePickup
+      - from: WAITING
+        to: HANDED_OVER
+        via: HandOverReservedCake
+      - from: WAITING
+        to: UNCOLLECTED
+        via: MoveUncollectedCakeToWalkIn
+        when: 受け取り日の閉店後
+      - from: WAITING
+        to: RELEASED
+        via: ReleasePickupToWalkIn
+        when: 締切後にキャンセルされたとき
+    attrs:
+      - name: reservationId
+        type: ReservationId
+        required: true
+      - name: storeId
+        type: StoreId
+        required: true
+      - name: pickupDate
+        type: date
+        required: true
+    events:
+      - name: ReservedCakeHandedOver
+      - name: UncollectedCakeMovedToWalkIn
+      - name: PickupScheduled
+      - name: PickupReleasedToWalkIn
+      - name: PickupReminderSent
+  - name: WalkInStock
+    ctx: store-sales
+    decided_by: user
+    purpose: 店舗ごと・日ごとの当日売りのケーキの数と値段を持ち、売れ残りを値下げ・廃棄まで追えることを保証する
+    background: 当日売りの分・取りに来なかった分・締切後キャンセルの分が入り、売れ残りは値下げ→廃棄
+    constraints:
+      - 値下げは売れ残った翌日だけ（D6）
+    events:
+      - name: WalkInCakeSold
+      - name: LeftoverCakeMarkedDown
+      - name: LeftoverCakeDiscarded
+  - name: Payment
+    ctx: payment
+    purpose: 予約時の前払いの記録と、締切前のキャンセルで全額を返金したことを保証する
+    background: 決済サービスに任せる。予約時に支払いが済んでいる
+    initial: PAID
+    states:
+      - PAID
+      - REFUNDED
+    terminalStates:
+      - REFUNDED
+    transitions:
+      - from: PAID
+        to: REFUNDED
+        via: RefundPayment
+        when: 締切前のキャンセル
+    events:
+      - name: PaymentRefunded
+queries:
+  - name: RemainingQuotaByProduct
+    ctx: reservation
+    purpose: 商品ごとの残り枠を見せ、上限に達した商品を予約できないようにする
+    users: お客さん・店舗スタッフ
+    sources:
+      - ReservationPlaced
+      - QuotaSoldOut
+      - QuotaReopened
+  - name: ProductionQuantityByDay
+    ctx: production
+    purpose: 受け取り日ごと・商品ごとの製造数を工房に示す
+    users: 工房スタッフ
+    sources:
+      - ProductionPlanned
+    formula: 確定した予約数＋予約数×昨年実績の当日売り割合
+  - name: PickupListByStore
+    ctx: store-sales
+    purpose: 店舗ごと・受け取り日ごとに、誰がいくつ取りに来るかを示す
+    users: 店舗スタッフ
+    sources:
+      - PickupScheduled
+      - ReservedCakeHandedOver
+      - UncollectedCakeMovedToWalkIn
+      - PickupReleasedToWalkIn
+  - name: ConfirmedReservations
+    ctx: reservation
+    purpose: 締切時点で確定した予約（キャンセル済みを除く）を商品・受け取り日・店舗ごとに並べる
+    users: 工房・各店舗への自動処理
+    sources:
+      - ReservationPlaced
+      - ReservationCancelledWithRefund
+      - ReservationCancelledWithoutRefund
+      - ReservationsClosed
+domains:
+  - name: xmas-cake-domain
+    vision: クリスマスケーキの予約から受け取り・当日売りまでを、作りすぎず取りこぼさずに回す
+    subs:
+      - name: reservation-core
+        type: CORE_SUBDOMAIN
+        vision: チェーン全体の上限と締切で予約を確定させる。ここがうまく回ると作りすぎも売り越しも減る
+      - name: production-sub
+        type: SUPPORTING_SUBDOMAIN
+        vision: 確定した数を作って受け取り日の朝に届ける
+      - name: store-sub
+        type: SUPPORTING_SUBDOMAIN
+        vision: 予約の受け渡しと当日売り・売れ残りの扱い
+      - name: payment-sub
+        type: GENERIC_SUBDOMAIN
+        vision: 前払いと返金。決済サービスに任せる
+policies:
+  - name: CloseReservationsAtDeadline
+    ctx: reservation
+    trg: ReservationsOpened
+    cmd: CloseReservations
+    evt: ReservationsClosed
+    agg: ReservationCampaign
+    timer:
+      after: 全員共通の予約締切日になったら（日付は Q1）
+    rules:
+      - rule: 締切日を過ぎたら、店頭でもネットでも新しい予約を受け付けない
+        why: 締切で予約数を確定させ、製造数を決めるため
+  - name: MarkSoldOutWhenQuotaReached
+    ctx: reservation
+    trg: ReservationPlaced
+    cmd: MarkQuotaSoldOut
+    evt: QuotaSoldOut
+    agg: ProductQuota
+    within: 予約と同時（売り越しを出さない。D4）
+    decided_by: user
+    rules:
+      - rule: その商品の予約数がチェーン全体の上限に達したときだけ売り切れにする
+        why: 上限を超えて予約を受けないため
+  - name: ReopenQuotaOnCancellationBeforeDeadline
+    ctx: reservation
+    trg: ReservationCancelledWithRefund
+    cmd: ReopenQuota
+    evt: QuotaReopened
+    agg: ProductQuota
+    requires:
+      - agg: ReservationCampaign
+        in:
+          - OPEN
+    rules:
+      - rule: 締切前のキャンセルの分だけ、その商品の予約枠を戻す
+        why: 回答者の回答（締切前なら上限に空きを戻す）
+  - name: RefundOnCancellationBeforeDeadline
+    ctx: reservation
+    trg: ReservationCancelledWithRefund
+    cmd: RefundPayment
+    evt: PaymentRefunded
+    agg: Payment
+    rules:
+      - rule: 予約時に支払った代金を全額返金する
+        why: 締切前のキャンセルは全額返金（D1）
+  - name: PlanProductionOnReservationsClosed
+    ctx: production
+    trg: ReservationsClosed
+    cmd: PlanProduction
+    evt: ProductionPlanned
+    agg: ProductionBatch
+    bulk: true
+    rules:
+      - rule: 商品ごと・受け取り日ごとに、製造数＝確定した予約数＋当日売りの分。当日売りの分は昨年の実績から決まった割合で自動的に決める
+        why: 回答者の回答
+    qry: ConfirmedReservations
+  - name: SchedulePickupsOnReservationsClosed
+    ctx: store-sales
+    trg: ReservationsClosed
+    cmd: SchedulePickup
+    evt: PickupScheduled
+    agg: Pickup
+    bulk: true
+    decided_by: user
+    rules:
+      - rule: 確定した予約ごとに、受け取る店舗の受け取り予定を作る
+        why: 各店舗が受け取り日に誰が来るかを把握するため（D7）
+    qry: ConfirmedReservations
+  - name: RemindCustomerBeforePickup
+    ctx: store-sales
+    trg: PickupScheduled
+    evt: PickupReminderSent
+    timer:
+      after: 受け取り日の前日
+      cancel_on:
+        - PickupReleasedToWalkIn
+      decided_by: ai-assumed
+      note: 前日にするかは Q7 で確認
+    decided_by: user
+    rules:
+      - rule: 受け取り日・店舗・QR コードをお客さんに知らせる
+        why: 取りに来ないお客さんを減らすため（D7）
+  - name: ReleasePickupOnCancellationAfterDeadline
+    ctx: store-sales
+    trg: ReservationCancelledWithoutRefund
+    cmd: ReleasePickupToWalkIn
+    evt: PickupReleasedToWalkIn
+    agg: Pickup
+    decided_by: user
+    rules:
+      - rule: 締切後にキャンセルされた予約のケーキは、受け取り日の当日売りに回す
+        why: ケーキはすでに作られるため（AI の推奨）
+invariants:
+  - name: CampaignEventuallyClosed
+    kind: liveness
+    when:
+      agg: ReservationCampaign
+      in:
+        - OPEN
+    eventually:
+      agg: ReservationCampaign
+      in:
+        - CLOSED
+    decided_by: user
+    note: 締切日になれば必ず受付が締め切られ、製造数が決まる
+actions:
+  - id: A1
+    text: AI が推奨で選んだ決定（D4〜D8）と、decided_by が ai-default / ai-assumed の要素を本人が確認する（dmlctl view --view=ai-decided）
+    owner: ユーザー
+    done: true
+  - id: A2
+    text: 未確認事項 Q1・Q3・Q7・Q8・Q9 を店舗・工房の担当者に確認する
+    owner: ユーザー
+    done: false
