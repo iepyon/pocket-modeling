@@ -80,6 +80,11 @@ questions:
   - id: Q5
     topic: アプリを使わず店頭で予約したお客さんは、受け取りのとき何で予約を確かめるか
     why: 確認手段がアプリの QR コードだけだと、店頭予約のお客さんが受け取れない
+    status: closed
+    decision_id: D3
+  - id: Q6
+    topic: アプリ登録を断るお客さん（スマホを持たない人など）の店頭予約はどうするか
+    why: D3 で店頭予約にもアプリ登録をお願いすることにしたが、断られた場合の扱いが決まっていない
     status: open
 narratives:
   - id: happy-path
@@ -152,6 +157,8 @@ scenarios:
     rules:
       - rule: 店頭の予約は紙に書かず、受け付けたその場でシステムに入力する（その時点でチェーン全体の上限を使う）
         why: 店頭とネットが同じ上限を取り合うため（D2）
+      - rule: 店頭で予約するお客さんにもアプリ登録をお願いし、予約はそのお客さんのアカウントに紐づける
+        why: 受け取りの確かめ方をアプリの QR コードにそろえるため（D3）
   - actor: Customer
     cmd: CancelReservation
     ctx: reservation
@@ -232,3 +239,19 @@ decisions:
       - PlaceReservation
       - reservation
     note: 回答者は理由を述べていない。why は「店頭とネットが同じ上限を取り合う」という既出の事実から AI が推したもの
+  - id: D3
+    topic: 店頭で予約したお客さんの、受け取り時の確かめ方
+    chosen: require-app-registration
+    decided_by: user
+    options:
+      - name: require-app-registration
+        label: 店頭予約でもアプリ登録をお願いする
+        adopted: true
+        why: 受け取りの確かめ方をアプリの QR コード 1 つにそろえられる（回答者の選択。理由は AI が補足）
+      - name: printed-qr-slip
+        label: 店頭でも QR コードを印刷した控えを渡す
+      - name: reservation-number-slip
+        label: 店頭予約の人は予約番号の控えで確かめる
+    affects:
+      - PlaceReservation
+      - HandOverReservedCake
