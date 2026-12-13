@@ -20,14 +20,14 @@ const MOCK = `
     'q-0--me': { qid:'q-0', by:'me', choices:['a'], text:'', hint:false, question:'古い質問',
                  at:new Date(now-10*60000).toISOString() },
   };
-  const subs = { answers:[] };
+  const subs = { answers:[], docs:{} };
   function snapDoc(k){ return { exists: k in store, data: () => store[k], metadata:{fromCache:false} }; }
   function fireAnswers(){
     const docs = Object.values(answers).sort((a,b)=>a.at<b.at?1:-1).map(d=>({data:()=>d}));
     subs.answers.forEach(f=>f({docs}));
   }
   const db = {
-    doc(k){ return { onSnapshot(cb){ setTimeout(()=>cb(snapDoc(k)),0); return ()=>{}; } }; },
+    doc(k){ return { onSnapshot(cb){ (subs.docs[k]=subs.docs[k]||[]).push(cb); setTimeout(()=>cb(snapDoc(k)),0); return ()=>{}; } }; },
     collection(name){ return {
       orderBy(){ return this; }, limit(){ return this; },
       onSnapshot(cb){ subs.answers.push(cb); setTimeout(fireAnswers,0); return ()=>{}; },
@@ -37,6 +37,8 @@ const MOCK = `
         setTimeout(fireAnswers,0); return Promise.resolve(); } }; }
     }; }
   };
+  // Claude が grill/current を書き換えたのを模擬する（先頭への差し込み・文面の修正・列から外す）
+  window.__setBoard = function(d){ store['grill/current']=d; (subs.docs['grill/current']||[]).forEach(f=>f(snapDoc('grill/current'))); };
   window.__notified = 0;
   const comments = {
     canSendToClaude: ()=>Promise.resolve('available'),
@@ -78,6 +80,34 @@ const MOCK = `
   out.modelAfter = await p.innerText('#grill-model');
   out.notified = await p.evaluate(() => window.__notified);
   if (outDir) await p.screenshot({ path: outDir + '/panel2.png', clip: { x: 0, y: 0, width: 900, height: 1100 } });
+
+  // 書きかけのあいだに、Claude が列の先頭へ別の質問を差し込んでも、表示中の質問と書きかけは変わらない
+  await p.click('.gr-opt:nth-child(1)');
+  await p.fill('#grill-text', '書きかけの補足');
+  await p.evaluate(() => window.__setBoard({ questions: [
+    {qid:'q-9', text:'割り込みの質問？', options:[{label:'x'}]},
+    {qid:'q-2', text:'二問目？', options:[{label:'はい'},{label:'いいえ'}]} ] }));
+  await p.waitForTimeout(100);
+  out.pinQ = await p.textContent('#grill .gr-q');
+  out.pinText = await p.inputValue('#grill-text');
+  out.pinPressed = await p.$$eval('.gr-opt', bs => bs.map(x => x.getAttribute('aria-pressed')));
+  // 表示中の質問の文面が直されても、書きかけは残る
+  await p.evaluate(() => window.__setBoard({ questions: [
+    {qid:'q-9', text:'割り込みの質問？', options:[{label:'x'}]},
+    {qid:'q-2', text:'二問目（直した）？', options:[{label:'はい'},{label:'いいえ'}]} ] }));
+  await p.waitForTimeout(100);
+  out.editQ = await p.textContent('#grill .gr-q');
+  out.editText = await p.inputValue('#grill-text');
+  // 列から外されても、書きかけがあれば表示を続ける
+  await p.evaluate(() => window.__setBoard({ questions: [ {qid:'q-9', text:'割り込みの質問？', options:[{label:'x'}]} ] }));
+  await p.waitForTimeout(100);
+  out.removedQ = await p.textContent('#grill .gr-q');
+  // 答えると、次の質問（割り込み）へ進む
+  await p.click('#grill-send');
+  await p.waitForTimeout(300);
+  out.pinWritten = await p.evaluate(() => window.__written[window.__written.length - 1].d);
+  out.afterPinQ = await p.textContent('#grill .gr-q');
+  out.afterPinText = await p.inputValue('#grill-text');
   out.errs = errs;
   console.log(JSON.stringify(out, null, 1));
   await b.close();

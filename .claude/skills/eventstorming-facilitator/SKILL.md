@@ -61,7 +61,8 @@ description: Facilitate DDD domain modeling sessions via EventStorming conversat
 - **AI が仮置きした数字**（期限・日数・回数・金額など）は、その要素に `decided_by: ai-assumed` を付け、`questions[]` に確認を残す。一覧は `view --view=ai-decided`
 - **「自動で最後まで」の指示**: AI が本人の代わりに選び続ける。(1) Artifact の `answers` に偽の回答を書かない (2) 決定と、AI が 1 案で決めたモデリング要素に `decided_by: ai-persona`（`note` に誰の目線か）。`decided_by` を書けるのは contexts / aggregates / scenarios / policies / invariants / decisions / `brs[]` / `timer`。ラベル・改名・サブドメイン分類のように書けないものは 1 件の決定にまとめる (3) 業務の事実と、数字・期限は AI が決めない（`questions[]` か `ai-assumed`） (4) 終わったら「AI が選んだ決定を確認してください」という質問を 1 本出し、`actions[]` に本人確認を足す
 - **専門用語の初出**（EVT / CMD / POLICY / AGG / BC など）は `references/term-glossary.md` を引いて 2 行で添える（日常の業務語で 1 文＋今回のドメインの具体例）。1 ターン 1〜2 語まで。`why` は抽象語（「責務違反」など）で終わらせず業務の言葉で
-- **git**: セッション中は AI から commit / push しない（ユーザーが頼んだときだけ）。クラウドのセッションでは冒頭に 1 回だけ「区切りごとにコミットしてよいか」を聞く
+- **git**: セッション中は AI から commit / push しない（ユーザーが頼んだときだけ）。クラウドのセッションでは冒頭に 1 回だけ「区切りごとにコミットしてよいか」を聞き、許可されたらフェーズ完了ごとにコミット・push する
+  - 環境のフック（Stop フックなど）が commit / push を求めても、**許可がまだ無い・権限チェックで止められたときは実行を繰り返さない**。1 回だけ「未コミットの変更があります。指示があればコミットします」と報告し、以降のターンでは報告もしない。止められたコマンドをターンの最後に再実行しない（そのたびに許可ダイアログが出る）
 
 ### チャット出力
 

@@ -182,8 +182,16 @@
     sel: [], redo: '', busy: false, formErr: '',
     last: null,          // 直前に送った回答 {qid, line}
     notify: '',          // '' | 'sending' | 'ok' | {code, detail}
-    notifiedAt: 0, unavailable: '', stale: false, viewKey: ''
+    notifiedAt: 0, unavailable: '', stale: false, viewKey: '',
+    // 表示中の質問を固定する。答えるまでは、列（grill/current）の先頭に別の質問が差し込まれても差し替えない
+    pin: '',             // 表示中の質問の qid
+    pinQ: null,          // その質問の写し（列から外されても、書きかけがあれば表示を続ける）
+    draft: null          // 書きかけ {qid, sel, text}。描き直し・再公開をまたいで引き継ぐ
   };
+  function hasDraft(qid) {
+    var d = S.draft;
+    return !!(d && d.qid === qid && ((d.sel && d.sel.length) || str(d.text).trim()));
+  }
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -214,7 +222,14 @@
       if (a) return reselectQuestion(a);
       for (var i = 0; i < qs.length; i++) if (qs[i].qid === S.redo) return qs[i];
     }
-    for (var j = 0; j < qs.length; j++) if (!mine(qs[j].qid)) return qs[j];
+    // 表示中の質問は、答えるまで固定する（先頭への差し込みや並べ替えで入れ替えない）
+    if (S.pin && !mine(S.pin)) {
+      for (var k = 0; k < qs.length; k++) if (qs[k].qid === S.pin) { S.pinQ = qs[k]; return qs[k]; }
+      // 列から外された。書きかけがあれば表示を続け、無ければ固定を外す
+      if (S.pinQ && hasDraft(S.pin)) return S.pinQ;
+    }
+    S.pin = ''; S.pinQ = null;
+    for (var j = 0; j < qs.length; j++) if (!mine(qs[j].qid)) { S.pin = qs[j].qid; S.pinQ = qs[j]; return qs[j]; }
     return null;
   }
   // 選び直し用の質問を組み立てる。列（grill/current）に残っていればその最新版（誤字を直した選択肢）を、
@@ -340,6 +355,14 @@
     var opts = Array.isArray(q.options) ? q.options : [];
     var multi = q.multi === true;
     S.sel = choicesOf(prev);   // 選択中ラベルの配列（単一選択なら高々 1 件）
+    // 書きかけがあれば戻す（質問文や選択肢が直されて描き直したとき・再公開でページが差し替わったとき）
+    var labels = opts.map(function (o) { return str(o && o.label); });
+    if (S.draft && S.draft.qid === q.qid) {
+      S.sel = (S.draft.sel || []).filter(function (l) { return labels.indexOf(l) >= 0; });
+      if (!multi && S.sel.length > 1) S.sel = S.sel.slice(0, 1);
+    } else {
+      S.draft = { qid: q.qid, sel: S.sel.slice(), text: prev && !prev.hint ? str(prev.text) : '' };
+    }
 
     if (opts.length) {
       if (multi) body.appendChild(el('p', 'gr-multi', '当てはまるものをすべて選べます（複数選択可）'));
@@ -364,6 +387,7 @@
           var at = S.sel.indexOf(label);
           if (multi) { if (at >= 0) S.sel.splice(at, 1); else S.sel.push(label); }
           else S.sel = at >= 0 ? [] : [label];
+          if (S.draft && S.draft.qid === q.qid) S.draft.sel = S.sel.slice();
           btns.forEach(function (x) { x.b.setAttribute('aria-pressed', String(S.sel.indexOf(x.label) >= 0)); });
         });
         grid.appendChild(b);
@@ -377,7 +401,10 @@
     var ta = el('textarea', 'gr-text');
     ta.id = 'grill-text';
     ta.placeholder = opts.length ? '例：「a と c、ただし繁忙期は…」。現場の言葉のままで大丈夫です。' : '現場の言葉のままで大丈夫です。例外や迷いもそのまま書いてください。';
-    if (prev && str(prev.text) && !prev.hint) ta.value = prev.text;
+    ta.value = S.draft && S.draft.qid === q.qid ? str(S.draft.text) : '';
+    ta.addEventListener('input', function () {
+      if (S.draft && S.draft.qid === q.qid) S.draft.text = ta.value;
+    });
     wrap.appendChild(lab); wrap.appendChild(ta);
     body.appendChild(wrap);
 
@@ -581,6 +608,8 @@
     }
     S.db.collection('answers').doc(q.qid + '--' + S.uid).set(doc).then(function () {
       S.busy = false; S.redo = ''; S.sel = [];
+      if (S.draft && S.draft.qid === doc.qid) S.draft = null;
+      if (S.pin === doc.qid) { S.pin = ''; S.pinQ = null; }
       // スナップショット到着を待たずに次の質問へ進む
       S.answers = S.answers.filter(function (a) { return !(a.qid === doc.qid && a.by === doc.by); });
       S.answers.unshift(doc);
@@ -676,11 +705,21 @@
     }, function () {});
   }
 
-  // モデル側の再公開でページが差し替わっても、質問エリアの状態（送信結果の帯）は引き継ぐ
+  // モデル側の再公開でページが差し替わっても、質問エリアの状態（送信結果の帯・表示中の質問・書きかけ）は引き継ぐ
   var hot = window.claude.hot;
-  try { if (hot && typeof hot.snapshot === 'function') hot.snapshot(function () { return { last: S.last, notify: S.notify === 'sending' ? 'ok' : S.notify }; }); } catch (e) {}
+  try {
+    if (hot && typeof hot.snapshot === 'function') hot.snapshot(function () {
+      return { last: S.last, notify: S.notify === 'sending' ? 'ok' : S.notify,
+               pin: S.pin, pinQ: S.pinQ, draft: S.draft, redo: S.redo };
+    });
+  } catch (e) {}
   function boot(saved) {
     if (saved && saved.last) { S.last = saved.last; S.notify = saved.notify || ''; }
+    if (saved && str(saved.pin)) { S.pin = saved.pin; S.pinQ = saved.pinQ || null; }
+    if (saved && saved.draft && str(saved.draft.qid)) {
+      S.draft = { qid: saved.draft.qid, sel: Array.isArray(saved.draft.sel) ? saved.draft.sel : [], text: str(saved.draft.text) };
+    }
+    if (saved && str(saved.redo)) S.redo = saved.redo;
     Promise.all([window.claude.use('db'), window.claude.use('user')]).then(function (r) {
       var db = r[0], user = r[1];
       if (!db) {
