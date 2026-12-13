@@ -55,8 +55,8 @@ session:
   status: Phase 1 (スコープ確認中)
   html_link: ../../dist/eventstorming/eventstorming-20261213-1000.html
   goal: クリスマスケーキの予約システムを作る（入れ替える）ための業務モデルを整理する
-  note: '範囲: 予約の受付・変更・キャンセル／作る数の決定と製造／当日の受け渡し／取りに来なかった分・売れ残りの扱い。予約の窓口: 各店舗の店頭（紙の予約票など）と自社サイト・アプリ。受け取り: 予約した店舗の店頭でだけ受け取る（別の店舗での受け取り・配送はしない）。支払い: 予約するときに全額前払い。受け取り日時: 日付だけ選んでもらう（時間帯の枠はない）。予約の上限: 商品ごとにチェーン全体で上限がある（店頭とネットで同じ枠を取り合う）。予約の締切: 受け取り日によらず全員同じ日。キャンセル: 受け付ける。締切前のキャンセルなら上限に空きを戻す。返金: 一度「いつでも返金しない」と回答 → キャンセルを受け付けることを踏まえて聞き直し中。製造数: 締切後、予約数に当日売りの分を足して作る。取りに来なかった分: 当日売りに回す（いつ回すかは確認中）'
-  phase: '1'
+  note: '範囲: 予約の受付・変更・キャンセル／作る数の決定と製造／当日の受け渡し／取りに来なかった分・売れ残りの扱い。予約の窓口: 各店舗の店頭（紙の予約票など）と自社サイト・アプリ。受け取り: 予約した店舗の店頭でだけ受け取る（別の店舗での受け取り・配送はしない）。支払い: 予約するときに全額前払い。受け取り日時: 日付だけ選んでもらう（時間帯の枠はない）。予約の上限: 商品ごとにチェーン全体で上限がある（店頭とネットで同じ枠を取り合う）。予約の締切: 受け取り日によらず全員同じ日。変更: 予約の中身は変えられない（キャンセルして予約し直す）。キャンセル: 受け付ける。締切前なら全額返金して上限に空きを戻す。締切後は返金しない。製造数: 締切後、予約数＋当日売りの分。当日売りの分は昨年の実績から決まった割合で自動的に決まる。取りに来なかった分: 受け取り日の閉店後、翌日の店頭で当日売りに出す'
+  phase: '3'
 questions:
   - id: Q1
     topic: 予約の締切日は具体的に何月何日か（全員共通の 1 日）
@@ -65,4 +65,133 @@ questions:
   - id: Q2
     topic: キャンセルしたときの返金の扱い（締切前後で変わるか）
     why: 最初は「いつでも返金しない」と回答。キャンセルを受け付けて枠を戻すと決まったので、回答者から聞き直しの依頼があった
+    status: closed
+    note: '聞き直しの回答: 締切前なら全額返金、締切後は返金しない（2026-12-13）'
+    decision_id: D1
+  - id: Q3
+    topic: 受け取り日として選べる日付の範囲と、予約受付の開始日
+    why: 物語では日付を書いていない。選択肢の例（12/22〜25）は未確認
     status: open
+  - id: Q4
+    topic: 工房で作ったケーキを、受け取り日ごとに各店舗へ届けているか（前日にまとめて届けるのか）
+    why: 物語の仮置き。製造と店舗への配送の区切りがモデルの境目になるため
+    status: closed
+    note: '回答: 受け取り日ごとに、その日の朝届く（2026-12-13）。業務の事実なので決定は作らない'
+narratives:
+  - id: happy-path
+    title: 予約から受け取りまで
+    kind: happy
+    prose: "予約受付が始まると、チェーンの各店舗の店頭と自社サイト・アプリでクリスマスケーキの予約受付が始まる。お客さんは商品と個数、受け取る店舗、受け取り日（日付だけ。時間帯の枠はない）を選び、その場で代金を全額支払う。商品ごとにチェーン全体の予約上限があり、店頭の紙の予約票もネットの予約も同じ枠を使うので、上限に達した商品はどの窓口でも予約できなくなる。\n予約締切日（全員共通の 1 日）を過ぎると、予約数が確定する。工房は商品ごとの予約数に、昨年の実績から決まった割合の当日売りの分を足して製造数を決め、受け取り日ごとに製造して各店舗へ届ける。\n受け取り日、お客さんは予約した店舗の店頭に来て、予約を確かめてもらい、ケーキを受け取る。支払いは済んでいるので、その場のやり取りは受け渡しだけで終わる。\n当日売りの分は、予約なしで来たお客さんに店頭で販売する。\n\n"
+  - id: cancel-before-deadline
+    title: 締切前にキャンセル・予約し直す
+    kind: alt
+    prose: "予約したお客さんが、締切前に「やっぱりやめたい」と店頭かネットで申し出る。締切前なのでキャンセルを受け付け、代金を全額返金する。その分の予約枠はチェーン全体の上限に戻り、ほかのお客さんが予約できるようになる。\n受け取り日や商品を変えたいときも、予約の中身は変えられない。いったんキャンセルして（締切前なので全額返金）、あらためて予約し直してもらう。\n締切後に申し出があった場合もキャンセルは受け付けるが、返金はしない。製造数はすでに決まっているので、そのケーキはそのまま作られる。\n"
+  - id: no-show
+    title: 受け取り日に来なかった
+    kind: alt
+    prose: "受け取り日の閉店までに、予約したお客さんが店舗に来なかった。代金は前払いで受け取っており、返金はしない。取りに来なかったケーキは、翌日の店頭で当日売りとして販売する。\n"
+  - id: sold-out
+    title: 上限に達して予約できない
+    kind: alt
+    prose: "人気の商品が締切前にチェーン全体の上限に達した。店頭でもネットでもその商品は予約できなくなり、お客さんにはほかの商品をすすめる。締切前に誰かがキャンセルすると枠が戻り、また予約できるようになる。\n"
+contexts:
+  - label_ja: 予約受付
+    lang:
+      actors:
+        Customer: お客さん
+        StoreStaff: 店舗スタッフ
+      cmds:
+        CancelReservation: 予約をキャンセルする
+        PlaceReservation: ケーキを予約する
+      evts:
+        ReservationCancelled: 予約がキャンセルされた
+        ReservationPlaced: 予約された
+    name: reservation
+  - label_ja: 工房での製造
+    lang:
+      actors:
+        Baker: 工房スタッフ
+      cmds:
+        BakeCakes: ケーキを製造する
+        DeliverCakesToStore: 店舗へケーキを届ける
+      evts:
+        CakesBaked: ケーキが製造された
+        CakesDeliveredToStore: 店舗にケーキが届いた
+    name: production
+  - label_ja: 店頭での受け渡し・販売
+    lang:
+      actors:
+        StoreStaff: 店舗スタッフ
+      cmds:
+        HandOverReservedCake: 予約のケーキを引き渡す
+        MoveUncollectedCakeToWalkIn: 取りに来なかったケーキを当日売りに回す
+        SellWalkInCake: 当日売りのケーキを販売する
+      evts:
+        ReservedCakeHandedOver: 予約のケーキが引き渡された
+        UncollectedCakeMovedToWalkIn: 取りに来なかったケーキが当日売りに回された
+        WalkInCakeSold: 当日売りのケーキが売れた
+    name: store-sales
+scenarios:
+  - actor: Customer
+    cmd: PlaceReservation
+    ctx: reservation
+    evt: ReservationPlaced
+    name: お客さんがネットでケーキを予約する
+    pivotal: true
+  - actor: StoreStaff
+    cmd: PlaceReservation
+    ctx: reservation
+    evt: ReservationPlaced
+    name: 店舗スタッフが店頭で予約を受け付ける
+  - actor: Customer
+    cmd: CancelReservation
+    ctx: reservation
+    evt: ReservationCancelled
+    name: お客さんが予約をキャンセルする
+  - actor: Baker
+    cmd: BakeCakes
+    ctx: production
+    evt: CakesBaked
+    name: 工房スタッフがケーキを製造する
+    pivotal: true
+  - actor: Baker
+    cmd: DeliverCakesToStore
+    ctx: production
+    evt: CakesDeliveredToStore
+    name: 工房スタッフが店舗へケーキを届ける
+  - actor: StoreStaff
+    cmd: HandOverReservedCake
+    ctx: store-sales
+    evt: ReservedCakeHandedOver
+    name: 店舗スタッフが予約のケーキを引き渡す
+    pivotal: true
+  - actor: StoreStaff
+    cmd: SellWalkInCake
+    ctx: store-sales
+    evt: WalkInCakeSold
+    name: 店舗スタッフが当日売りのケーキを販売する
+  - actor: StoreStaff
+    cmd: MoveUncollectedCakeToWalkIn
+    ctx: store-sales
+    evt: UncollectedCakeMovedToWalkIn
+    name: 店舗スタッフが取りに来なかったケーキを当日売りに回す
+decisions:
+  - id: D1
+    topic: お客さん都合でキャンセルしたときの返金
+    chosen: refund-before-deadline
+    decided_by: user
+    options:
+      - name: refund-before-deadline
+        label: 締切前なら全額返金、締切後は返金しない
+        adopted: true
+        why: キャンセルを受け付けて締切前なら枠を戻すと決めたので、それに合わせて締切前は全額返す（回答者が聞き直しで選択）
+      - name: never-refund
+        label: いつでも返金しない
+        note: 最初の回答。キャンセルを受け付けることになり、聞き直しで置き換えた
+      - name: fee-after-deadline
+        label: 締切後はキャンセル料を引いて返金
+      - name: manager-judges
+        label: その都度、店長が判断する
+    affects:
+      - CancelReservation
+    note: '選び直し: いつでも返金しない → 締切前なら全額返金（2026-12-13）'
