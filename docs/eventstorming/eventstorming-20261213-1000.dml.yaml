@@ -77,6 +77,10 @@ questions:
     why: 物語の仮置き。製造と店舗への配送の区切りがモデルの境目になるため
     status: closed
     note: '回答: 受け取り日ごとに、その日の朝届く（2026-12-13）。業務の事実なので決定は作らない'
+  - id: Q5
+    topic: アプリを使わず店頭で予約したお客さんは、受け取りのとき何で予約を確かめるか
+    why: 確認手段がアプリの QR コードだけだと、店頭予約のお客さんが受け取れない
+    status: open
 narratives:
   - id: happy-path
     title: 予約から受け取りまで
@@ -126,10 +130,12 @@ contexts:
         HandOverReservedCake: 予約のケーキを引き渡す
         MoveUncollectedCakeToWalkIn: 取りに来なかったケーキを当日売りに回す
         SellWalkInCake: 当日売りのケーキを販売する
+        MarkDownLeftoverCake: 売れ残ったケーキを値下げする
       evts:
         ReservedCakeHandedOver: 予約のケーキが引き渡された
         UncollectedCakeMovedToWalkIn: 取りに来なかったケーキが当日売りに回された
         WalkInCakeSold: 当日売りのケーキが売れた
+        LeftoverCakeMarkedDown: 売れ残ったケーキが値下げされた
     name: store-sales
 scenarios:
   - actor: Customer
@@ -168,6 +174,9 @@ scenarios:
     evt: ReservedCakeHandedOver
     name: 店舗スタッフが予約のケーキを引き渡す
     pivotal: true
+    rules:
+      - rule: 予約はアプリの QR コードで確かめてから引き渡す
+        why: 受け取りに来た人が予約した本人（の代理）であることを確かめるため。回答者の選択
   - actor: StoreStaff
     cmd: SellWalkInCake
     ctx: store-sales
@@ -178,6 +187,14 @@ scenarios:
     ctx: store-sales
     evt: UncollectedCakeMovedToWalkIn
     name: 店舗スタッフが取りに来なかったケーキを当日売りに回す
+  - name: 店舗スタッフが売れ残ったケーキを値下げする
+    ctx: store-sales
+    actor: StoreStaff
+    cmd: MarkDownLeftoverCake
+    evt: LeftoverCakeMarkedDown
+    rules:
+      - rule: 当日売りで閉店までに売れ残ったケーキは、値下げして翌日も売る
+        why: 回答者の選択（売れ残りの扱い）
 decisions:
   - id: D1
     topic: お客さん都合でキャンセルしたときの返金
