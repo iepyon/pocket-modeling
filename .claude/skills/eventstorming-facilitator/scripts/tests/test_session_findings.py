@@ -498,6 +498,17 @@ class GrillPanelBrowserTest(unittest.TestCase):
         self.assertEqual(out["qAfter"], "二問目？")
         self.assertIn("反映が始まっていません", out["model"])
         self.assertIn("10 分前に届いた", out["model"])
+        # 表示中の質問は答えるまで固定し、書きかけを消さない（先頭への差し込み・文面の修正・列から外す）
+        self.assertEqual(out["pinQ"], "二問目？")
+        self.assertEqual(out["pinText"], "書きかけの補足")
+        self.assertEqual(out["pinPressed"], ["true", "false"])
+        self.assertEqual(out["editQ"], "二問目（直した）？")
+        self.assertEqual(out["editText"], "書きかけの補足")
+        self.assertEqual(out["removedQ"], "二問目（直した）？")
+        self.assertEqual((out["pinWritten"]["qid"], out["pinWritten"]["choices"], out["pinWritten"]["text"]),
+                         ("q-2", ["はい"], "書きかけの補足"))
+        self.assertEqual(out["afterPinQ"], "割り込みの質問？")
+        self.assertEqual(out["afterPinText"], "")
 
 
 if __name__ == "__main__":
