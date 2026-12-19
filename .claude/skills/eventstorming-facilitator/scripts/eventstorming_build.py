@@ -3514,7 +3514,7 @@ def strip_for_artifact(html: str) -> str:
     html = re.sub(r'[ \t]*<meta http-equiv="refresh"[^>]*>\s*\n', "", html)
     html = re.sub(r'[ \t]*<div class="reload-note">.*?</div>\s*\n', "", html)
     html = re.sub(
-        r"[ \t]*<!-- Mermaid:.*?-->\s*<script src=\"[^\"]*mermaid[^\"]*\"></script>\s*"
+        r"[ \t]*<!-- Mermaid:.*?-->\s*<script src=\"[^\"]*mermaid[^\"]*\"[^>]*></script>\s*"
         r"<script>.*?</script>\s*\n",
         "",
         html,

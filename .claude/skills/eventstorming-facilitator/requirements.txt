@@ -1,5 +1,6 @@
 # eventstorming-facilitator の Python 依存
 # インストール: pip install -r .claude/skills/eventstorming-facilitator/requirements.txt
-pyyaml
-jsonschema
-ruamel.yaml
+# メジャー版の上限を付け、互換の無い版や予期しない大きな更新を SessionStart で自動に入れない
+pyyaml>=6.0,<7
+jsonschema>=4.18,<5
+ruamel.yaml>=0.17,<0.20

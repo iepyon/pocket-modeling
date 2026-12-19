@@ -911,8 +911,12 @@
       code { overflow-wrap: anywhere; }
     }
   </style>
-  <!-- Mermaid: 状態遷移図のレンダリング（CDN 経由でブラウザ側で描画） -->
-  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <!-- Mermaid: 状態遷移図のレンダリング（CDN 経由でブラウザ側で描画）。
+       版を固定し SRI（integrity）で中身を検証する。CDN 側の差し替えや浮動版の更新で任意の JS が走らないように。
+       版を上げるときは npm pack mermaid@<版> の dist/mermaid.min.js から sha384 を計算し直す -->
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.8/dist/mermaid.min.js"
+          integrity="sha384-N3QqR/7q+xm3BGX+CBbNI8AUmRRqcsDzToy+0z1NLDI0QmTKW8zvwLvqulJgk3dP"
+          crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script>
     if (window.mermaid) {
       mermaid.initialize({
