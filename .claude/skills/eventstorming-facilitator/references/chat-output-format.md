@@ -14,7 +14,7 @@ Claude Code（CLI/PCアプリ/スマホアプリ）はインライン `<svg>` / 
 | モード | いつ | 内容 |
 |---|---|---|
 | **フェーズ内往復** | フェーズが完了していない、細かい質問・修正・確認 | Markdown のみ・短く |
-| **フェーズ完了** | フェーズの主要項目が確定 (ユーザー OK or 主要項目揃い) | Markdown + 構造化テーブル + DML 抜粋（`contexts` / `aggregates` / `scenarios` / `policies` の 4 リストから差分。`contexts[].lang` 追加識別子も含む） + HTMLパス案内 |
+| **フェーズ完了** | フェーズの主要項目が確定 (ユーザー OK or 主要項目揃い) | Markdown + 構造化テーブル + DML 抜粋（`contexts` / `aggregates` / `scenarios` / `policies` の 4 リストと `decisions` から差分。`contexts[].lang` 追加識別子も含む） + HTMLパス案内 |
 
 判定基準は §4。
 
@@ -35,7 +35,7 @@ Claude Code（CLI/PCアプリ/スマホアプリ）はインライン `<svg>` / 
 ### 未確認事項 (差分のみ)
 - Q{n}. <項目>: <確認したいこと>
 
-> 迷ったら `？` を送ってください
+{セッション初回のターンだけ: > 迷ったら `？` を送ってください}
 ```
 
 ルール:
@@ -46,7 +46,7 @@ Claude Code（CLI/PCアプリ/スマホアプリ）はインライン `<svg>` / 
   - **「もっとわかりやすく／噛み砕いて／？」と求められたら**抽象定義をやめて、比喩・対比・小さな表で再説明する（noteパターン例: `references/term-glossary.md` §噛み砕きパターン）
 - ホットスポット / 未確認事項は **新規・更新があったもののみ** を出す。変化なしならセクションごと省略
 - 本文末尾に問い 1 つで終わる (複数質問はしない)
-- 末尾の `?` シグナル案内は省略可 (毎ターン繰り返さなくていい。初回 + フェーズ完了時のみ)
+- 末尾の「迷ったら `？`」案内は、セッション初回とフェーズ完了時だけ出す。ほかの往復では出さない
 
 ---
 
@@ -72,7 +72,7 @@ Claude Code（CLI/PCアプリ/スマホアプリ）はインライン `<svg>` / 
 ### 追加された DML
 
 \`\`\`dml
-{該当フェーズで確定した contexts / aggregates / scenarios / policies のみ（YAML）。
+{該当フェーズで確定した contexts / aggregates / scenarios / policies と、記録した decisions のみ（YAML）。
 トップレベル `aggregates[]` には AGG メタ（name/ctx/purpose/states 等）、`contexts[].aggs` には AGG 名（PascalCase 文字列）の名簿}
 \`\`\`
 
@@ -115,7 +115,7 @@ Claude Code（CLI/PCアプリ/スマホアプリ）はインライン `<svg>` / 
 - 新規ラベル（`contexts[].lang` 追加分）は **新規追加分のみ**。既出の識別子は出さない
 - 表内の付箋ラベルは記号を付けず日本語ラベルそのままで書く。種別は表ヘッダーの絵文字＋カラム名で識別
 - 💡 ポイント解説：そのフェーズで**初出**した DDD／EventStorming 用語のみ（書き方・上限は §2 のルールと同じ）。なければセクションごと省略
-- 「この意思決定のポイント」は **フェーズ6完了時のみ** 出す。新規に追加された `decisions[]` エントリ全件について、`why`/`why_not` を **業務文脈で再現できる 1 文** に要約（DML 側にも同じ文を `options[].why`/`why_not` で保存）
+- 「この意思決定のポイント」は **フェーズ6完了時のみ** 出す。対象は、棚卸しで足した決定と理由を書き直した決定（ほかの決定は、記録したフェーズの完了時に DML 抜粋で見せる）。それぞれの `why`/`why_not` を **業務文脈で再現できる 1 文** に要約（DML 側にも同じ文を `options[].why`/`why_not` で保存）
 
 ### 構造化テーブルの書き方
 
@@ -143,7 +143,7 @@ assistant が自己判断する。
   - フェーズ4.5: LANGUAGE が記録され、レーン境界が明確
   - **フェーズ4.6: 全 AGG エントリの `aggregates[].purpose`（30字以上）が記入され、`background`/`constraints[]` の有無を判定**
   - フェーズ5: 全 AGG の不変条件・エラー、`brs` 分岐、**`aggregates[].attrs[]` / `aggregates[].events[].params[]` の確定**。各 `rules[].why`、各 `errs[].when` の記入率を確認
-  - **フェーズ6: 主要な設計判断が `decisions[]` に記録され、各 option に `why`/`why_not` が記述されている**
+  - **フェーズ6: `decisions[]` の棚卸しが済んでいる（記録漏れがない／`why`/`why_not` が業務の言葉で書かれている。理由が分からない `why_not` は省略可／決着した `questions[]` が closed になっている）**
   - フェーズ7: 因果チェック（quality-check.md §因果チェック）完了、残課題レビュー済
 
 ### 往復と判定するシグナル
@@ -164,6 +164,7 @@ assistant が自己判断する。
 | タイミング | 抜粋範囲 |
 |---|---|
 | フェーズ内往復 | 原則出さない。例外: SCENARIO 1つが大きく書き直されてユーザー確認が必要なときのみ末尾に 1 件 |
+| フェーズ2〜5の完了時（共通） | 下の各行に加えて、記録済みでまだ見せていない `decisions[]`（id/topic/chosen と、採用・不採用の理由を 1〜2 行） |
 | フェーズ1完了 | DML はまだ出さない (CONTEXT 名すら確定していない) |
 | フェーズ2完了 | `session` + `narratives[]`（id/kind/title。prose は全文を流さず要約 or 冒頭抜粋） |
 | フェーズ3完了 | 新規追加された scenario の `name` / `actor` / `evt` のみ (cmd/rules は未確定) |
@@ -171,7 +172,7 @@ assistant が自己判断する。
 | フェーズ4.5完了 | `lang` + `contexts` の追加分 |
 | **フェーズ4.6完了** | **トップレベル `aggregates[]` の新規エントリ（`name`/`ctx`/`purpose`/`background`/`constraints`/`states`）と `contexts[].aggs` 名簿の追加分のみ。加えて「### AGG 目的・背景・制約サマリ」テーブルで各 AGG の `purpose` 1 行と制約件数を 1 表で示す** |
 | フェーズ5完了 | 新規 rules/errs が追加された scenario 全文 + policies 要素 (新規分) + `aggregates[].transitions[]`/`attrs[]`/`events[].params[]` の追加分。`rules[].why`、`errs[].when` がある分は併記 |
-| **フェーズ6完了（意思決定ログ）** | **新規 `decisions[]` エントリ（id/topic/chosen/options[]）。各 option の `why`/`why_not` を 1〜2 行で簡潔に報告** |
+| **フェーズ6完了（意思決定ログの棚卸し）** | **棚卸しで足した、または理由を書き直した `decisions[]` エントリ（id/topic/chosen/options[]）。各 option の `why`/`why_not` を 1〜2 行で簡潔に報告** |
 | フェーズ7完了 | **新規分の抜粋のみ + HTML パスを案内**。DML 全文は別ファイル `<session>.dml.yaml` に保持、チャットには流さない |
 
 DML 抜粋は ` ```dml ` コードブロックで囲む。
@@ -189,7 +190,7 @@ DML 抜粋は ` ```dml ` コードブロックで囲む。
 | 4.5. BC 境界 | `dmlctl update --merge-yaml` で **`lang` 追加** |
 | 4.6. 目的・背景・制約 | `dmlctl add/update` で **`aggregates[]` に `purpose`/`background`/`constraints` 追加** |
 | 5. RULE-ERR + 属性・イベントペイロード | `dmlctl update` で **`scenarios[].rules`/`errs` + `aggregates[].attrs`/`events[].params` を追加** |
-| 6. 意思決定ログ | `dmlctl add` で **`decisions[]` 追加** |
+| 6. 意思決定ログ（棚卸し） | `dmlctl update` で **`decisions[]` の理由を書き直し、`questions[]` を closed に**。記録漏れがあれば `dmlctl add`（ふだんの記録は、フェーズを問わず決まった時に `add`） |
 | 7. 整合性チェック | DML 書き込みなしなら HTML 操作もなし。`dmlctl check --all` → 観点別 LLM 評価 |
 
 HTML は dmlctl 書き込みのたびに自動再生成されるが、**ブラウザの自動リロードは無い**（meta-refresh は出力されない）。外部ブラウザは必要に応じて手動リロード。
