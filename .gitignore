@@ -9,3 +9,6 @@ __pycache__/
 
 # macOS
 .DS_Store
+
+# quint verify（Apalache / TLC）の作業ディレクトリ
+_apalache-out/

@@ -1,0 +1,1014 @@
+# ⚠ This file is managed by dmlctl (.claude/skills/eventstorming-facilitator/scripts/dmlctl.py).
+# AI agents must use `dmlctl view/init/set/add/remove/update` and MUST NOT edit this file directly
+# (PreToolUse hook blocks direct Read/Edit/Write). Humans may edit outside Claude Code.
+
+# =============================================================================
+# DML テンプレート — 新規 EventStorming セッション
+# =============================================================================
+# `dmlctl init <file> --session-id=... --domain=...` がこのテンプレートから
+# session 入りの空 DML を生成する。以降は dmlctl set/add/update で育てる。
+#
+# 全フィールドは optional。空 YAML（{} のみ）でも valid（進行中セッション許容）。
+# HTML（dist/eventstorming/*.html）は本 YAML のみから自動生成される。
+#
+# 各フィールドの書き方の正典：
+#   - 型・必須・enum      → references/dml.schema.yaml（書く前に `dmlctl hint --path=<a.b.c>`）
+#   - 設計判断・モデリングルール → references/ddd-playbook.md（DDD 概念軸の正典）
+#   - 記入済みのフル例    → examples/sample.dml.yaml
+# =============================================================================
+#
+# トップレベルフィールド一覧（記入順の目安 = フェーズ進行順）：
+#
+#   session:      # セッションメタ（id / domain / phase / status / goal / started_at）
+#                 # phase の前進は `dmlctl advance` を使う（enum 検証つき）
+#
+#   narratives:   # 散文＋フロー起点。kind: happy は 1 本（400〜600 字）、
+#                 # kind: alt は複数可（100〜200 字）。entry 指定で §2 フロー図を駆動
+#
+#   domains:      # サブドメイン分類（subs[].type: CORE/SUPPORTING/GENERIC_SUBDOMAIN）
+#
+#   contexts:     # BC 宣言。name / description（散文）/ lang（英→日辞書：
+#                 # aggs/actors/cmds/evts/pols/qrys/vos）/ up / dn / aggs（AGG 名簿）
+#
+#   aggregates:   # AGG 詳細。name / ctx / purpose / background / constraints /
+#                 # states / transitions / attrs / events
+#                 # 生成 CMD は transitions に書かない（ddd-playbook §8「transitions[] の初期化規約」）
+#
+#   scenarios:    # CMD 実行ユースケース。name（日本語・アクター＋行為）/ ctx / actor /
+#                 # cmd / evt|brs / agg / rules / errs / next（フロー連鎖）
+#
+#   policies:     # EVENTUAL-TX 専用。trg（単一）or trgs（join/OR）/ cmd / evt /
+#                 # bulk（true なら qry 必須）/ within（遅延許容 SLA）
+#
+#   decisions:    # 意思決定ログ。topic / chosen / options[]（name/label/why/why_not）/ affects
+#
+#   questions:    # オープンクエスチョン（status: open|closed、closed は decision_id 必須）
+#   actions:      # 次のアクション（done フラグで進捗管理。`dmlctl action` で更新）
+#   queries:      # リードモデル候補（name / ctx / purpose / users / sources / formula)
+#
+# aggregates / policies / scenarios を足したら、所属 BC の contexts[].lang にも
+# 英→日ラベルを同時登録する（漏れは language_coverage チェックが検出）。
+# =============================================================================
+session:
+  id: eventstorming-20261204-1500
+  domain: 市立図書館の貸出・予約・延滞
+  status: Phase 7 完了（整合性チェック・確定版）
+  started_at: '2026-12-04T15:00:00+09:00'
+  html_link: ../../dist/eventstorming/eventstorming-20261204-1500.html
+  goal: 窓口の運用ルール（予約の順番・取り置き期限の数え方と扱い）を整理して職員の間でそろえる。図書館システムはパッケージ製品で自館では直せないため、運用側で解く。新任職員への説明にも使う。システム更新の要望は副次。督促・相互貸借は次点
+  phase: '7'
+questions:
+  - id: Q1
+    topic: 取り置き期限「連絡から7日」の数え方（連絡当日を含むか・休館日を数えるか・連絡手段で起点が変わるか）
+    why: 職員によって数え方が違い、期限切れの判断が揺れているため
+    status: closed
+    note: 'T4 の回答: 開館日で数える職員と暦の日で数える職員がいて、朝の見回りで「まだ大丈夫」「もう切れてる」と判断が割れる'
+    decision_id: D3
+  - id: Q2
+    topic: 取り置きのお知らせメールを図書館システムがいつ送っているか（確保の瞬間か・夜間の一括か）
+    why: 期限の起点「連絡した日」がメールの利用者と電話の利用者でずれる可能性があるため
+    status: open
+  - id: Q3
+    topic: 期限切れや取り消しのとき、図書館システム（パッケージ）が予約をどう扱っているか（自動で取り消すか・順番に残るか）
+    why: D2 の運用ルールがシステムの動きと食い違わないか確かめるため
+    status: open
+  - id: Q4
+    topic: 期限切れで次の人に回した直後に前の人から「今から取りに行く」と連絡が来たとき、どちらに渡すかの統一ルール
+    why: 現状は職員によって対応がまちまちで、後から次の人に謝ることになり揉めている
+    status: closed
+    decision_id: D5
+  - id: Q5
+    topic: 予約と取り消しがどの経路（窓口・ネット・電話）から来るかの割合
+    why: 取り置き中の取り消しが棚の本に伝わらない問題の対策を、どの経路に置くかを決めるため
+    status: open
+  - id: Q6
+    topic: 電話がつながらない利用者の「連絡済み」の決まり（留守電に入れたら連絡済みか・何回かけるか）と、そのときの期限の起点
+    why: 期限の起点（D4）と遅れの受け取りの線引き（D5）の両方がこれで決まるため
+    status: open
+    note: '[館内相談] 「連絡済み」の基本は D7（メールは送信時点・電話は本人に伝わった時点）で決定。つながらない場合は本人だけでは決められず館内で相談する。相談で使える質問文: 「電話がつながらない方は、留守電に入れた日を連絡した日として 7 開館日を数えてよいですか？（はい／いいえ）」'
+  - id: Q7
+    topic: 図書館システムに「取り消された取り置き」や「取り置き中一覧」を出す画面・帳票があるか
+    why: 朝の突き合わせ（D6）の手段が変わるため
+    status: open
+  - id: Q8
+    topic: 相互貸借で届いた本の受取期限の起点を、本が届いた日にするか県のシステムの到着連絡が来た日にするか（連絡は 1〜2 日遅れることがある）
+    why: 自館の取り置きの数え方（D3/D4）をそのまま当てはめてよいか本人も分からないため
+    status: open
+  - id: Q9
+    topic: 相互貸借で借りた本に、頼んだ本人以外の予約が付くことがあるか
+    why: 付くなら取り置きの順番の仕組みに相互貸借の本も入る
+    status: open
+  - id: Q10
+    topic: 他館への返送期限と自館の受取期限の関係（受取期限が返送期限を越えないようにする決まりがあるか）
+    why: 返送期限は他館の決まりで自館では決められない
+    status: open
+  - id: Q11
+    topic: 予約の取り消しが、取り置き棚に本を置く前（確保した直後）に届いたとき、本をどうするか
+    why: モデル検査（2026-12-04 の liveness の修正後）の反例。棚に置く前なので「取り消しで棚から下ろす」が空振りし、そのあと棚に置かれた本が誰のものでもないまま残る
+    status: closed
+    decision_id: D8
+    note: D8（AI のおまかせ判断）で仮に閉じた。図書館の確認待ち。棚に置く直前に予約が取り置きのままか確かめ、取り消されていたら置かない
+  - id: Q12
+    topic: 期限切れの後に受け取りを認めた（D5）とき、新しい受取期限を付けるか。期限切れで棚から下ろす作業と、受け取りを認める判断が同時に起きたらどちらを優先するか
+    why: モデル検査の反例。受け取りを認めても期限のタイマーが仕掛け直されず、並行して期限切れの下ろし作業が本を下ろすと、予約は「連絡済み」のまま期限も本も無くなる（独立した意味チェック saga-completeness の指摘 1・2 と同じ）
+    status: closed
+    decision_id: D9
+    note: D9（新しい期限は申し出の翌開館日の閉館まで）と D10（下ろす前に認めたら下ろさない）で AI が仮に閉じた。図書館の確認待ち
+decisions:
+  - id: D1
+    topic: 整理した結果の使い道（モデリングの主目的）
+    chosen: align-desk-rules
+    decided_by: user
+    affects:
+      - session.goal
+    options:
+      - name: align-desk-rules
+        label: 窓口の運用ルールを見直して職員の間でそろえる
+        adopted: true
+        why: 図書館システムはパッケージ製品で自館では直せず、すぐ変えられるのは運用のほう。特に取り置き期限の数え方が職員ごとにばらばら
+      - name: system-requirements
+        label: システム入れ替え・改修の要望にまとめる
+        why_not: 次の更新時期が分からないので今回はついで扱い
+      - name: onboarding-material
+        label: 新任職員への説明・引き継ぎ
+        why_not: 主目的ではないが、まとめたものを副次的に使う
+  - id: D2
+    topic: 取り置き期限が切れた人の予約をどう扱うか
+    chosen: cancel-on-expiry
+    decided_by: user
+    affects:
+      - narratives.alt-expired
+    note: T10 で本人が確認（「最後尾に並び直すと文句を言う方もいるが、200 人待ちの本ではそうしないと不公平。窓口で説明できるようにする」）。システム（パッケージ）が実際にどう扱っているかは未確認（Q3）
+    options:
+      - adopted: true
+        label: 期限切れで予約を取り消す（並び直しは新しい予約として最後尾から）
+        name: cancel-on-expiry
+        note: 'AI の補足: 同じ人が何度も先頭に来て他の人の待ちが延びるのを防ぐ。取り消しなら職員の判断が要らずそろえやすい'
+        why: 200 人待ちの本では、期限切れの人を順番に戻すと不公平になる（本人の判断。T10）
+      - label: 予約を残して順番の最後に戻す
+        name: requeue-to-tail
+      - label: 予約を残して次の確保でもう一度先頭にする
+        name: keep-position
+  - id: D3
+    topic: 取り置き期限 7 日の数え方
+    chosen: open-days
+    decided_by: user
+    affects:
+      - narratives.happy
+      - narratives.alt-expired
+    options:
+      - name: open-days
+        label: 開館日だけ数える
+        adopted: true
+        why: 休館日をはさむと実際に取りに来られる日が減り、利用者からの苦情はいつもそこに集中しているため
+      - name: calendar-days
+        label: 暦の日で数える（休館日も 1 日）
+  - id: D4
+    topic: 取り置き期限の起点（何日目から数えるか）とメール・電話の扱い
+    chosen: next-open-day-is-day1
+    decided_by: user
+    affects:
+      - narratives.happy
+    note: T10 で本人が確認（夕方に連絡すると 1 日損をするとよく言われていた）。電話がつながらなかったときの起点は未決（Q6）
+    options:
+      - adopted: true
+        label: 連絡した日の翌開館日を 1 日目とする（メール・電話共通）
+        name: next-open-day-is-day1
+        note: 'AI の補足: 「連絡した日は数えない」と一言で説明できる'
+        why: 夕方に連絡すると 1 日損をするとよく言われていたため（本人の判断。T10）
+      - label: 連絡した日を 1 日目とする
+        name: notify-day-is-day1
+  - id: D5
+    topic: 期限切れの後に前の利用者から「今から取りに行く」と連絡が来たときの扱い
+    chosen: honor-until-next-notified
+    decided_by: user
+    affects:
+      - narratives.alt-expired
+    note: 「連絡済み」の基準は D7 で決定。電話がつながらない場合だけ未決（Q6）。下ろす作業との前後は D10、認めたときの新しい期限は D9
+    options:
+      - name: honor-until-next-notified
+        label: 次の人にまだ連絡していなければ前の人に渡し、連絡済みなら断る
+        adopted: true
+        why: 線引きがはっきりしていて職員が利用者に説明しやすい
+      - name: never-after-expiry
+        label: 次の人に回した時点で前の人には渡さない
+      - name: keep-until-closing
+        label: 期限の日の閉館まで前の人の分として残し、次の人へ回すのは翌朝
+  - id: D6
+    topic: 取り置き中に取り消された本に早く気づくための運用
+    chosen: pull-at-desk-and-morning-reconcile
+    decided_by: user
+    affects:
+      - policies.PullHeldItemOnCancel
+      - queries.HoldShelfReconciliationList
+      - narratives.alt-self-cancel
+    note: システムに「取り消された取り置き」が分かる画面・帳票があるかは未確認（Q7）。あれば朝の突き合わせの手段を差し替える
+    options:
+      - name: pull-at-desk-and-morning-reconcile
+        label: 窓口・電話で取り消しを受けた職員がその場で下ろし、ネットからの取り消しは朝の見回りで一覧と棚を突き合わせる
+        adopted: true
+        why: 窓口・電話の取り消しはその場で下ろすのがいちばん早い。ネットからの取り消しは職員が気づけないので、朝の突き合わせしか手がない
+      - name: pull-at-desk-only
+        label: 取り消しを受けた職員がその場で下ろすだけ
+        why_not: ネットからの取り消しに気づけない
+      - name: rely-on-system-screen
+        label: システムの「取り消された取り置き」の画面・帳票に頼る
+        why_not: その画面があるかどうか分からない（Q7）
+  - id: D7
+    topic: 「連絡済み」とみなす時点（期限の起点 D4 と、遅れの受け取りの線引き D5 に効く）
+    chosen: mail-sent-or-phone-reached
+    decided_by: user
+    affects:
+      - decisions.D4
+      - decisions.D5
+      - scenarios.職員が取り置きを利用者に連絡する
+    note: 電話がつながらないとき（留守電で連絡済みにするか、何回かけるか）の決まりは館内で相談する（Q6 は open のまま）
+    options:
+      - adopted: true
+        label: メールは送った時点、電話は本人に伝わった時点
+        name: mail-sent-or-phone-reached
+        why: 本人に伝わった時点を基準にするのが基本だと考えるため
+      - label: メールも電話も職員が連絡の操作をした時点（電話がつながらなくてもかけた時点）
+        name: staff-operation-time
+      - label: 電話がつながらないときの決まりを別に作る
+        name: separate-unreachable-rule
+        note: 保留（Q6 で館内相談）。決まれば採用案に足す
+  - affects:
+      - Copy
+      - policies.ShelveHeldItemOnHoldPlaced
+      - questions.Q11
+    chosen: shelve-only-if-hold-alive
+    decided_by: ai-default
+    id: D8
+    note: AI のおまかせ判断（モデル検査の反例への対応）。図書館に確認してもらう。窓口では確保と棚に置くのが一つの作業なので、主に起きるのは確保の直後にネットから取り消された場合
+    options:
+      - adopted: true
+        label: 棚に置く直前に予約が取り置きのままか確かめ、取り消し・期限切れなら置かずに次の予約者へ回す
+        name: shelve-only-if-hold-alive
+        why: 置いてから下ろすより手間が少なく、誰のものでもない本が棚に残らない。置く作業をする職員がその場で確かめられる
+      - label: 置いたあとに取り消し済みと分かったら下ろす自動処理を足す
+        name: pull-after-shelving
+        why_not: 一度置いてまた下ろす二度手間になる。下ろす担い手が決まらないと棚に残る
+      - label: 朝の突き合わせ（D6）に任せる
+        name: morning-reconcile-only
+        why_not: 窓口の目の前で起きたことでも翌朝まで棚に残り、次の予約者に回るのが遅れる
+    topic: 取り置き棚に置く前に予約が取り消された・期限切れになったときの本の扱い（Q11）
+  - affects:
+      - Reservation
+      - policies.ExpireLatePickupOnDeadline
+      - scenarios.職員が期限切れ後の受け取りの申し出に対応する
+      - questions.Q12
+    chosen: next-open-day-close
+    decided_by: ai-default
+    id: D9
+    note: 'AI のおまかせ判断（モデル検査の反例への対応）。図書館に確認してもらう。日数は AI の仮置き（timer.decided_by: ai-assumed）'
+    options:
+      - adopted: true
+        label: 申し出を受けた日の翌開館日の閉館まで
+        name: next-open-day-close
+        why: 「今から取りに行く」という申し出なので短くてよい。夕方の電話でも翌日に来られる。期限の無い取り置きを作らない
+      - label: 新しく 7 開館日を数え直す
+        name: fresh-seven-open-days
+        why_not: 期限を守らなかった人がもう一度まるごと 7 日を得て、次の予約者の待ちが延びる
+      - label: 申し出の日の閉館まで
+        name: same-day-close
+        why_not: 閉館間際の電話だと来られず、すぐまた期限切れになって揉める
+    topic: 期限切れの後に受け取りを認めた（D5）ときの新しい受取期限（Q12）
+  - affects:
+      - Copy
+      - policies.PullHeldItemOnExpiry
+      - scenarios.職員が取り置き棚から本を下ろす
+      - questions.Q12
+    chosen: accept-wins-before-pull
+    decided_by: ai-default
+    id: D10
+    note: AI のおまかせ判断（モデル検査の反例への対応）。図書館に確認してもらう。D5 の「次の人にまだ連絡していなければ渡す」を、本がまだ棚にあるかで判断する
+    options:
+      - adopted: true
+        label: 下ろす前に受け取りを認めていたら下ろさない。下ろした後なら断る
+        name: accept-wins-before-pull
+        why: 先に起きたほうに従うので職員が説明しやすい。認めた予約に本が無い状態が起きない
+      - label: 見回りで期限切れにした本は、受け取りを認めた後でも下ろす
+        name: pull-always
+        why_not: 認めたのに本が無く、予約が連絡済みのまま期限も無く残る（Q12 の反例）
+    topic: 期限切れで棚から下ろす作業と、遅れの受け取りを認める判断が前後したときの優先（Q12）
+  - affects:
+      - Reservation
+      - scenarios.職員が期限切れ後の受け取りの申し出に対応する
+    chosen: cancel-on-decline
+    decided_by: ai-default
+    id: D11
+    note: D2（期限切れの予約は取り消す）を状態の遷移に合わせた。申し出が来ないままの期限切れは EXPIRED に残る（D5 の申し出を受けうる状態）
+    options:
+      - adopted: true
+        label: 断った時点で予約を取り消し（CANCELLED）にする
+        name: cancel-on-decline
+        why: D2 と状態の定義が一致し、断った予約が受け取りに戻る道が残らない
+      - label: 期限切れ（EXPIRED）のまま残す
+        name: stay-expired
+        why_not: D2 の「取り消す」と状態が食い違い、意味チェックで指摘された
+    topic: 遅れの受け取りを断った期限切れの予約の終わり方
+  - affects:
+      - contexts.reservation
+      - contexts.circulation
+    chosen: reservation-upstream
+    decided_by: ai-default
+    id: D12
+    note: 両方向に出来事が流れる（取り置き・取り消し → 棚、返却・貸出 → 予約）。playbook §9 に従い 1 本の上流・下流にして、逆向きは note に書いた
+    options:
+      - adopted: true
+        label: 予約を上流、貸出・返却を下流（Customer-Supplier）
+        name: reservation-upstream
+        why: 棚に置く・下ろすは予約の状態（生きている取り置きか）で決まり、今回のコアは予約の決まり。本の置き場所はそれに従う
+      - label: 対等に合わせ合う（Partnership）
+        name: partnership
+        why_not: 同じ窓口の職員が両方を担い、計画を共にする 2 チームの関係ではない
+      - label: 貸出・返却を上流にする
+        name: circulation-upstream
+        why_not: 返却・貸出はパッケージの処理だが、合わせる側（運用ルールの主）は予約の側
+    topic: 予約・取り置き（reservation）と貸出・返却（circulation）のどちらを上流にするか
+narratives:
+  - id: happy
+    kind: happy
+    title: ハッピーパス — 返却された本が予約順の先頭の人に取り置かれ、受け取られるまで
+    prose: "人気の本には、多いときで 1 冊に 200 件ほどの予約が付いている。\n別の利用者がその本をカウンターに返却し、職員が返却処理でシステムに通すと、予約が付いていれば画面に「確保」と表示される。\nその場の職員が、予約順でいちばん先の利用者の取り置きにし、名前を書いた紙を本に挟んで、カウンター裏の取り置き棚に置く（窓口ではここまでが 1 つの作業）。\n次に、取り置きができたことを本人へ連絡する。メールを登録している利用者には図書館システムからメールが出る（出るタイミングは未確認 [?] Q2）。メールを登録していない利用者には、職員が手で電話をかける。\nメールは送った時点、電話は本人に伝わった時点を「連絡済み」とする（D7。つながらないときの決まりは館内で相談中 [?] Q6）。\n取り置きの期限は 7 開館日で、連絡した日の翌開館日を 1 日目として数える（D3・D4。休館日は数えない）。\n利用者が期限内に受け取りに来たら、職員は利用者カードで本人を確認し、取り置き棚から本を出して、通常の貸出処理をする。これで、この予約は終わる。\n"
+    entry: 利用者が本を予約する
+  - id: alt-expired
+    kind: alt
+    title: 代替シナリオ — 取り置き期限切れで次の予約者へ回す
+    prose: "朝の開館前に担当職員が取り置き棚を見回り、7 開館日（連絡した日の翌開館日が 1 日目）を過ぎた本を期限切れにする（D3・D4）。取り置き棚の突き合わせ一覧を使う。\n期限切れの本を棚から下ろしてもう一度システムに通すと、次の予約者の取り置きになる。新しい紙を挟んで棚に戻し、その人にメールか電話で連絡する。\n期限切れになった人の予約は取り消し、借りたい場合は新しい予約として最後尾に並び直す（D2。システムの実際の扱いは未確認 [?] Q3）。\n"
+    entry: 職員が取り置きを利用者に連絡する
+  - id: alt-self-cancel
+    kind: alt
+    title: 代替シナリオ — 取り置き中に本人が予約を取り消す
+    prose: "取り置き中の利用者が自分で予約を取り消す（窓口・電話・ネットのどの経路が多いかは未確認 [?] Q5）。\n窓口・電話で取り消しを受けた職員は、その場で本を取り置き棚から下ろす。ネットからの取り消しは翌開館日の朝の見回りで一覧と棚を突き合わせて下ろす（D6）。\n確保した直後、棚に置く前に取り消しが届いていたら、本は棚に置かない（D8）。\n下ろした本をシステムに通し直すと次の予約者の「確保」になる（システムの実際の扱いは未確認 [?] Q3）。\n"
+    entry: 利用者が予約を取り消す
+  - id: alt-late-pickup
+    kind: alt
+    title: 代替シナリオ — 期限切れの後に前の利用者が「今から取りに行く」と申し出る
+    entry: 職員が取り置きを利用者に連絡する
+    via:
+      職員が期限切れ後の受け取りの申し出に対応する: LatePickupDeclined
+    prose: "取り置きの期限が切れ、朝の見回りで期限切れにした後に、前の利用者から「今から取りに行く」と電話が来る。\n次の予約者にまだ連絡していなければ（本がまだ棚にあれば）前の利用者に渡し、申し出の翌開館日の閉館までを新しい期限にする（D5・D9）。棚から下ろす前に認めたら、その本は下ろさない（D10）。\n連絡済み（もう棚から下ろした）ならお断りし、予約は取り消しとして終わる（D11）。\nいまは職員によって対応がまちまちで、渡してしまった後で次の予約者に謝ることになり揉めている。\n"
+  - id: alt-ill
+    kind: alt
+    title: 代替シナリオ — 他館から取り寄せた本を受取待ちにする（相互貸借）
+    entry: 県の相互貸借システムが他館からの到着を連絡する
+    prose: "頼んだ本人のために他館から本を借りる。届いたら取り置きと同じ棚に置いて本人に連絡する（相互貸借の画面では「受取待ち」）。\n到着の連絡は県のシステムから来るが 1〜2 日遅れることがあり、本が先に着いていることがある。\n他館への返送期限は他館の決まりで自館では決められない。受取期限の起点をどちらに合わせるかは未決 [?] Q8（返送期限との関係は Q10）。\n"
+contexts:
+  - name: reservation
+    label_ja: 予約・取り置き
+    lang:
+      actors:
+        Patron: 利用者
+        Staff: 職員
+      cmds:
+        PlaceReservation: 予約する
+        CancelReservation: 予約を取り消す
+        PlaceHold: 取り置きにする
+        NotifyHold: 取り置きを連絡する
+        ExpireHold: 取り置きを期限切れにする
+        FulfillReservation: 予約を完了する
+        HandleLatePickupRequest: 期限切れ後の受け取りの申し出に対応する
+      evts:
+        ReservationPlaced: 予約が受け付けられた
+        ReservationCancelled: 予約が取り消された
+        HoldPlaced: 取り置きになった
+        HoldNotified: 取り置きが連絡された
+        HoldExpired: 取り置きの期限が切れた
+        ReservationFulfilled: 予約が完了した
+        LatePickupAccepted: 期限切れ後の受け取りを認めた
+        LatePickupDeclined: 期限切れ後の受け取りを断った
+      pols:
+        SendHoldNoticeMail: 取り置きのお知らせメールを送る
+        FulfillReservationOnCheckout: 取り置き本の貸出で予約を完了する
+        ExpireHoldOnDeadline: 期限が来たら取り置きを期限切れにする
+        ExpireLatePickupOnDeadline: 遅れの受け取りの期限が来たら期限切れにする
+      aggs:
+        Reservation: 予約
+      states:
+        WAITING: 順番待ち
+        ON_HOLD: 取り置き（連絡前）
+        NOTIFIED: 取り置き（連絡済み）
+        FULFILLED: 受け取り済み
+        EXPIRED: 期限切れ
+        CANCELLED: 取り消し
+      qrys:
+        HoldShelfReconciliationList: 取り置き棚の突き合わせ一覧
+    up: []
+    dn:
+      - ctx: circulation
+        note: 取り置き・取り消し・期限切れの出来事を渡し、本を棚に置く・下ろす（D12）。逆向きに返却・貸出の出来事を受けて取り置き・予約完了を進める
+        rel: Customer-Supplier
+    sub: hold-management
+    aggs:
+      - Reservation
+    description: "予約の順番と取り置きの期限を扱う。**今回のコア**（職員の間で数え方・判断をそろえたい中心）。\n\n- 含むシナリオ: 予約・取り置き・連絡・期限切れ・期限切れ後の申し出・取り消し\n- 目的: 1 冊に 200 件付く予約でも、取り置きが滞らず次の人に回るようにする\n- 制約: 図書館システムはパッケージ製品で直せない。ルールは運用でそろえる（期限は 7 開館日・翌開館日が 1 日目）\n"
+  - name: circulation
+    label_ja: 貸出・返却
+    lang:
+      actors:
+        Patron: 利用者
+        Staff: 職員
+      cmds:
+        CheckInItem: 返却を受け付ける
+        CheckOutItem: 貸し出す
+        PullHeldItem: 取り置き棚から本を下ろす
+        ShelveHeldItem: 取り置き棚に置く
+      evts:
+        ItemReturned: 本が返却された
+        ItemCheckedOut: 本が貸し出された
+        HeldItemPulled: 取り置き棚から本が下ろされた
+        HeldItemShelved: 取り置き棚に置かれた
+      aggs:
+        Copy: 資料（1 冊の本）
+      states:
+        ON_LOAN: 貸出中
+        CHECKED_IN: 返却済み（行き先待ち）
+        ON_HOLD_SHELF: 取り置き棚にある
+      pols:
+        ShelveHeldItemOnHoldPlaced: 取り置きになったら棚に置く
+        PullHeldItemOnCancel: 取り置き中に取り消されたら棚から下ろす
+        PullHeldItemOnExpiry: 期限切れになったら棚から下ろす
+    up:
+      - ctx: reservation
+        note: 取り置き・取り消し・期限切れの出来事を受けて本を棚に置く・下ろす。返却・貸出の出来事は予約側へ渡す（逆向きの流れ。D12）
+        rel: Customer-Supplier
+    dn: []
+    sub: circulation-desk
+    aggs:
+      - Copy
+    description: "返却・貸出と、1 冊の現物の本の置き場所（貸出中・返却済み・取り置き棚）を扱う。\n\n- 含むシナリオ: 返却の受付・取り置き本の貸出・取り置き棚から下ろす\n- 境界の理由: 予約は「本（タイトル）」に付き、棚に置くのは「1 冊の現物」。取り消しが棚の本に伝わらない問題は、この 2 つがずれることで起きる\n"
+  - name: interlibrary-loan
+    label_ja: 相互貸借
+    lang:
+      actors:
+        Staff: 職員
+      cmds:
+        ShelveIllItemForPickup: 届いた本を受取待ちの棚に置く
+        NotifyIllPickup: 受取待ちを連絡する
+      evts:
+        IllItemShelvedForPickup: 相互貸借の本が受取待ちになった
+        IllPickupNotified: 受取待ちが連絡された
+    note: 相互貸借の画面では「受取待ち」と呼ぶ。自館の「取り置き」と同じ棚・同じ連絡だが、他館への返送期限が別に付く
+    up:
+      - ctx: prefectural-ill-system
+        rel: ACL
+        note: 県のシステムの「到着連絡」を自館の「受取待ち」に読み替える。連絡の遅れを吸収する
+    dn: []
+    sub: interlibrary-loan
+    description: 他館から取り寄せた本を、頼んだ本人のために受け取り待ちにする。県の相互貸借システムの到着連絡を自館の「受取待ち」に読み替える。他館への返送期限は他館の決まりで自館では決められない。受取期限の起点は未決（Q8・Q10）。集約は確認待ちのため未定義
+  - name: prefectural-ill-system
+    label_ja: 県の相互貸借システム
+    external: true
+    description: 他館との相互貸借の到着連絡を出す県のシステム。自館では変えられない。到着の連絡は本の到着より 1〜2 日遅れることがある
+    lang:
+      actors:
+        PrefecturalIllSystem: 県の相互貸借システム
+      cmds:
+        SendArrivalNotice: 到着を連絡する
+      evts:
+        IllArrivalNoticed: 他館からの到着の連絡が届いた
+    dn:
+      - ctx: interlibrary-loan
+        rel: ACL
+    up: []
+scenarios:
+  - name: 利用者が本を予約する
+    ctx: reservation
+    actor: Patron
+    cmd: PlaceReservation
+    evt: ReservationPlaced
+    next: 職員が返却された本を受け付ける
+    agg: Reservation
+    rules:
+      - rule: A patron may hold at most 10 active reservations
+        why: 1 人 10 冊までの決まり
+    errs:
+      - cond: 有効な予約が 10 冊に達している
+        err: ReservationLimitReached
+        when: 予約の受付時
+      - cond: 延滞中の本がある
+        err: PatronHasOverdueItems
+        when: 予約の受付時（延滞中の人は受け付けない）
+  - name: 職員が返却された本を受け付ける
+    ctx: circulation
+    actor: Staff
+    cmd: CheckInItem
+    evt: ItemReturned
+    next: 職員が返却本を予約順の先頭の利用者の取り置きにする
+    agg: Copy
+  - name: 職員が返却本を予約順の先頭の利用者の取り置きにする
+    ctx: reservation
+    actor: Staff
+    cmd: PlaceHold
+    evt: HoldPlaced
+    pivotal: true
+    note: 窓口ではシステムに通して「確保」と出たら、紙を挟んで取り置き棚に置くまでが 1 つの作業。言い方は「取り置き」
+    next: 職員が取り置きを利用者に連絡する
+    agg: Reservation
+    requires:
+      - agg: Copy
+        in:
+          - CHECKED_IN
+    rules:
+      - rule: Place the hold for the earliest waiting reservation of the title
+        why: 予約順を飛ばさない
+  - name: 職員が取り置きを利用者に連絡する
+    ctx: reservation
+    actor: Staff
+    cmd: NotifyHold
+    evt: HoldNotified
+    note: メール登録者にはシステムがメールを送る（タイミング未確認 Q2）。登録の無い人には職員が電話
+    next:
+      happy: 職員が取り置きの本を利用者に貸し出す
+      alt-expired: 職員が朝の見回りで取り置きを期限切れにする
+      alt-late-pickup: 職員が朝の見回りで取り置きを期限切れにする
+    agg: Reservation
+    rules:
+      - rule: The pickup deadline is the 7th open day counting from the open day after notification
+        why: D3・D4。職員ごとの数え方の揺れをなくす
+  - name: 職員が取り置きの本を利用者に貸し出す
+    ctx: circulation
+    actor: Staff
+    cmd: CheckOutItem
+    evt: ItemCheckedOut
+    pivotal: true
+    agg: Copy
+    requires:
+      - agg: Reservation
+        in:
+          - NOTIFIED
+    errs:
+      - cond: 取り置きの期限が切れている
+        err: HoldExpiredAtPickup
+        when: 受け取りの窓口で（期限切れ後の申し出は別の手順で扱う）
+  - name: 職員が朝の見回りで取り置きを期限切れにする
+    ctx: reservation
+    actor: Staff
+    cmd: ExpireHold
+    evt: HoldExpired
+    pivotal: true
+    next:
+      alt-expired: 職員が取り置き棚から本を下ろす
+      alt-late-pickup: 職員が期限切れ後の受け取りの申し出に対応する
+    agg: Reservation
+    rules:
+      - rule: Expire a hold only after its pickup deadline has passed (the 7th open day, or the late-pickup deadline when a late pickup was accepted)
+        why: D3・D4・D9。開館日で数え、連絡した日は数えない。遅れの受け取りを認めた予約は申し出の翌開館日の閉館まで
+  - name: 利用者が予約を取り消す
+    ctx: reservation
+    actor: Patron
+    cmd: CancelReservation
+    evt: ReservationCancelled
+    note: 取り置き中に取り消されても棚の本には伝わらず、朝の見回りまで残る（困りごと）。順番待ちのままの取り消しでは棚に本が無いので下ろさない（PullHeldItemOnCancel の requires・rules）。棚に置く前の取り消しは置かない（D8）
+    next: 職員が取り置き棚から本を下ろす
+    agg: Reservation
+  - name: 職員が取り置き棚から本を下ろす
+    ctx: circulation
+    actor: Staff
+    cmd: PullHeldItem
+    evt: HeldItemPulled
+    note: 下ろした本はもう一度システムに通すと、次の予約者の取り置きになる。待っている予約が無いときは一般の書架に戻す（モデル外）
+    agg: Copy
+    next: 職員が返却本を予約順の先頭の利用者の取り置きにする
+    requires:
+      - agg: Reservation
+        in:
+          - CANCELLED
+          - EXPIRED
+    rules:
+      - rule: Pull only items whose hold has been cancelled or has expired (and no late pickup was accepted)
+        why: D6・D10。生きている取り置きの本を下ろすと、連絡済みの予約に本が無くなる
+  - name: 職員が期限切れ後の受け取りの申し出に対応する
+    ctx: reservation
+    actor: Staff
+    cmd: HandleLatePickupRequest
+    brs:
+      - cond: 次の予約者にまだ連絡していない（本がまだ取り置き棚にある）
+        evt: LatePickupAccepted
+        next: 職員が取り置きの本を利用者に貸し出す
+        note: 1 インスタンスの抽象では「次の予約者に未連絡」を「本がまだ棚にある」で近似している。新しい期限は申し出の翌開館日の閉館まで（D9）
+        requires:
+          - agg: Copy
+            in:
+              - ON_HOLD_SHELF
+        to: NOTIFIED
+      - cond: 次の予約者に連絡済み（本はもう棚から下ろした）
+        evt: LatePickupDeclined
+        note: D2・D11。断った時点で期限切れの予約は取り消しとして終わる。借りたいなら新しい予約として最後尾から
+        requires:
+          - agg: Copy
+            in:
+              - CHECKED_IN
+              - ON_LOAN
+        terminal: alt-late-pickup
+        to: CANCELLED
+    note: D5。「連絡済み」の基準は D7（電話がつながらない場合だけ未決 Q6）。下ろす作業との前後は D10、新しい期限は D9
+    agg: Reservation
+    rules:
+      - rule: A late pickup is accepted only while the next patron has not been notified (the item is still on the hold shelf)
+        why: D5・D10。棚から下ろした後なら次の予約者に回した側として断る
+      - rule: 'An accepted late pickup gets a new deadline: closing time of the next open day after the request'
+        why: D9。期限の無い取り置きを作らない
+  - name: 県の相互貸借システムが他館からの到着を連絡する
+    ctx: prefectural-ill-system
+    actor: PrefecturalIllSystem
+    cmd: SendArrivalNotice
+    evt: IllArrivalNoticed
+    note: 本が先に着いて連絡が後から来ることがある（1〜2 日遅れ）
+    next: 職員が他館から届いた本を受取待ちの棚に置く
+  - name: 職員が他館から届いた本を受取待ちの棚に置く
+    ctx: interlibrary-loan
+    actor: Staff
+    cmd: ShelveIllItemForPickup
+    evt: IllItemShelvedForPickup
+    note: 取り置きと同じ棚に置いて連絡する。受取期限の起点は未決（Q8）、他館への返送期限が別にある（Q10）
+    next: 職員が受取待ちの本を利用者に連絡する
+  - actor: Staff
+    cmd: NotifyIllPickup
+    ctx: interlibrary-loan
+    evt: IllPickupNotified
+    name: 職員が受取待ちの本を利用者に連絡する
+    note: 取り置きと同じ手段（メールか電話）で連絡する。受取期限の起点（Q8）・他館への返送期限との関係（Q10）が決まるまで、受け取り（貸出）と返送はモデルに入れない（A7）
+policies:
+  - name: SendHoldNoticeMail
+    ctx: reservation
+    trg: HoldPlaced
+    cmd: NotifyHold
+    evt: HoldNotified
+    rules:
+      - rule: Send only to patrons with a registered email address
+        why: メールの無い利用者には職員が電話で連絡する（人の経路のシナリオ）
+    note: 図書館システム（パッケージ）が送る。送るタイミングは未確認（Q2）
+    agg: Reservation
+  - name: FulfillReservationOnCheckout
+    ctx: reservation
+    trg: ItemCheckedOut
+    cmd: FulfillReservation
+    evt: ReservationFulfilled
+    rules:
+      - rule: Fulfill only the reservation whose held item was checked out to the reserving patron
+        why: 取り置き本以外の貸出で予約を終わらせない
+    agg: Reservation
+  - name: ExpireHoldOnDeadline
+    ctx: reservation
+    trg: HoldNotified
+    cmd: ExpireHold
+    evt: HoldExpired
+    timer:
+      after: 7 開館日（連絡した日の翌開館日を 1 日目とする）
+      cancel_on:
+        - ReservationFulfilled
+        - ReservationCancelled
+        - HoldExpired
+      calendar: 開館日
+    within: 期限日の翌開館日の開館前の見回りまで
+    note: 実際に期限切れにするのは朝の見回りの職員（人の経路のシナリオ「職員が朝の見回りで取り置きを期限切れにする」）。D3/D4
+    agg: Reservation
+    requires:
+      - agg: Copy
+        in:
+          - ON_HOLD_SHELF
+  - name: ShelveHeldItemOnHoldPlaced
+    ctx: circulation
+    trg: HoldPlaced
+    cmd: ShelveHeldItem
+    evt: HeldItemShelved
+    agg: Copy
+    note: 窓口では「取り置き」にする操作と同じ一つの作業（名前の紙を挟んで取り置き棚へ）。モデル上は本の置き場所の変化として分けた。置く直前に予約が取り置きのままかを確かめる（D8）
+    requires:
+      - agg: Reservation
+        in:
+          - ON_HOLD
+          - NOTIFIED
+    rules:
+      - rule: Shelve the item only while its hold is still alive (not cancelled or expired)
+        why: D8。棚に置く前に取り消し・期限切れが届いていたら置かずに次の予約者へ回す。置いた本が誰のものでもないまま棚に残らないようにする（Q11 の反例）
+  - name: PullHeldItemOnCancel
+    ctx: circulation
+    trg: ReservationCancelled
+    cmd: PullHeldItem
+    evt: HeldItemPulled
+    agg: Copy
+    requires:
+      - agg: Copy
+        in:
+          - ON_HOLD_SHELF
+    within: 窓口・電話の取り消しはその場で。ネットからの取り消しは翌開館日の朝の見回りまで
+    rules:
+      - rule: Pull only when the cancelled reservation had an item on the hold shelf
+        why: 順番待ちのまま取り消された予約には棚の本が無い
+    note: D6。担い手は職員（人の経路のシナリオ「職員が取り置き棚から本を下ろす」）
+  - name: PullHeldItemOnExpiry
+    ctx: circulation
+    trg: HoldExpired
+    cmd: PullHeldItem
+    evt: HeldItemPulled
+    agg: Copy
+    within: 期限切れにした朝の見回りのうちに
+    note: 下ろした本はもう一度システムに通すと次の予約者の取り置きになる。下ろす直前に予約が期限切れのままかを確かめる（D10）
+    requires:
+      - agg: Reservation
+        in:
+          - EXPIRED
+    rules:
+      - rule: Do not pull the item once a late pickup has been accepted for the hold
+        why: D10。下ろす前に遅れの受け取りを認めていたら、本はその人のために棚に残す（Q12 の反例）
+  - agg: Reservation
+    cmd: ExpireHold
+    ctx: reservation
+    decided_by: ai-default
+    evt: HoldExpired
+    name: ExpireLatePickupOnDeadline
+    note: D9。実際に期限切れにするのは朝の見回りの職員（人の経路のシナリオ「職員が朝の見回りで取り置きを期限切れにする」）。期限の長さは AI の仮置きで図書館の確認待ち
+    requires:
+      - agg: Copy
+        in:
+          - ON_HOLD_SHELF
+    rules:
+      - rule: Expire the late pickup only after the late-pickup deadline has passed
+        why: D9。遅れの受け取りを認めた予約にも期限を付け、来なければ次の予約者へ回す（Q12 の反例）
+    timer:
+      after: 申し出を受けた日の翌開館日の閉館まで
+      calendar: 開館日
+      cancel_on:
+        - ReservationFulfilled
+        - ReservationCancelled
+        - HoldExpired
+      decided_by: ai-assumed
+    trg: LatePickupAccepted
+    within: 期限日の翌開館日の開館前の見回りまで
+domains:
+  - name: library-services
+    subs:
+      - name: hold-management
+        type: CORE_SUBDOMAIN
+        vision: 予約の順番と取り置き期限を全職員が同じに扱えるようにする
+      - name: circulation-desk
+        type: SUPPORTING_SUBDOMAIN
+      - name: interlibrary-loan
+        type: SUPPORTING_SUBDOMAIN
+aggregates:
+  - name: Reservation
+    ctx: reservation
+    purpose: 1 人の利用者の 1 冊への予約が、順番待ちから取り置き・連絡・受け取りまたは期限切れ・取り消しまでどこにいるかを、職員の誰が見ても同じに判断できるようにする
+    background: 人気の本は 1 冊に 200 件ほど予約が付く。取り置きの期限の数え方が職員ごとに違い、期限切れの判断や、期限切れ直後の「今から取りに行く」への対応が割れて揉めている。システムはパッケージ製品で直せないので、運用ルールで状態をそろえる
+    constraints:
+      - 取り置きの期限は 7 開館日、連絡した日の翌開館日を 1 日目とする（D3・D4。メール・電話共通）
+      - 期限切れの予約は受け取りに回さない。例外は D5 による遅れの受け取りだけで、そのときも新しい期限を付ける（D9）
+      - 1 人の予約は 10 冊まで。延滞中の利用者は予約できない
+    states:
+      - WAITING
+      - ON_HOLD
+      - NOTIFIED
+      - FULFILLED
+      - EXPIRED
+      - CANCELLED
+    terminalStates:
+      - FULFILLED
+      - CANCELLED
+    transitions:
+      - from: NONE
+        to: WAITING
+        via: PlaceReservation
+      - from: WAITING
+        to: ON_HOLD
+        via: PlaceHold
+        when: 返却された本が予約順の先頭に回ってきた
+      - from: ON_HOLD
+        to: NOTIFIED
+        via: NotifyHold
+      - from: NOTIFIED
+        to: FULFILLED
+        via: FulfillReservation
+      - from: NOTIFIED
+        to: EXPIRED
+        via: ExpireHold
+        when: 期限（7 開館日、遅れの受け取りなら D9 の期限）を過ぎた
+      - from: EXPIRED
+        to: NOTIFIED
+        via: HandleLatePickupRequest
+        when: 次の予約者にまだ連絡していない（D5）
+      - from: EXPIRED
+        to: CANCELLED
+        via: HandleLatePickupRequest
+        when: 次の予約者に連絡済みで断った（D2・D11）
+      - from:
+          - WAITING
+          - ON_HOLD
+          - NOTIFIED
+        to: CANCELLED
+        via: CancelReservation
+    attrs:
+      - name: reservationId
+        type: string
+        required: true
+      - name: patronId
+        type: string
+        required: true
+      - name: titleId
+        type: string
+        required: true
+        note: 予約は本（タイトル）に対して付く
+      - name: queuePosition
+        type: integer
+        required: true
+      - name: notifiedOn
+        type: date
+        note: 連絡した日（期限の起点の前日）
+      - name: notifyChannel
+        type: string
+        note: mail / phone
+      - name: pickupDeadline
+        type: date
+        note: 連絡した日の翌開館日から数えて 7 開館日目
+    events:
+      - name: ReservationPlaced
+        params:
+          - name: reservationId
+            type: string
+          - name: patronId
+            type: string
+          - name: titleId
+            type: string
+          - name: queuePosition
+            type: integer
+      - name: HoldPlaced
+        params:
+          - name: reservationId
+            type: string
+          - name: copyId
+            type: string
+      - name: HoldNotified
+        params:
+          - name: reservationId
+            type: string
+          - name: notifyChannel
+            type: string
+          - name: notifiedOn
+            type: date
+          - name: pickupDeadline
+            type: date
+      - name: HoldExpired
+        params:
+          - name: reservationId
+            type: string
+          - name: copyId
+            type: string
+      - name: ReservationCancelled
+        params:
+          - name: reservationId
+            type: string
+          - name: cancelChannel
+            type: string
+          - name: wasOnHold
+            type: boolean
+      - name: LatePickupAccepted
+        params:
+          - name: reservationId
+            type: string
+      - name: LatePickupDeclined
+        params:
+          - name: reservationId
+            type: string
+      - name: ReservationFulfilled
+        params:
+          - name: reservationId
+            type: string
+          - name: copyId
+            type: string
+  - name: Copy
+    ctx: circulation
+    purpose: 1 冊の現物の本が、貸出中・返却済み（次の行き先待ち）・取り置き棚のどこにあるかを示し、取り置き棚の本が必ず生きている取り置きの予約と対応するようにする
+    background: 取り置き中に予約が取り消されても、棚の本にはそれが伝わらず、朝の見回りまで残って次の人に回るのが遅れていた。返却された本は次の行き先（取り置き棚か一般の書架）が決まるまで「返却済み」で待つので、貸出中・返却済みもこの集約で扱う
+    constraints:
+      - 取り置き棚に置けるのは、生きている（取り消し・期限切れになっていない）取り置きの予約がある本だけ（D8）
+      - 取り消し・期限切れになった取り置きの本は棚から下ろす。遅れの受け取りを認めた本は下ろさない（D10）
+    states:
+      - ON_LOAN
+      - CHECKED_IN
+      - ON_HOLD_SHELF
+    initial: ON_LOAN
+    transitions:
+      - from: ON_LOAN
+        to: CHECKED_IN
+        via: CheckInItem
+      - from: CHECKED_IN
+        to: ON_HOLD_SHELF
+        via: ShelveHeldItem
+      - from: ON_HOLD_SHELF
+        to: ON_LOAN
+        via: CheckOutItem
+      - from: ON_HOLD_SHELF
+        to: CHECKED_IN
+        via: PullHeldItem
+    attrs:
+      - name: copyId
+        type: string
+        required: true
+        note: 資料番号（バーコード）
+      - name: titleId
+        type: string
+        required: true
+      - name: heldForReservationId
+        type: string
+        note: 取り置き棚にあるときだけ
+    events:
+      - name: ItemReturned
+        params:
+          - name: copyId
+            type: string
+      - name: ItemCheckedOut
+        params:
+          - name: copyId
+            type: string
+      - name: HeldItemPulled
+        params:
+          - name: copyId
+            type: string
+      - name: HeldItemShelved
+        params:
+          - name: copyId
+            type: string
+invariants:
+  - name: NoHeldItemOnShelfAfterPickup
+    kind: safety
+    never:
+      - agg: Reservation
+        in:
+          - FULFILLED
+      - agg: Copy
+        in:
+          - ON_HOLD_SHELF
+    note: 受け取り済みの予約の本が取り置き棚に残っていることはない
+  - name: CancelledOrExpiredHoldLeavesShelf
+    kind: liveness
+    when:
+      agg: Reservation
+      in:
+        - CANCELLED
+        - EXPIRED
+    eventually:
+      agg: Copy
+      in:
+        - CHECKED_IN
+        - ON_LOAN
+    note: 取り消し・期限切れになった取り置きの本は、いずれ棚から下ろされる（今の困りごと「取り消しても棚に残る」の裏返し。D6）
+  - name: NotifiedHoldEventuallyResolved
+    kind: liveness
+    when:
+      agg: Reservation
+      in:
+        - NOTIFIED
+    eventually:
+      agg: Reservation
+      in:
+        - FULFILLED
+        - EXPIRED
+        - CANCELLED
+    note: 連絡済みの取り置きは、受け取り・期限切れ・取り消しのどれかでいずれ終わる（取り置きが棚で止まり続けない）
+queries:
+  - name: HoldShelfReconciliationList
+    ctx: reservation
+    purpose: 朝の見回りで取り置き棚の本と突き合わせる一覧。期限切れ（7 開館日を過ぎた）と、取り置き中に取り消された予約を並べる
+    users: 朝の見回りの担当職員
+    sources:
+      - Reservation
+      - Copy
+    formula: 状態が取り置き（連絡済み）で期限日 < 今日の開館日、または取り置き後に取り消し
+    note: D6。システムで出せるかは Q7
+actions:
+  - id: A1
+    text: 電話がつながらない利用者の「連絡済み」の決まり（留守電・かける回数）と期限の起点を館内で相談して決める（Q6）
+    owner: 窓口担当
+    done: false
+  - id: A2
+    text: 図書館システムのベンダーに確認する — お知らせメールの送信タイミング（Q2）、期限切れ・取り消し時の予約の扱い（Q3）、取り置き中一覧・取り消された取り置きの画面や帳票の有無（Q7）
+    owner: 窓口担当
+    done: false
+  - id: A3
+    text: 相互貸借の受取期限の起点（本の到着日か県システムの連絡日か）・他館の返送期限との関係・他人の予約が付くかを確認する（Q8〜Q10）
+    owner: 相互貸借担当
+    done: false
+  - id: A4
+    text: 期限の数え方（7 開館日・連絡した日の翌開館日が 1 日目）・期限切れの予約は取り消し・遅れの申し出は次の方に未連絡なら渡す、を窓口の説明文にまとめて全職員にそろえる（D2〜D5・D7）
+    owner: 窓口担当
+    done: false
+  - id: A5
+    text: 予約・取り消しの経路（窓口・ネット・電話）の割合を調べる（Q5）
+    owner: 窓口担当
+    done: false
+  - id: A6
+    text: 構造チェック・モデル検査・HTML ビルドを実行し結果を確認する（フェーズ 7）
+    owner: ファシリテーター
+    done: true
+    note: '2026-12-04 再検査: check --all はエラー 0・警告 0。quint --check（既定の順序・順不同）は網羅して違反なし（不変条件 3 件、7,555,632 状態、safety 217 秒・liveness 153 秒）。修正前の liveness の反例 2 件（Q11・Q12）は D8〜D10 で解消'
+  - done: false
+    id: A7
+    owner: 相互貸借担当
+    text: 相互貸借の受け取り（貸出）・期限切れ・他館への返送の流れを、Q8・Q10 が決まったらモデルに足す
+  - done: false
+    id: A8
+    owner: 窓口担当
+    text: AI が仮に決めた D8〜D12（棚に置く前の取り消し・遅れの受け取りの新しい期限と下ろす作業との前後・断ったときの取り消し・BC の向き）を館内で確認する（Q11・Q12）

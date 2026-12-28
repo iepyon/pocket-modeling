@@ -9,8 +9,14 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+from .flow_walk import index_policies_by_trg, pick_active_branch
+from .shared import INITIAL_STATE as INITIAL_PSEUDO_STATE
+from .shared import PHASES, external_contexts, from_states, phase_index, policy_triggers, scenario_evts
+from .shared import to_list as _to_list
 
 
 # ============================================================
@@ -24,10 +30,18 @@ class Finding:
     path: str                              # 違反箇所の YAML パス（例: aggregates[2]）
     message: str                           # 違反内容の日本語サマリ
     slice: dict[str, Any] = field(default_factory=dict)  # LLM への補助スライス（任意）
+    # "error"（既定・check の終了コードに影響）/ "warn"（報告のみ・終了コードに影響しない）
+    severity: str = "error"
 
 
 def finding_to_dict(f: Finding) -> dict[str, Any]:
-    return {"kind": f.kind, "path": f.path, "message": f.message, "slice": f.slice}
+    return {
+        "kind": f.kind,
+        "severity": f.severity,
+        "path": f.path,
+        "message": f.message,
+        "slice": f.slice,
+    }
 
 
 def _iter_ctx_lang(model: dict):
@@ -50,13 +64,8 @@ def _scenario_events(model: dict) -> set[str]:
     """scenarios[].evt と scenarios[].brs[].evt に現れる EVT 名の集合。"""
     out: set[str] = set()
     for s in model.get("scenarios") or []:
-        if not isinstance(s, dict):
-            continue
-        if s.get("evt"):
-            out.add(s["evt"])
-        for br in s.get("brs") or []:
-            if isinstance(br, dict) and br.get("evt"):
-                out.add(br["evt"])
+        if isinstance(s, dict):
+            out.update(scenario_evts(s))
     return out
 
 
@@ -81,11 +90,8 @@ def _aggregate_events(model: dict) -> set[str]:
     """aggregates[].events[].name に宣言された EVT 名の集合。"""
     out: set[str] = set()
     for a in model.get("aggregates") or []:
-        if not isinstance(a, dict):
-            continue
-        for ev in a.get("events") or []:
-            if isinstance(ev, dict) and ev.get("name"):
-                out.add(ev["name"])
+        if isinstance(a, dict):
+            out |= _agg_event_names(a)
     return out
 
 
@@ -214,28 +220,44 @@ def language_coverage(model: dict) -> list[Finding]:
                 registered.update(cat_dict.keys())
 
     findings: list[Finding] = []
+    reported: set[str] = set()  # warn は同じ識別子を 1 回だけ報告する
+    external = external_contexts(model)  # v10: 外部 BC の要素は語彙網羅の対象外
 
-    def _check(items: list, getter, kind_label: str, path_prefix: str) -> None:
+    def _check(items: list, getter, kind_label: str, path_prefix: str,
+               *, severity: str = "error", suffix: str = "") -> None:
         for i, it in enumerate(items or []):
-            if not isinstance(it, dict):
+            if not isinstance(it, dict) or it.get("ctx") in external:
                 continue
-            name = getter(it)
-            if not name:
-                continue
-            if name not in registered:
+            names = getter(it)
+            for name in names if isinstance(names, list) else [names]:
+                if not isinstance(name, str) or not name or name in registered:
+                    continue
+                if severity == "warn":
+                    if name in reported:
+                        continue
+                    reported.add(name)
                 findings.append(
                     Finding(
                         kind="language_coverage",
-                        path=f"{path_prefix}[{i}]",
+                        path=f"{path_prefix}[{i}]{suffix}",
                         message=f"{kind_label} '{name}' が contexts[].lang に未登録",
                         slice={"identifier": name, "kind": kind_label},
+                        severity=severity,
                     )
                 )
 
+    scenarios = model.get("scenarios") or []
+    policies = model.get("policies") or []
     _check(model.get("aggregates") or [], lambda x: x.get("name"), "AGG", "aggregates")
-    _check(model.get("scenarios") or [], lambda x: x.get("cmd"), "CMD", "scenarios")
-    _check(model.get("scenarios") or [], lambda x: x.get("evt"), "EVT", "scenarios")
-    _check(model.get("policies") or [], lambda x: x.get("name"), "POL", "policies")
+    _check(scenarios, lambda x: x.get("cmd"), "CMD", "scenarios")
+    _check(scenarios, lambda x: x.get("evt"), "EVT", "scenarios")
+    _check(policies, lambda x: x.get("name"), "POL", "policies")
+    # 以下はフロー図の付箋に出る識別子。既存 DML の終了コードを変えないよう warn にとどめる。
+    _check(scenarios, lambda x: x.get("actor"), "ACTOR", "scenarios", severity="warn", suffix=".actor")
+    _check(scenarios, lambda x: [b.get("evt") for b in x.get("brs") or [] if isinstance(b, dict)],
+           "EVT", "scenarios", severity="warn", suffix=".brs")
+    _check(scenarios, lambda x: _to_list(x.get("qry")), "QRY", "scenarios", severity="warn", suffix=".qry")
+    _check(policies, lambda x: [x.get("evt")] + _to_list(x.get("qry")), "EVT/QRY", "policies", severity="warn")
     return findings
 
 
@@ -253,18 +275,15 @@ def state_reachability(model: dict) -> list[Finding]:
         if not states:
             continue
         initial = states[0] if states else None
+        declared_initial = agg.get("initial")  # v10: 範囲外で生まれる集約の初期状態
         targets: set[str] = set()
         for tr in agg.get("transitions") or []:
             if not isinstance(tr, dict):
                 continue
-            to = tr.get("to")
-            if isinstance(to, list):
-                targets.update(to)
-            elif to:
-                targets.add(to)
+            targets.update(_to_list(tr.get("to")))
 
         for state in states:
-            if state == initial:
+            if state == initial or state == declared_initial:
                 continue
             if state not in targets:
                 findings.append(
@@ -318,8 +337,12 @@ def flow_chain_resolution(model: dict) -> list[Finding]:
       - scenarios[].next が dict 形式の時、キーが narratives[].id に存在しない
       - scenarios[].brs[].next が scenarios[].name に解決できない
       - scenarios[].brs[].terminal が narratives[].id に存在しない
+      - narratives[].via（v10・{scenario名: brs[].evt}）のキーが scenarios[].name に無い／
+        値がそのシナリオの brs[].evt に無い
     """
     scs_names = {s.get("name") for s in (model.get("scenarios") or []) if isinstance(s, dict)}
+    sc_by_name = {s.get("name"): s for s in (model.get("scenarios") or []) if isinstance(s, dict)}
+    pol_by_name = {p.get("name"): p for p in (model.get("policies") or []) if isinstance(p, dict) and p.get("name")}
     narrative_ids = {
         n.get("id") for n in (model.get("narratives") or []) if isinstance(n, dict)
     }
@@ -340,6 +363,46 @@ def flow_chain_resolution(model: dict) -> list[Finding]:
                     slice={"narrative": nid, "entry": entry},
                 )
             )
+        via = n.get("via")
+        if isinstance(via, dict):
+            for sname, evt in via.items():
+                sc = sc_by_name.get(sname)
+                pol = pol_by_name.get(sname)
+                if sc is None and pol is not None:
+                    # 排他な POLICY（requires で分かれる）のどちらをたどるかを POLICY 名で選ぶ書き方
+                    if evt and pol.get("evt") and evt != pol.get("evt"):
+                        findings.append(Finding(
+                            kind="flow_chain_resolution",
+                            path=f"narratives[{i}].via",
+                            message=(
+                                f"narrative '{nid}' の via '{sname}: {evt}' — POLICY '{sname}' の evt は "
+                                f"'{pol.get('evt')}' です"
+                            ),
+                            slice={"narrative": nid, "policy": sname, "evt": evt},
+                        ))
+                    continue
+                if sc is None:
+                    findings.append(Finding(
+                        kind="flow_chain_resolution",
+                        path=f"narratives[{i}].via",
+                        message=f"narrative '{nid}' の via のキー '{sname}' が scenarios[].name にも policies[].name にも解決できません",
+                        slice={"narrative": nid, "scenario": sname},
+                    ))
+                    continue
+                br_evts = [b.get("evt") for b in sc.get("brs") or [] if isinstance(b, dict)]
+                err_names = [e.get("err") for e in sc.get("errs") or [] if isinstance(e, dict)]
+                if evt in err_names:
+                    continue  # 「この流れでは断られる」（errs[].err を指す via）
+                if evt not in br_evts:
+                    findings.append(Finding(
+                        kind="flow_chain_resolution",
+                        path=f"narratives[{i}].via",
+                        message=(
+                            f"narrative '{nid}' の via '{sname}: {evt}' — '{evt}' はそのシナリオの brs[].evt にも errs[].err にもありません"
+                            f"（分岐の evt: {', '.join(filter(None, br_evts)) or 'なし'}）"
+                        ),
+                        slice={"narrative": nid, "scenario": sname, "evt": evt, "branch_evts": br_evts},
+                    ))
 
     for i, s in enumerate(model.get("scenarios") or []):
         if not isinstance(s, dict):
@@ -660,7 +723,9 @@ def cross_bc_state_name_collision(model: dict) -> list[Finding]:
         agg_name = agg.get("name") or ""
         label_map = ctx_lang_states.get(ctx, {})
         for state in agg.get("states") or []:
-            by_state.setdefault(state, []).append((ctx, agg_name, label_map.get(state)))
+            # v10: 同じ BC の同名状態は `Agg.STATE` キーで書き分けられる（そちらを優先）
+            label = label_map.get(f"{agg_name}.{state}") or label_map.get(state)
+            by_state.setdefault(state, []).append((ctx, agg_name, label))
 
     findings: list[Finding] = []
     for state, occurrences in by_state.items():
@@ -887,16 +952,27 @@ def err_name_quality(model: dict) -> list[Finding]:
 
 
 def bc_vocabulary_collision(model: dict) -> list[Finding]:
-    """contexts[].lang 辞書の EN↔JP 完全一致衝突を検出する。
+    """contexts[].lang 辞書の EN↔JP 完全一致の食い違いを検出する。
 
-    - 同名異義: 同カテゴリの同じ英語識別子が複数 BC で **異なる日本語ラベル** を持つ
-    - 異名同義: 同カテゴリの同じ日本語ラベルが **異なる英語識別子** に対応している（BC 内 / BC 間とも）
+    呼び方は **日本語の言葉の側から** 見る（ユビキタス言語は業務の言葉が主）:
+    - 同名異義: 同じ日本語ラベルが、同じカテゴリの **異なる英語識別子**（＝別の概念）に付いている
+    - 異名同義: 同じ英語識別子（＝同じ概念）に、BC ごとに **異なる日本語ラベル** が付いている
+
+    重さ（v10）:
+    - 同じ BC の中の同名異義は error（1 つの BC の中で同じ言葉が 2 つの意味を持つのは UL の破れ）
+    - BC をまたぐ食い違いは warn（BC ごとに言葉の意味が違うのは DDD では正しいことが多い。
+      意図的なら contexts[].note や up/dn の rel（ACL / Conformist など）に書いておく）
+    - external: true の BC（自社で変えられない相手の言葉）は、BC をまたぐ食い違いとして warn に含める
+      （「締めた」が自社と会計パッケージで違う意味、のような気づきを失わないため）。外部 BC の中の食い違いは
+      自社で直せないので出さない
+
     `references/checks/bc-vocabulary-consistency.md` の観点 1・2 のうち完全一致で判定できる部分の降格。
     表記ゆれ（近縁語）や意図的な Conformist / ACL の判断は引き続き LLM の責務。
     states は `cross_bc_state_name_collision`（同名 state はラベルで差別化すべし）と方向が
     逆になるため対象外。
     """
     CATEGORIES = ("aggs", "actors", "cmds", "evts", "pols", "qrys", "vos")
+    external = external_contexts(model)
     # (cat, en) -> [(ctx, label)], (cat, label) -> [(ctx, en)]
     by_en: dict[tuple[str, str], list[tuple[str, str]]] = {}
     by_label: dict[tuple[str, str], list[tuple[str, str]]] = {}
@@ -913,41 +989,59 @@ def bc_vocabulary_collision(model: dict) -> list[Finding]:
                 by_label.setdefault((cat, label), []).append((cname, en))
 
     findings: list[Finding] = []
-    for (cat, en), occurrences in by_en.items():
-        labels = {label for _, label in occurrences}
-        if len(labels) >= 2:
-            owners = [f"{c}({label})" for c, label in occurrences]
-            findings.append(
-                Finding(
-                    kind="bc_vocabulary_collision",
-                    path=f"contexts[].lang.{cat}.{en}",
-                    message=(
-                        f"同名異義: '{en}' が複数 BC で異なる日本語ラベルを持ちます: {owners}。"
-                        f"解消手段: (1) 同一概念ならラベルを両 BC で統一 "
-                        f"(2) 別概念なら `dmlctl rename --from={en} --to=<新名> --ctx=<bc>` で識別子を分離 "
-                        f"(3) 意図的な流用なら contexts[].note（lang エントリ単位の note は持てない）に "
-                        f"Conformist / ACL の関係を明記"
-                    ),
-                    slice={"category": cat, "identifier": en, "occurrences": owners},
-                )
-            )
     for (cat, label), occurrences in by_label.items():
         ens = {en for _, en in occurrences}
-        if len(ens) >= 2:
-            owners = [f"{c}.{en}" for c, en in occurrences]
-            findings.append(
-                Finding(
-                    kind="bc_vocabulary_collision",
-                    path=f"contexts[].lang.{cat}",
-                    message=(
-                        f"異名同義: 日本語ラベル '{label}' が異なる英語識別子 {sorted(ens)} に対応しています: {owners}。"
-                        f"解消手段: (1) 同一概念なら `dmlctl rename` で識別子を 1 つに統一 "
-                        f"(2) 別概念ならラベルを書き分ける "
-                        f"(3) BC 間の意図的な同義なら contexts[].note に Conformist / ACL を明記"
-                    ),
-                    slice={"category": cat, "label": label, "identifiers": sorted(ens), "occurrences": owners},
-                )
-            )
+        if len(ens) < 2:
+            continue
+        per_ctx: dict[str, set[str]] = {}
+        for c, en in occurrences:
+            per_ctx.setdefault(c, set()).add(en)
+        same_bc = sorted(c for c, e in per_ctx.items() if len(e) >= 2 and c not in external)
+        if len(per_ctx) < 2 and not same_bc:
+            continue  # 外部 BC の中だけの食い違い（自社で直せない）
+        owners = [f"{c}.{en}" for c, en in occurrences]
+        if same_bc:
+            findings.append(Finding(
+                kind="bc_vocabulary_collision",
+                path=f"contexts[].lang.{cat}",
+                message=(
+                    f"同名異義（同じ BC の中）: 日本語 '{label}' が BC {same_bc} の中で別々の識別子 "
+                    f"{sorted(per_ctx[same_bc[0]])} に付いています。1 つの BC の中で同じ言葉が 2 つの意味を持たないように、"
+                    f"(1) 同じ概念なら `dmlctl rename` で識別子を 1 つにまとめる "
+                    f"(2) 別の概念ならラベルを言い分ける（例: 「月次の締め」「日次の締め」）"
+                ),
+                slice={"category": cat, "label": label, "identifiers": sorted(ens), "occurrences": owners,
+                       "same_bc": same_bc},
+            ))
+        else:
+            findings.append(Finding(
+                kind="bc_vocabulary_collision",
+                severity="warn",
+                path=f"contexts[].lang.{cat}",
+                message=(
+                    f"同名異義（BC をまたぐ）: 日本語 '{label}' が BC ごとに別の識別子を指しています: {owners}。"
+                    f"BC ごとに言葉の意味が違うのは正しいことが多い（その場合はこのままでよく、contexts[].note か "
+                    f"up/dn の rel に書き分けの意図を残す）。同じ概念なら `dmlctl rename` で識別子をそろえる"
+                ),
+                slice={"category": cat, "label": label, "identifiers": sorted(ens), "occurrences": owners},
+            ))
+    for (cat, en), occurrences in by_en.items():
+        labels = {label for _, label in occurrences}
+        if len(labels) < 2:
+            continue
+        owners = [f"{c}({label})" for c, label in occurrences]
+        findings.append(Finding(
+            kind="bc_vocabulary_collision",
+            severity="warn",
+            path=f"contexts[].lang.{cat}.{en}",
+            message=(
+                f"異名同義（BC をまたぐ）: 識別子 '{en}' に BC ごとに違う日本語が付いています: {owners}。"
+                f"(1) 同じ概念で呼び方だけ違うならラベルをそろえる "
+                f"(2) BC ごとに意味が違う別の概念なら `dmlctl rename --from={en} --to=<新名> --ctx=<bc>` で識別子を分ける "
+                f"(3) 意図的な言い換え（ACL / Conformist）なら contexts[].note か up/dn の rel に書く"
+            ),
+            slice={"category": cat, "identifier": en, "occurrences": owners},
+        ))
     return findings
 
 
@@ -1018,7 +1112,11 @@ def subdomain_classification(model: dict) -> list[Finding]:
     type の値は CORE_SUBDOMAIN / CORE_DOMAIN（後方互換）等の両表記を許容し、
     接頭辞（CORE / SUPPORTING / GENERIC）で正規化して判定する。
     """
-    contexts = [c for c in model.get("contexts") or [] if isinstance(c, dict)]
+    # v10: external: true の BC（自社で変えられない相手）はサブドメイン分類の対象外
+    contexts = [
+        c for c in model.get("contexts") or []
+        if isinstance(c, dict) and c.get("external") is not True
+    ]
     if not contexts:
         return []
 
@@ -1114,6 +1212,1065 @@ def subdomain_classification(model: dict) -> list[Finding]:
 # ============================================================
 
 
+# ============================================================
+# 集約・集約間連携の整合チェック（構造チェック拡張）
+# ============================================================
+# 状態機械（aggregates[].states/transitions/events）と、それを駆動する
+# scenarios / policies の突き合わせ。集約間の状態前提や非同期挙動は構造では判定できないため
+# モデル検査（別途）の領分とし、ここでは「宣言同士が矛盾していないか」だけを見る。
+
+def _dict_aggs(model: dict):
+    """(i, agg) を dict の AGG だけ yield する。"""
+    for i, agg in enumerate(model.get("aggregates") or []):
+        if isinstance(agg, dict):
+            yield i, agg
+
+
+def _aggs_by_name(model: dict) -> dict[str, dict]:
+    return {a["name"]: a for _, a in _dict_aggs(model) if a.get("name")}
+
+
+def _agg_event_names(agg: dict) -> set[str]:
+    return {
+        ev["name"]
+        for ev in (agg.get("events") or [])
+        if isinstance(ev, dict) and ev.get("name")
+    }
+
+
+def _ambiguous(a: dict, b: dict) -> bool:
+    """同じ (from, via) の 2 遷移が曖昧か（to が重なる、または when が欠ける）。"""
+    overlap = set(_to_list(a.get("to"))) & set(_to_list(b.get("to")))
+    return bool(overlap) or not a.get("when") or not b.get("when")
+
+
+def transition_state_integrity(model: dict) -> list[Finding]:
+    """transitions[].from/to が states に存在するか、(from, via) が重複していないかを検査する。
+
+    - `from: NONE` は「生成前」の擬似状態として許容
+    - `terminalStates` の要素も states に存在する必要がある
+    - 同じ (from, via) の遷移が複数あるとき、`to` が重なる、または `when` の無い遷移が混じると
+      どちらが発火するか曖昧（`when` 付きで `to` が異なる分岐は正当な書き方として許容）
+    """
+    findings: list[Finding] = []
+    for i, agg in _dict_aggs(model):
+        states = agg.get("states") or []
+        if not states:
+            continue
+        name = agg.get("name") or ""
+        known = set(states)
+        seen: dict[tuple[str, str], list[tuple[int, dict]]] = {}
+        for j, tr in enumerate(agg.get("transitions") or []):
+            if not isinstance(tr, dict):
+                continue
+            froms = from_states(tr)  # v10: from は文字列 or 配列
+            for frm in froms:
+                if frm != INITIAL_PSEUDO_STATE and frm not in known:
+                    findings.append(Finding(
+                        kind="transition_state_integrity",
+                        path=f"aggregates[{i}].transitions[{j}].from",
+                        message=f"AGG '{name}' の遷移 from '{frm}' が states に存在しません",
+                        slice={"agg": name, "from": frm},
+                    ))
+            for t in _to_list(tr.get("to")):
+                if t not in known:
+                    findings.append(Finding(
+                        kind="transition_state_integrity",
+                        path=f"aggregates[{i}].transitions[{j}].to",
+                        message=f"AGG '{name}' の遷移 to '{t}' が states に存在しません",
+                        slice={"agg": name, "to": t},
+                    ))
+            via = tr.get("via") or ""
+            if not via:
+                continue
+            for frm in froms or [""]:
+                key = (frm, via)
+                prev = next((pj for pj, other in seen.get(key, []) if _ambiguous(tr, other)), None)
+                if prev is not None:
+                    findings.append(Finding(
+                        kind="transition_state_integrity",
+                        path=f"aggregates[{i}].transitions[{j}]",
+                        message=(
+                            f"AGG '{name}' の遷移 (from '{key[0]}', via '{key[1]}') が "
+                            f"transitions[{prev}] と曖昧です（to が重複、または when が無い）"
+                        ),
+                        slice={"agg": name, "from": key[0], "via": key[1]},
+                    ))
+                seen.setdefault(key, []).append((j, tr))
+        for k, ts in enumerate(agg.get("terminalStates") or []):
+            if ts not in known:
+                findings.append(Finding(
+                    kind="transition_state_integrity",
+                    path=f"aggregates[{i}].terminalStates[{k}]",
+                    message=f"AGG '{name}' の terminalStates '{ts}' が states に存在しません",
+                    slice={"agg": name, "terminalState": ts},
+                ))
+    return findings
+
+
+def scenario_agg_consistency(model: dict) -> list[Finding]:
+    """scenarios[].agg が指す AGG と、scenario の cmd / evt が整合しているかを検査する。
+
+    - agg が aggregates[] に存在しない
+    - evt / brs[].evt が agg の events にない（severity: warn・events を宣言している AGG のみ対象）
+
+    cmd が transitions[].via に無いことは検査しない。playbook §AGG が「生成（creation）」
+    「同一状態内の属性変更」を transitions[] に書かないと定めており、正当な省略と区別できないため。
+    """
+    aggs = _aggs_by_name(model)
+    findings: list[Finding] = []
+    for i, sc in enumerate(model.get("scenarios") or []):
+        if not isinstance(sc, dict):
+            continue
+        agg_name = sc.get("agg")
+        if not agg_name:
+            continue
+        sc_name = sc.get("name") or ""
+        agg = aggs.get(agg_name)
+        if agg is None:
+            findings.append(Finding(
+                kind="scenario_agg_consistency",
+                path=f"scenarios[{i}].agg",
+                message=f"シナリオ '{sc_name}' の agg '{agg_name}' が aggregates[] に存在しません",
+                slice={"scenario": sc_name, "agg": agg_name},
+            ))
+            continue
+        declared = _agg_event_names(agg)
+        if not declared:
+            continue
+        evts = []
+        if sc.get("evt"):
+            evts.append((f"scenarios[{i}].evt", sc["evt"]))
+        for k, br in enumerate(sc.get("brs") or []):
+            if isinstance(br, dict) and br.get("evt"):
+                evts.append((f"scenarios[{i}].brs[{k}].evt", br["evt"]))
+        for path, ev in evts:
+            if ev not in declared:
+                findings.append(Finding(
+                    kind="scenario_agg_consistency",
+                    severity="warn",
+                    path=path,
+                    message=f"シナリオ '{sc_name}' の evt '{ev}' が AGG '{agg_name}' の events に宣言されていません",
+                    slice={"scenario": sc_name, "agg": agg_name, "evt": ev},
+                ))
+    return findings
+
+
+def evt_ownership(model: dict) -> list[Finding]:
+    """EVT の所有 AGG が一意かを検査する。
+
+    - 同じ EVT 名を複数の AGG が events に宣言している（emit 元が曖昧）
+
+    副作用専用 POLICY（agg なし）が発行する EVT はどの AGG にも属さないのが正当なため、
+    「未所属」は検査しない。
+    """
+    owners: dict[str, list[str]] = {}
+    for _, agg in _dict_aggs(model):
+        for ev in _agg_event_names(agg):
+            owners.setdefault(ev, []).append(agg.get("name") or "")
+    findings: list[Finding] = []
+    for ev, names in sorted(owners.items()):
+        if len(names) > 1:
+            findings.append(Finding(
+                kind="evt_ownership",
+                path="aggregates",
+                message=f"EVT '{ev}' が複数の AGG（{', '.join(names)}）の events に宣言されています",
+                slice={"evt": ev, "aggs": names},
+            ))
+    return findings
+
+
+def policy_agg_consistency(model: dict) -> list[Finding]:
+    """policies[] の cmd / evt が、対象 agg の状態機械と整合しているかを検査する。
+
+    - agg が aggregates[] に存在しない
+    - evt が agg の events にない（severity: warn・events を宣言している AGG のみ対象）
+
+    cmd だけで agg を持たない POLICY は副作用専用（通知など）として正当なので検査しない。
+    cmd が transitions[].via に無いことも、scenario と同じ理由で検査しない。
+    """
+    aggs = _aggs_by_name(model)
+    findings: list[Finding] = []
+    for i, pol in enumerate(model.get("policies") or []):
+        if not isinstance(pol, dict):
+            continue
+        name = pol.get("name") or ""
+        agg_name = pol.get("agg")
+        if not agg_name:
+            continue
+        agg = aggs.get(agg_name)
+        if agg is None:
+            findings.append(Finding(
+                kind="policy_agg_consistency",
+                path=f"policies[{i}].agg",
+                message=f"POL '{name}' の agg '{agg_name}' が aggregates[] に存在しません",
+                slice={"policy": name, "agg": agg_name},
+            ))
+            continue
+        declared = _agg_event_names(agg)
+        ev = pol.get("evt")
+        if ev and declared and ev not in declared:
+            findings.append(Finding(
+                kind="policy_agg_consistency",
+                severity="warn",
+                path=f"policies[{i}].evt",
+                message=f"POL '{name}' の evt '{ev}' が AGG '{agg_name}' の events に宣言されていません",
+                slice={"policy": name, "agg": agg_name, "evt": ev},
+            ))
+    return findings
+
+
+def _policy_has_stop(pol: dict) -> bool:
+    """POLICY に機械が読める停止条件があるか（requires / timer.cancel_on）。"""
+    timer = pol.get("timer") if isinstance(pol.get("timer"), dict) else {}
+    return bool(pol.get("requires")) or bool(timer.get("cancel_on"))
+
+
+def policy_cycle(model: dict) -> list[Finding]:
+    """EVT → POLICY → CMD → EVT の連鎖が閉路を作っていないかを検査する（severity: warn）。
+
+    辺: EVT e を trg/trgs に持つ policy p について、p.evt および p.cmd を発行元とする
+    scenario の evt / brs[].evt へ e → e' を張る。排他分岐の一部だけが循環する場合も
+    「起こりうる」ので警告にとどめる。輪の中のいずれかの POLICY に requires か timer.cancel_on
+    （止まる条件）があれば、意図した繰り返し（督促・再試行）として警告しない（S2-#12）。
+    """
+    cmd_evts: dict[str, set[str]] = {}
+    for sc in model.get("scenarios") or []:
+        if isinstance(sc, dict) and sc.get("cmd"):
+            cmd_evts.setdefault(sc["cmd"], set()).update(scenario_evts(sc))
+
+    graph: dict[str, set[str]] = {}
+    via_pol: dict[tuple[str, str], set[str]] = {}
+    pol_by_name = {
+        p.get("name"): p for p in model.get("policies") or [] if isinstance(p, dict) and p.get("name")
+    }
+    for pol in model.get("policies") or []:
+        if not isinstance(pol, dict):
+            continue
+        triggers, _mode = policy_triggers(pol)
+        outs = {pol["evt"]} if pol.get("evt") else set()
+        if pol.get("cmd"):
+            outs |= cmd_evts.get(pol["cmd"], set())
+        for t in triggers:
+            graph.setdefault(t, set())
+            for o in outs:
+                graph[t].add(o)
+                graph.setdefault(o, set())
+                via_pol.setdefault((t, o), set()).add(pol.get("name") or "")
+
+    # Tarjan SCC（再帰なし）
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    on_stack: set[str] = set()
+    stack: list[str] = []
+    sccs: list[list[str]] = []
+    counter = 0
+    for root in sorted(graph):
+        if root in index:
+            continue
+        work = [(root, iter(sorted(graph[root])))]
+        index[root] = low[root] = counter
+        counter += 1
+        stack.append(root)
+        on_stack.add(root)
+        while work:
+            node, it = work[-1]
+            advanced = False
+            for nxt in it:
+                if nxt not in index:
+                    index[nxt] = low[nxt] = counter
+                    counter += 1
+                    stack.append(nxt)
+                    on_stack.add(nxt)
+                    work.append((nxt, iter(sorted(graph[nxt]))))
+                    advanced = True
+                    break
+                if nxt in on_stack:
+                    low[node] = min(low[node], index[nxt])
+            if advanced:
+                continue
+            work.pop()
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[node])
+            if low[node] == index[node]:
+                comp = []
+                while True:
+                    w = stack.pop()
+                    on_stack.discard(w)
+                    comp.append(w)
+                    if w == node:
+                        break
+                sccs.append(comp)
+
+    findings: list[Finding] = []
+    for comp in sccs:
+        members = sorted(comp)
+        if len(members) == 1 and members[0] not in graph[members[0]]:
+            continue  # 自己ループでない単独ノードは閉路ではない
+        pols = sorted({
+            p for (a, b), ps in via_pol.items() if a in comp and b in comp for p in ps
+        })
+        stoppers = [p for p in pols if _policy_has_stop(pol_by_name.get(p) or {})]
+        if stoppers:
+            continue  # 輪の中の POLICY に停止条件（requires / timer.cancel_on）がある＝意図した繰り返し
+        findings.append(Finding(
+            kind="policy_cycle",
+            severity="warn",
+            path="policies",
+            message=(
+                f"EVT 連鎖が循環しうる: {' → '.join(members)}"
+                f"（POL: {', '.join(pols)}）。意図した繰り返しなら、輪の中の POLICY に停止条件"
+                f"（requires か timer.cancel_on）を書く"
+            ),
+            slice={"events": members, "policies": pols},
+        ))
+    return findings
+
+
+def state_dead_end(model: dict) -> list[Finding]:
+    """出る遷移がなく、終端と宣言されていない状態を報告する（severity: warn）。
+
+    終端状態は `aggregates[].terminalStates` で宣言する。transitions を持たない AGG は対象外。
+    """
+    findings: list[Finding] = []
+    for i, agg in _dict_aggs(model):
+        states = agg.get("states") or []
+        transitions = [t for t in (agg.get("transitions") or []) if isinstance(t, dict)]
+        if not states or not transitions:
+            continue
+        terminals = set(agg.get("terminalStates") or [])
+        outgoing = {f for t in transitions for f in from_states(t)}  # v10: from は配列も可
+        for state in states:
+            if state in terminals or state in outgoing:
+                continue
+            findings.append(Finding(
+                kind="state_dead_end",
+                severity="warn",
+                path=f"aggregates[{i}].states",
+                message=(
+                    f"AGG '{agg.get('name')}' の状態 '{state}' から出る遷移がありません"
+                    "（終端なら terminalStates に宣言する）"
+                ),
+                slice={"agg": agg.get("name"), "state": state},
+            ))
+    return findings
+
+
+def invariant_refs(model: dict) -> list[Finding]:
+    """invariants[] と scenarios/policies/brs[].requires の参照整合性を検査する。
+
+    agg が aggregates[] に存在し、in の状態が agg.states か生成前の NONE であること。
+    """
+    aggs = _aggs_by_name(model)
+    findings: list[Finding] = []
+    conds_by_owner: list[tuple[str, list[tuple[str, Any]]]] = []
+    for i, inv in enumerate(model.get("invariants") or []):
+        if not isinstance(inv, dict):
+            continue
+        name = inv.get("name") or f"#{i}"
+        conds: list[tuple[str, Any]] = []
+        for k, c in enumerate(inv.get("never") or []):
+            conds.append((f"invariants[{i}].never[{k}]", c))
+        for key in ("when", "eventually"):
+            if inv.get(key):
+                conds.append((f"invariants[{i}].{key}", inv[key]))
+        conds_by_owner.append((name, conds))
+    for coll in ("scenarios", "policies"):
+        for i, item in enumerate(model.get(coll) or []):
+            if isinstance(item, dict) and item.get("requires"):
+                label = item.get("name") or f"#{i}"
+                conds_by_owner.append((
+                    label, [(f"{coll}[{i}].requires[{k}]", c) for k, c in enumerate(item["requires"])]
+                ))
+    for i, sc in enumerate(model.get("scenarios") or []):  # v10: 分岐ごとの requires
+        if not isinstance(sc, dict):
+            continue
+        for j, br in enumerate(sc.get("brs") or []):
+            if isinstance(br, dict) and br.get("requires"):
+                label = f"{sc.get('name') or i} → {br.get('evt')}"
+                conds_by_owner.append((
+                    label, [(f"scenarios[{i}].brs[{j}].requires[{k}]", c) for k, c in enumerate(br["requires"])]
+                ))
+    for name, conds in conds_by_owner:
+        for path, c in conds:
+            if not isinstance(c, dict):
+                continue
+            agg = aggs.get(c.get("agg"))
+            if agg is None:
+                findings.append(Finding(
+                    kind="invariant_refs",
+                    path=f"{path}.agg",
+                    message=f"'{name}' の条件の agg '{c.get('agg')}' が aggregates[] に存在しません",
+                    slice={"invariant": name, "agg": c.get("agg")},
+                ))
+                continue
+            known = set(agg.get("states") or []) | {INITIAL_PSEUDO_STATE}  # NONE=生成前
+            for st in c.get("in") or []:
+                if st not in known:
+                    findings.append(Finding(
+                        kind="invariant_refs",
+                        path=f"{path}.in",
+                        message=f"'{name}' の条件の状態 '{st}' が AGG '{agg.get('name')}' の states に存在しません",
+                        slice={"invariant": name, "agg": agg.get("name"), "state": st},
+                    ))
+    return findings
+
+
+# ============================================================
+# フロー到達性・ポリシーとの整合・進行状況（2026-11 追加。すべて warn）
+# ============================================================
+
+
+def _next_targets(sc: dict) -> list[tuple[list[str], str]]:
+    """scenario から `next` / `brs[].next` で進む先を `(その経路で発火する evt 群, 先の scenario 名)` で返す。"""
+    out: list[tuple[list[str], str]] = []
+    nxt = sc.get("next")
+    evts = scenario_evts(sc)
+    if isinstance(nxt, str) and nxt:
+        out.append((evts, nxt))
+    elif isinstance(nxt, dict):
+        for v in nxt.values():
+            if isinstance(v, str) and v:
+                out.append((evts, v))
+    for br in sc.get("brs") or []:
+        if isinstance(br, dict) and br.get("next"):
+            out.append(([br["evt"]] if br.get("evt") else [], br["next"]))
+    return out
+
+
+def _policy_cmds_triggered_by(by_trg: dict[str, list[dict]], evts: list[str]) -> set[str]:
+    """evts から（policy.evt の連鎖も辿って）起動される policies[].cmd の集合。
+
+    `by_trg` は `index_policies_by_trg(model)`（EVT → POLICY の解釈の単一の定義元）。"""
+    out: set[str] = set()
+    seen: set[str] = set()
+    frontier = [e for e in evts if e]
+    while frontier:
+        ev = frontier.pop()
+        if ev in seen:
+            continue
+        seen.add(ev)
+        for p in by_trg.get(ev, []):
+            if p.get("cmd"):
+                out.add(p["cmd"])
+            if p.get("evt"):
+                frontier.append(p["evt"])
+    return out
+
+
+def undeclared_ctx(model: dict) -> list[Finding]:
+    """scenarios / policies / aggregates / queries の `ctx` が contexts[] に宣言されていないものを警告する。
+
+    日本語ラベルの置き場 `contexts[].lang` は BC の下にあるため、BC が無いとラベルを登録できず、
+    HTML のフロー図が英語の識別子のまま出る。フェーズ 3 の仮の ctx でも、BC は同じターンに作る。"""
+    declared = {c.get("name") for c in model.get("contexts") or [] if isinstance(c, dict)}
+    missing: dict[str, str] = {}  # ctx → 最初に使われたパス
+    for key in ("scenarios", "policies", "aggregates", "queries"):
+        for i, it in enumerate(model.get(key) or []):
+            ctx = it.get("ctx") if isinstance(it, dict) else None
+            if isinstance(ctx, str) and ctx and ctx not in declared:
+                missing.setdefault(ctx, f"{key}[{i}].ctx")
+    return [
+        Finding(
+            kind="undeclared_ctx",
+            severity="warn",
+            path=path,
+            message=(
+                f"ctx '{ctx}' は contexts[] に宣言されていません。仮の BC を作ってください: "
+                f"dmlctl add <file> --to=contexts --item='{{name: {ctx}, label_ja: <日本語名>}}'"
+            ),
+            slice={"ctx": ctx},
+        )
+        for ctx, path in missing.items()
+    ]
+
+
+def alt_narrative_entry(model: dict) -> list[Finding]:
+    """`kind: alt` の narrative に `entry` が無いものを警告する。
+
+    entry が無い代替シナリオは散文だけになり、フロー図に展開されない（どのシナリオが
+    代替の流れに属するかが構造に残らない）。フェーズ 2〜3 の散文だけの段階で騒がないよう、
+    フロー連鎖を書き始めた（いずれかの narrative に entry がある）DML だけを対象にする。"""
+    narratives = model.get("narratives") or []
+    if not any(isinstance(n, dict) and n.get("entry") for n in narratives):
+        return []
+    findings: list[Finding] = []
+    for i, n in enumerate(narratives):
+        if not isinstance(n, dict) or n.get("kind") != "alt" or n.get("entry"):
+            continue
+        findings.append(Finding(
+            kind="alt_narrative_entry",
+            severity="warn",
+            path=f"narratives[{i}].entry",
+            message=f"代替シナリオ '{n.get('id') or n.get('title') or i}' に entry がありません（フロー図に展開されません）",
+            slice={"id": n.get("id"), "title": n.get("title")},
+        ))
+    return findings
+
+
+def unreachable_scenario(model: dict) -> list[Finding]:
+    """どの narrative の entry からも辿れないシナリオを警告する。
+
+    辿り方: entry → `next` / `brs[].next` → 発火した evt を trg に持つ policy の cmd を実行する
+    scenario（policy.evt の連鎖も辿る）。フロー連鎖を書き始めた DML だけを対象にする。
+    孤立したシナリオはフロー図に出ず、因果の意味チェックからも漏れる。"""
+    scenarios = [s for s in model.get("scenarios") or [] if isinstance(s, dict) and s.get("name")]
+    entries = [n.get("entry") for n in model.get("narratives") or [] if isinstance(n, dict) and n.get("entry")]
+    if not entries or not scenarios:
+        return []
+    by_name = {s["name"]: s for s in scenarios}
+    by_cmd: dict[str, list[str]] = {}
+    for s in scenarios:
+        if s.get("cmd"):
+            by_cmd.setdefault(s["cmd"], []).append(s["name"])
+    by_trg = index_policies_by_trg(model)
+    reached: set[str] = set()
+    frontier = [e for e in entries if e in by_name]
+    while frontier:
+        name = frontier.pop()
+        if name in reached:
+            continue
+        reached.add(name)
+        sc = by_name[name]
+        for _evts, target in _next_targets(sc):
+            if target in by_name and target not in reached:
+                frontier.append(target)
+        for cmd in _policy_cmds_triggered_by(by_trg, scenario_evts(sc)):
+            for target in by_cmd.get(cmd, []):
+                if target not in reached:
+                    frontier.append(target)
+    findings: list[Finding] = []
+    for i, s in enumerate(model.get("scenarios") or []):
+        if not isinstance(s, dict) or not s.get("name") or s["name"] in reached:
+            continue
+        findings.append(Finding(
+            kind="unreachable_scenario",
+            severity="warn",
+            path=f"scenarios[{i}]",
+            message=(
+                f"シナリオ '{s['name']}' はどの narrative の entry からも辿れません"
+                "（next / brs[].next / policy でつなぐか、代替シナリオの entry にする）"
+            ),
+            slice={"scenario": s["name"], "ctx": s.get("ctx")},
+        ))
+    return findings
+
+
+# POLICY と同じ「自動の主体」とみなす actor（これ以外は人として扱う）。
+# 名前がこれらで終わるもの（ReceptionRobot・DraftingAgent など）も自動の主体とみなす
+_AUTOMATED_ACTORS = ("System", "Scheduler", "Timer", "Clock", "Batch", "Cron", "Robot", "Agent", "Bot")
+
+
+def _is_automated_actor(actor) -> bool:
+    if not isinstance(actor, str) or not actor:
+        return True  # actor 不明は自動扱い（従来どおり警告する）
+    return actor in _AUTOMATED_ACTORS or actor.endswith(_AUTOMATED_ACTORS)
+
+
+def next_bypasses_policy(model: dict) -> list[Finding]:
+    """POLICY が起動する CMD のシナリオへ、そのポリシーの trg を発行しないシナリオから `next` でつないでいるものを警告する。
+
+    ビルダーは「前のシナリオの evt → policy を挿入 → next で policy の CMD を実行するシナリオへ」と描く。
+    前のシナリオが trg を発行していないのに next でつなぐと、図の上では手順の直結に見え、
+    「〜が起きたら〜する」という起動条件（例: 在庫が減ったら焙煎）が消える。
+    人が直接起動する経路も本当にあるなら、actor の違うシナリオに分ける（playbook §6）。
+    行き先シナリオの actor が人（System / Scheduler など自動の主体でない）なら、それは playbook の勧めどおり
+    「人が直接起動する経路」なので警告しない。"""
+    pols_by_cmd: dict[str, list[str]] = {}
+    for p in model.get("policies") or []:
+        if isinstance(p, dict) and p.get("cmd"):
+            pols_by_cmd.setdefault(p["cmd"], []).append(p.get("name") or "?")
+    if not pols_by_cmd:
+        return []
+    by_trg = index_policies_by_trg(model)
+    by_name = {
+        s["name"]: s for s in model.get("scenarios") or [] if isinstance(s, dict) and s.get("name")
+    }
+    findings: list[Finding] = []
+    for i, sc in enumerate(model.get("scenarios") or []):
+        if not isinstance(sc, dict):
+            continue
+        reported: set[str] = set()
+        for evts, target in _next_targets(sc):
+            tgt = by_name.get(target)
+            if not tgt or target in reported:
+                continue
+            cmd = tgt.get("cmd")
+            if cmd not in pols_by_cmd or cmd in _policy_cmds_triggered_by(by_trg, evts):
+                continue
+            if not _is_automated_actor(tgt.get("actor")):
+                continue  # 人の操作として分けたシナリオ（POLICY の自動起動とは別の経路）
+            reported.add(target)
+            pols = pols_by_cmd[cmd]
+            findings.append(Finding(
+                kind="next_bypasses_policy",
+                severity="warn",
+                path=f"scenarios[{i}].next",
+                message=(
+                    f"'{sc.get('name')}' から next で '{target}'（{cmd}）へ直結していますが、{cmd} は"
+                    f" POLICY {', '.join(pols)} が起動します。前のシナリオはその起動イベントを発行していません"
+                ),
+                slice={"from": sc.get("name"), "to": target, "cmd": cmd, "policies": pols, "evts": evts},
+            ))
+    return findings
+
+
+def policy_scenario_overlap(model: dict) -> list[Finding]:
+    """同じ動きを POLICY とシナリオの両方で宣言し、中身が食い違っているものを警告する。
+
+    - policy.cmd と同じ cmd のシナリオがあるのに、policy.evt がそのシナリオの evt に無い
+    - policy.cmd と同じ cmd のシナリオの agg と policy.agg が違う
+    - cmd を持たない副作用専用 POLICY の evt を、シナリオも発行している（同じ通知を二重に書いている）"""
+    scenarios = [s for s in model.get("scenarios") or [] if isinstance(s, dict)]
+    findings: list[Finding] = []
+    for i, p in enumerate(model.get("policies") or []):
+        if not isinstance(p, dict):
+            continue
+        name = p.get("name") or f"#{i}"
+        cmd = p.get("cmd")
+        if cmd:
+            same = [s for s in scenarios if s.get("cmd") == cmd]
+            if not same:
+                continue
+            evts = {e for s in same for e in scenario_evts(s)}
+            if p.get("evt") and p["evt"] not in evts:
+                findings.append(Finding(
+                    kind="policy_scenario_overlap", severity="warn", path=f"policies[{i}].evt",
+                    message=f"POLICY '{name}' の evt '{p['evt']}' が、{cmd} のシナリオの evt（{', '.join(sorted(evts)) or 'なし'}）と食い違います",
+                    slice={"policy": name, "cmd": cmd, "policy_evt": p["evt"], "scenario_evts": sorted(evts)},
+                ))
+            aggs = {s.get("agg") for s in same if s.get("agg")}
+            if p.get("agg") and aggs and p["agg"] not in aggs:
+                findings.append(Finding(
+                    kind="policy_scenario_overlap", severity="warn", path=f"policies[{i}].agg",
+                    message=f"POLICY '{name}' の agg '{p['agg']}' が、{cmd} のシナリオの agg（{', '.join(sorted(aggs))}）と食い違います",
+                    slice={"policy": name, "cmd": cmd, "policy_agg": p["agg"], "scenario_aggs": sorted(aggs)},
+                ))
+        elif p.get("evt"):
+            emitters = [s.get("name") for s in scenarios if p["evt"] in scenario_evts(s)]
+            if emitters:
+                findings.append(Finding(
+                    kind="policy_scenario_overlap", severity="warn", path=f"policies[{i}]",
+                    message=(
+                        f"副作用専用 POLICY '{name}' の evt '{p['evt']}' を、シナリオ {', '.join(emitters)} も発行しています。"
+                        "内部の集約を変えないなら POLICY だけに、変えるならシナリオを書いて POLICY に cmd を付ける"
+                    ),
+                    slice={"policy": name, "evt": p["evt"], "scenarios": emitters},
+                ))
+    return findings
+
+
+def _content_phase(model: dict) -> tuple[str, str] | None:
+    """DML の中身から「少なくともここまでは完了している」フェーズと、その根拠を返す。"""
+    aggs = [a for a in model.get("aggregates") or [] if isinstance(a, dict)]
+    scenarios = [s for s in model.get("scenarios") or [] if isinstance(s, dict)]
+    if any(a.get("transitions") or a.get("attrs") for a in aggs) or any(
+        s.get("rules") or s.get("errs") for s in scenarios
+    ):
+        return "4.6", "遷移・属性・ルール・エラーが書かれている（フェーズ 5 に入っている）"
+    if aggs:
+        return "4.5", "集約が書かれている（フェーズ 4.6 に入っている）"
+    if model.get("policies") or any(
+        isinstance(n, dict) and n.get("entry") for n in model.get("narratives") or []
+    ):
+        return "3", "ポリシーかフロー連鎖（entry）が書かれている（フェーズ 4 に入っている）"
+    if scenarios:
+        return "2", "シナリオが書かれている（フェーズ 3 に入っている）"
+    if model.get("narratives"):
+        return "1", "ストーリーの散文が書かれている（フェーズ 2 に入っている）"
+    return None
+
+
+def phase_drift(model: dict) -> list[Finding]:
+    """`session.phase`（直近完了フェーズ）が、DML の中身から見た進み具合より遅れていたら警告する。
+
+    phase は `dmlctl advance` を手で回さないと進まず、HTML の進捗表示と再開時の判断がずれる。"""
+    inferred = _content_phase(model)
+    if not inferred:
+        return []
+    want, reason = inferred
+    session = model.get("session") if isinstance(model.get("session"), dict) else {}
+    have = str(session.get("phase")) if session.get("phase") is not None else None
+    if have in PHASES and PHASES.index(have) >= PHASES.index(want):
+        return []
+    return [Finding(
+        kind="phase_drift",
+        severity="warn",
+        path="session.phase",
+        message=(
+            f"session.phase が '{have or '未設定'}' ですが、中身から見ると少なくともフェーズ {want} は完了しています"
+            f"（{reason}）。dmlctl advance <file> --phase={want} で進めてください"
+        ),
+        slice={"phase": have, "inferred_at_least": want},
+    )]
+
+
+# ============================================================
+# v10 追加: コンテキストマップ・ハッピーパス・via・lang の置き場
+# ============================================================
+
+
+# 片側の立場を表す rel（上流側: OHS / PL、下流側: Conformist / ACL）は、関係の種類（Customer-Supplier など）や
+# 反対側の立場と組になって正しい（例: 上流が Published-Language、下流が ACL）。食い違いとみなすのは、
+# 関係の種類どうしが違うとき（Customer-Supplier と Shared-Kernel など）と、Separate-Ways が他と並ぶときだけ。
+_SIDE_RELS = {"Open-Host-Service", "Published-Language", "Conformist", "ACL"}
+
+
+def _rels_conflict(rels: set[str]) -> bool:
+    if len(rels) < 2:
+        return False
+    if "Separate-Ways" in rels:
+        return True
+    kinds = rels - _SIDE_RELS
+    return len(kinds) >= 2
+
+
+def context_relation_symmetry(model: dict) -> list[Finding]:
+    """contexts[].up / dn の参照先が実在するか、A.dn ⇔ B.up が食い違っていないかを検査する。
+
+    - up / dn の ctx が contexts[] に無い（error）／自分自身を指す（error）
+    - 向きの食い違い（warn）: A は「B が下流」（A.dn∋B か B.up∋A を A が書く）と言い、
+      B は「A が下流」と言っていて、どちらも相手の言い分を書いていない
+    - rel の食い違い（warn）: A.dn[B] と B.up[A] の rel が両立しない（関係の種類どうしが違う、
+      Separate-Ways が他と並ぶ。上流側の PL / OHS と下流側の ACL / Conformist の組は正しい）
+    片側だけに書くのは可（もう片側に書くかは任意）。"""
+    contexts = [c for c in model.get("contexts") or [] if isinstance(c, dict)]
+    names = {c.get("name") for c in contexts if c.get("name")}
+    findings: list[Finding] = []
+    # (upstream, downstream) -> [(書いた BC, path, entry)]
+    claims: dict[tuple[str, str], list[tuple[str, str, dict]]] = {}
+    for i, c in enumerate(contexts):
+        me = c.get("name") or ""
+        for side in ("up", "dn"):
+            for k, e in enumerate(c.get(side) or []):
+                if not isinstance(e, dict):
+                    continue
+                other = e.get("ctx")
+                path = f"contexts[{i}].{side}[{k}]"
+                if not other:
+                    continue
+                if other == me:
+                    findings.append(Finding(
+                        kind="context_relation_symmetry", path=path,
+                        message=f"BC '{me}' の {side} が自分自身を指しています",
+                        slice={"ctx": me, "side": side},
+                    ))
+                    continue
+                if other not in names:
+                    findings.append(Finding(
+                        kind="context_relation_symmetry", path=f"{path}.ctx",
+                        message=f"BC '{me}' の {side} の ctx '{other}' が contexts[] にありません（typo か BC の宣言漏れ）",
+                        slice={"ctx": me, "side": side, "ref": other, "known": sorted(n for n in names if n)},
+                    ))
+                    continue
+                pair = (other, me) if side == "up" else (me, other)
+                claims.setdefault(pair, []).append((me, path, e))
+    seen: set[frozenset] = set()
+    for (u, d), by in claims.items():
+        key = frozenset((u, d))
+        if key in seen:
+            continue
+        reverse = claims.get((d, u)) or []
+        if reverse:
+            writers_fw = {w for w, _, _ in by}
+            writers_rv = {w for w, _, _ in reverse}
+            # 双方向（どちらも両向きを書いている）は正当。食い違いは「A は A→B だけ、B は B→A だけ」
+            symmetric = {"Partnership", "Shared-Kernel", "Separate-Ways"}
+            all_rels = {e.get("rel") for _, _, e in by + reverse if e.get("rel")}
+            if (writers_fw & writers_rv) and not (all_rels & symmetric):
+                # どちらの BC も相手を上流にも下流にも書いている（互いに up を持ち合う）。S4-F12
+                seen.add(key)
+                findings.append(Finding(
+                    kind="context_relation_symmetry", severity="warn", path=by[0][1],
+                    message=(
+                        f"BC '{u}' と '{d}' が互いを上流にも下流にも書いています（双方向の依存）。"
+                        "playbook §9: 対等に合わせ合うなら rel: Partnership、そうでなければ「どちらの都合に合わせるか」で"
+                        "1 本の上流・下流にそろえ、逆向きの流れは note に書く"
+                    ),
+                    slice={"pair": [u, d], "writers": sorted(writers_fw | writers_rv)},
+                ))
+                continue
+            if not (writers_fw & writers_rv):
+                seen.add(key)
+                findings.append(Finding(
+                    kind="context_relation_symmetry", severity="warn", path=by[0][1],
+                    message=(
+                        f"BC '{u}' と '{d}' の上流・下流が食い違っています: {sorted(writers_fw)} は '{u}' が上流、"
+                        f"{sorted(writers_rv)} は '{d}' が上流と書いています。双方向の流れなら両方の BC に両向きを書くか、"
+                        f"どちらが上流（モデルを決める側）かを決めてそろえる"
+                    ),
+                    slice={"pair": [u, d], "upstream_by": sorted(writers_fw), "reverse_by": sorted(writers_rv)},
+                ))
+                continue
+        rels = {}
+        for w, path, e in by:
+            if e.get("rel"):
+                rels.setdefault(e["rel"], []).append(f"{w}({path})")
+        if _rels_conflict(set(rels)):
+            seen.add(key)
+            findings.append(Finding(
+                kind="context_relation_symmetry", severity="warn", path=by[0][1],
+                message=f"BC '{u}' → '{d}' の rel が両側で食い違っています: {rels}",
+                slice={"pair": [u, d], "rels": rels},
+            ))
+    return findings
+
+
+def _walk_main_path(model: dict, narrative: dict) -> list[tuple[dict, dict | None]]:
+    """narrative の entry から、メインパス（via → terminal==id → 非 terminal → 先頭の分岐）を
+    next / brs[].next で辿り、[(scenario, 選んだ分岐 or None)] を返す（既出で停止）。"""
+    by_name = {
+        s.get("name"): s for s in model.get("scenarios") or [] if isinstance(s, dict) and s.get("name")
+    }
+    flow_id = narrative.get("id") or ""
+    via = narrative.get("via") if isinstance(narrative.get("via"), dict) else None
+    out: list[tuple[dict, dict | None]] = []
+    seen: set[str] = set()
+    cur = narrative.get("entry")
+    while cur and cur not in seen and cur in by_name:
+        seen.add(cur)
+        sc = by_name[cur]
+        br = pick_active_branch(sc, flow_id, via)
+        out.append((sc, br))
+        if br and br.get("terminal"):
+            break
+        nxt = br.get("next") if br else None
+        if not nxt:
+            nv = sc.get("next")
+            nxt = nv if isinstance(nv, str) else (nv.get(flow_id) if isinstance(nv, dict) else None)
+        cur = nxt
+    return out
+
+
+def happy_path_truncated(model: dict) -> list[Finding]:
+    """ハッピーパス（kind: happy の narrative）が brs[].terminal で途中で終わっていないかを検査する（S3-#4）。
+
+    - happy の本線が選んだ分岐の terminal が happy 自身で、同じシナリオの別の分岐には続き（next）がある
+      → 「この分岐が起きたら happy が終わる（失敗する）」の意味で terminal: happy を書いた疑い（warn）。
+        terminal はその分岐で **そのフローが正常に完了する** 宣言。失敗の分岐は代替の narrative の id を書く
+    - happy の本線が、別の narrative の terminal を持つ分岐に乗ってしまう（全分岐が terminal で、happy 向けが無い）
+      → ハッピーパスが代替の流れの終わりで終わる（warn）"""
+    findings: list[Finding] = []
+    for n in model.get("narratives") or []:
+        if not isinstance(n, dict) or n.get("kind") != "happy" or not n.get("entry"):
+            continue
+        hid = n.get("id") or ""
+        path = _walk_main_path(model, n)
+        for pos, (sc, br) in enumerate(path, start=1):
+            if not br or not br.get("terminal"):
+                continue
+            term = br["terminal"]
+            sname = sc.get("name")
+            siblings = [b for b in sc.get("brs") or [] if isinstance(b, dict) and b is not br]
+            continuing = [b for b in siblings if b.get("next")]
+            if term == hid and continuing:
+                findings.append(Finding(
+                    kind="happy_path_truncated", severity="warn",
+                    path=f"scenarios[name={sname}].brs",
+                    message=(
+                        f"ハッピーパス '{hid}' が {pos} 手目の '{sname}' の分岐 '{br.get('evt')}'（terminal: {hid}）で終わります。"
+                        f"同じシナリオの分岐 {[b.get('evt') for b in continuing]} には続き（next）があります。"
+                        f"terminal は「その分岐でそのフローが正常に終わる」宣言です。失敗・例外の分岐なら terminal には"
+                        f"代替の narrative の id を書く（ハッピーパスは続きのある分岐をたどる）"
+                    ),
+                    slice={"narrative": hid, "scenario": sname, "evt": br.get("evt"), "step": pos,
+                           "continuing": [b.get("evt") for b in continuing]},
+                ))
+            elif term != hid:
+                findings.append(Finding(
+                    kind="happy_path_truncated", severity="warn",
+                    path=f"scenarios[name={sname}].brs",
+                    message=(
+                        f"ハッピーパス '{hid}' が {pos} 手目の '{sname}' で、代替の流れ '{term}' の終わり"
+                        f"（分岐 '{br.get('evt')}'）に乗って終わります。ハッピーパスがたどる分岐が無いので、"
+                        f"続きの分岐を足すか、narratives[id={hid}].via で通る分岐を指定する"
+                    ),
+                    slice={"narrative": hid, "scenario": sname, "evt": br.get("evt"), "terminal": term, "step": pos},
+                ))
+    return findings
+
+
+def alt_narrative_without_via(model: dict) -> list[Finding]:
+    """代替の narrative が分岐のあるシナリオを通るのに via が無く、既定の分岐（先頭など）を
+    たどった結果がハッピーパスと同じ道になっているものを警告する（S2-#4・S3-#6）。
+
+    via（{scenario名: brs[].evt}）を書かないと、分岐では先頭（terminal を持たない）分岐をたどるため、
+    「期限超過」「分納」などの肝心の分岐が図にも flow-causality にも出ない。"""
+    narratives = [n for n in model.get("narratives") or [] if isinstance(n, dict)]
+    happy = next((n for n in narratives if n.get("kind") == "happy" and n.get("entry")), None)
+    if happy is None:
+        return []
+    happy_steps = {(sc.get("name"), (br or {}).get("evt")) for sc, br in _walk_main_path(model, happy)}
+    findings: list[Finding] = []
+    for i, n in enumerate(model.get("narratives") or []):
+        if not isinstance(n, dict) or n.get("kind") != "alt" or not n.get("entry"):
+            continue
+        nid = n.get("id") or ""
+        via = n.get("via") if isinstance(n.get("via"), dict) else {}
+        path = _walk_main_path(model, n)
+        undirected = [
+            sc.get("name") for sc, br in path
+            if len([b for b in sc.get("brs") or [] if isinstance(b, dict)]) >= 2
+            and sc.get("name") not in via
+            and not (br and br.get("terminal") == nid)
+        ]
+        if not undirected:
+            continue
+        steps = {(sc.get("name"), (br or {}).get("evt")) for sc, br in path}
+        if steps and steps <= happy_steps:
+            findings.append(Finding(
+                kind="alt_narrative_without_via", severity="warn", path=f"narratives[{i}].via",
+                message=(
+                    f"代替の流れ '{nid}' が分岐のあるシナリオ {undirected} で既定の分岐をたどり、ハッピーパスと同じ道になっています。"
+                    f"通る分岐を via で指定する（例: dmlctl set <file> --path='narratives[id={nid}].via' "
+                    f"--value='{{{undirected[0]}: <brs[].evt>}}'）"
+                ),
+                slice={"narrative": nid, "undirected": undirected},
+            ))
+    return findings
+
+
+def lang_ctx_mismatch(model: dict) -> list[Finding]:
+    """日本語ラベルが、要素の ctx と違う BC の lang にだけ登録されているものを警告する（S1-#14・S3-#14）。
+
+    - scenarios の cmd / evt / brs[].evt、policies の name / cmd / evt、aggregates の name が、
+      自分の ctx の lang には無く、別の BC の lang にだけある（シナリオを別 BC に移したときのラベルの置き忘れ）
+    - lang.states のキー（v10: `STATE` か `Agg.STATE`）が、その BC の集約の状態に無い
+      （`Agg.STATE` は同じ BC の 2 集約が同じ状態名を持つときの書き分け）"""
+    langs: dict[str, dict] = {}
+    for _i, ctx, lang in _iter_ctx_lang(model):
+        if ctx.get("name"):
+            langs[ctx["name"]] = lang
+    if not langs:
+        return []
+    external = external_contexts(model)
+
+    def _cats_has(ctx: str, cat: str, name: str) -> bool:
+        d = (langs.get(ctx) or {}).get(cat) or {}
+        return isinstance(d, dict) and name in d
+
+    findings: list[Finding] = []
+    reported: set[tuple[str, str, str]] = set()
+
+    def _check(item_ctx, cat: str, name, path: str) -> None:
+        if not isinstance(name, str) or not name or not item_ctx or item_ctx in external:
+            return
+        if item_ctx not in langs or _cats_has(item_ctx, cat, name):
+            return
+        others = [c for c in langs if c != item_ctx and _cats_has(c, cat, name)]
+        if not others or (item_ctx, cat, name) in reported:
+            return
+        reported.add((item_ctx, cat, name))
+        findings.append(Finding(
+            kind="lang_ctx_mismatch", severity="warn", path=path,
+            message=(
+                f"'{name}' の ctx は '{item_ctx}' ですが、日本語ラベルは BC {others} の lang.{cat} にだけあります。"
+                f"ctx の BC の lang.{cat} に移す（ctx を移したときの置き忘れ）か、ctx を見直す"
+            ),
+            slice={"identifier": name, "ctx": item_ctx, "category": cat, "found_in": others},
+        ))
+
+    for i, sc in enumerate(model.get("scenarios") or []):
+        if not isinstance(sc, dict):
+            continue
+        c = sc.get("ctx")
+        _check(c, "cmds", sc.get("cmd"), f"scenarios[{i}].cmd")
+        _check(c, "evts", sc.get("evt"), f"scenarios[{i}].evt")
+        for j, br in enumerate(sc.get("brs") or []):
+            if isinstance(br, dict):
+                _check(c, "evts", br.get("evt"), f"scenarios[{i}].brs[{j}].evt")
+    for i, p in enumerate(model.get("policies") or []):
+        if not isinstance(p, dict):
+            continue
+        c = p.get("ctx")
+        _check(c, "pols", p.get("name"), f"policies[{i}].name")
+    for i, a in enumerate(model.get("aggregates") or []):
+        if isinstance(a, dict):
+            _check(a.get("ctx"), "aggs", a.get("name"), f"aggregates[{i}].name")
+
+    # lang.states のキー
+    states_by_ctx: dict[str, dict[str, set[str]]] = {}
+    for a in model.get("aggregates") or []:
+        if isinstance(a, dict) and a.get("ctx") and a.get("name"):
+            states_by_ctx.setdefault(a["ctx"], {})[a["name"]] = set(a.get("states") or [])
+    for i, ctx, lang in _iter_ctx_lang(model):
+        cname = ctx.get("name") or ""
+        st = lang.get("states") or {}
+        if not isinstance(st, dict) or cname not in states_by_ctx:
+            continue
+        aggs = states_by_ctx[cname]
+        all_states = set().union(*aggs.values()) if aggs else set()
+        for key in st:
+            if not isinstance(key, str):
+                continue
+            if "." in key:
+                agg_name, _, state = key.partition(".")
+                ok = state in aggs.get(agg_name, set())
+                why = (f"BC '{cname}' に集約 '{agg_name}' がありません" if agg_name not in aggs
+                       else f"集約 '{agg_name}' の states に '{state}' がありません")
+            else:
+                ok = key in all_states
+                why = f"BC '{cname}' のどの集約の states にもありません"
+            if not ok:
+                findings.append(Finding(
+                    kind="lang_ctx_mismatch", severity="warn", path=f"contexts[{i}].lang.states.{key}",
+                    message=f"lang.states の '{key}' — {why}（typo・改名漏れ・別 BC への置き忘れ）",
+                    slice={"ctx": cname, "key": key},
+                ))
+    return findings
+
+
+_OPEN_MARK = re.compile(r"\[\?\]|［[?？]］|仮決め|仮置き|AI が仮")
+_Q_REF = re.compile(r"\b([Qq]-?\d+)\b")
+
+
+def prose_open_marker(model: dict) -> list[Finding]:
+    """フェーズ 6（棚卸し）以降に、散文に「[?]」「仮決め」などの未確定の印が残っていないかを検査する（S4-F14）。
+
+    決定（decisions[]）が確定しても、narratives の prose や集約の purpose / background に書いた
+    「[?]」「AI が仮決め」は自動では消えない。棚卸しの散文の見直し漏れを warn で知らせる。
+    対象: narratives[].title / prose、aggregates[].purpose / background、contexts[].description / note"""
+    session = model.get("session") if isinstance(model.get("session"), dict) else {}
+    idx = phase_index(session.get("phase"))
+    if idx is None or idx < (phase_index("6") or 0):
+        return []
+    findings: list[Finding] = []
+    q_status = {
+        str(q.get("id")): q.get("status") for q in model.get("questions") or [] if isinstance(q, dict) and q.get("id")
+    }
+    targets = [("narratives", ("title", "prose")), ("aggregates", ("purpose", "background")),
+               ("contexts", ("description", "note"))]
+    for top, keys in targets:
+        for i, el in enumerate(model.get(top) or []):
+            if not isinstance(el, dict):
+                continue
+            for k in keys:
+                text = el.get(k)
+                if not isinstance(text, str):
+                    continue
+                m = _OPEN_MARK.search(text)
+                if not m:
+                    continue
+                # 近くでまだ open の質問を指していれば、未決として正しく残っている（指摘しない）
+                near = text[max(0, m.start() - 40): m.end() + 40]
+                refs = [r for r in _Q_REF.findall(near) if r in q_status]
+                if any(q_status[r] != "closed" for r in refs):
+                    continue
+                start = max(0, m.start() - 20)
+                findings.append(Finding(
+                    kind="prose_open_marker", severity="warn", path=f"{top}[{i}].{k}",
+                    message=(
+                        f"{top}[{el.get('id') or el.get('name') or i}].{k} に未確定の印「{m.group(0)}」が残っています"
+                        f"（…{text[start:m.end() + 20].strip()}…）。決まったなら散文を決定に合わせて書き直す。"
+                        + (f"指している {', '.join(refs)} は closed です" if refs else
+                           "未決なら questions[] に起票し、印の近くに id（例: Q3）を書く")
+                    ),
+                    slice={"marker": m.group(0)},
+                ))
+    return findings
+
+
 CHECKS: dict[str, Callable[[dict], list[Finding]]] = {
     "orphan_agg": orphan_agg,
     "dangling_cmd": dangling_cmd,
@@ -1134,4 +2291,69 @@ CHECKS: dict[str, Callable[[dict], list[Finding]]] = {
     "bc_vocabulary_collision": bc_vocabulary_collision,
     "crud_cmd_naming": crud_cmd_naming,
     "subdomain_classification": subdomain_classification,
+    "transition_state_integrity": transition_state_integrity,
+    "scenario_agg_consistency": scenario_agg_consistency,
+    "evt_ownership": evt_ownership,
+    "policy_agg_consistency": policy_agg_consistency,
+    "policy_cycle": policy_cycle,
+    "state_dead_end": state_dead_end,
+    "invariant_refs": invariant_refs,
+    "undeclared_ctx": undeclared_ctx,
+    "alt_narrative_entry": alt_narrative_entry,
+    "unreachable_scenario": unreachable_scenario,
+    "next_bypasses_policy": next_bypasses_policy,
+    "policy_scenario_overlap": policy_scenario_overlap,
+    "phase_drift": phase_drift,
+    "context_relation_symmetry": context_relation_symmetry,
+    "happy_path_truncated": happy_path_truncated,
+    "prose_open_marker": prose_open_marker,
+    "alt_narrative_without_via": alt_narrative_without_via,
+    "lang_ctx_mismatch": lang_ctx_mismatch,
 }
+
+
+# ============================================================
+# フェーズに合わない指摘の扱い（v10・S2-#14）
+# ============================================================
+# 「このフェーズが完了したら error として扱う」最小フェーズ。session.phase（直近に完了したフェーズ）が
+# これより前なら、error を warn に下げる（まだ書く段階に来ていないものを違反として止めない）。
+# session が無い DML（古い DML）は下げない。session はあるが phase が未設定なら「何も完了していない」扱い。
+CHECK_MIN_PHASE: dict[str, str] = {
+    "language_coverage": "3",          # 仮の BC と lang はフェーズ 3 で書く
+    "subdomain_classification": "4.5",  # サブドメイン分類はフェーズ 4.5
+    "orphan_agg": "4.6",               # 集約はフェーズ 4.6 で作り、シナリオの agg を付ける
+    "agg_purpose_minlength": "4.6",
+    "state_reachability": "5",         # transitions はフェーズ 5
+    "dangling_cmd": "5",
+    "transition_state_integrity": "5",
+    "orphan_event": "5",               # events はフェーズ 5（params とともに）
+    "question_decision_link": "6",     # closed と decision_id の紐付けはフェーズ 6 の棚卸し
+}
+
+
+def _completed_phase_index(model: dict) -> int | None:
+    """session.phase の位置（session が無ければ None＝下げない、phase 未設定なら -1）。"""
+    session = model.get("session")
+    if not isinstance(session, dict):
+        return None
+    idx = phase_index(session.get("phase"))
+    return -1 if idx is None else idx
+
+
+def run_check(name: str, model: dict) -> list[Finding]:
+    """CHECKS[name] を実行し、フェーズに合わない error を warn に下げて返す。"""
+    findings = CHECKS[name](model)
+    min_phase = CHECK_MIN_PHASE.get(name)
+    if not findings or not min_phase:
+        return findings
+    done = _completed_phase_index(model)
+    if done is None or done >= PHASES.index(min_phase):
+        return findings
+    have = PHASES[done] if done >= 0 else "未設定"
+    for f in findings:
+        if f.severity == "error":
+            f.severity = "warn"
+            f.message += (
+                f"（フェーズ {min_phase} の完了後に違反として扱う観点。いまは session.phase={have} なので警告）"
+            )
+    return findings

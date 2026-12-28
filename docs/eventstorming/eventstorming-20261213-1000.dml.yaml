@@ -1,0 +1,257 @@
+# ⚠ This file is managed by dmlctl (.claude/skills/eventstorming-facilitator/scripts/dmlctl.py).
+# AI agents must use `dmlctl view/init/set/add/remove/update` and MUST NOT edit this file directly
+# (PreToolUse hook blocks direct Read/Edit/Write). Humans may edit outside Claude Code.
+
+# =============================================================================
+# DML テンプレート — 新規 EventStorming セッション
+# =============================================================================
+# `dmlctl init <file> --session-id=... --domain=...` がこのテンプレートから
+# session 入りの空 DML を生成する。以降は dmlctl set/add/update で育てる。
+#
+# 全フィールドは optional。空 YAML（{} のみ）でも valid（進行中セッション許容）。
+# HTML（dist/eventstorming/*.html）は本 YAML のみから自動生成される。
+#
+# 各フィールドの書き方の正典：
+#   - 型・必須・enum      → references/dml.schema.yaml（書く前に `dmlctl hint --path=<a.b.c>`）
+#   - 設計判断・モデリングルール → references/ddd-playbook.md（DDD 概念軸の正典）
+#   - 記入済みのフル例    → examples/sample.dml.yaml
+# =============================================================================
+#
+# トップレベルフィールド一覧（記入順の目安 = フェーズ進行順）：
+#
+#   session:      # セッションメタ（id / domain / phase / status / goal / started_at）
+#                 # phase の前進は `dmlctl advance` を使う（enum 検証つき）
+#
+#   narratives:   # 散文＋フロー起点。kind: happy は 1 本（400〜600 字）、
+#                 # kind: alt は複数可（100〜200 字）。entry 指定で §2 フロー図を駆動
+#
+#   domains:      # サブドメイン分類（subs[].type: CORE/SUPPORTING/GENERIC_SUBDOMAIN）
+#
+#   contexts:     # BC 宣言。name / description（散文）/ lang（英→日辞書：
+#                 # aggs/actors/cmds/evts/pols/qrys/vos）/ up / dn / aggs（AGG 名簿）
+#
+#   aggregates:   # AGG 詳細。name / ctx / purpose / background / constraints /
+#                 # states / transitions / attrs / events
+#                 # 生成 CMD は transitions に書かない（ddd-playbook §8「transitions[] の初期化規約」）
+#
+#   scenarios:    # CMD 実行ユースケース。name（日本語・アクター＋行為）/ ctx / actor /
+#                 # cmd / evt|brs / agg / rules / errs / next（フロー連鎖）
+#
+#   policies:     # EVENTUAL-TX 専用。trg（単一）or trgs（join/OR）/ cmd / evt /
+#                 # bulk（true なら qry 必須）/ within（遅延許容 SLA）
+#
+#   decisions:    # 意思決定ログ。topic / chosen / options[]（name/label/why/why_not）/ affects
+#
+#   questions:    # オープンクエスチョン（status: open|closed、closed は decision_id 必須）
+#   actions:      # 次のアクション（done フラグで進捗管理。`dmlctl action` で更新）
+#   queries:      # リードモデル候補（name / ctx / purpose / users / sources / formula)
+#
+# aggregates / policies / scenarios を足したら、所属 BC の contexts[].lang にも
+# 英→日ラベルを同時登録する（漏れは language_coverage チェックが検出）。
+# =============================================================================
+session:
+  id: xmas-cake-preorder
+  domain: クリスマスケーキの予約販売（数店舗の洋菓子チェーン・セントラル工房で一括製造）
+  status: Phase 1 (スコープ確認中)
+  html_link: ../../dist/eventstorming/eventstorming-20261213-1000.html
+  goal: クリスマスケーキの予約システムを作る（入れ替える）ための業務モデルを整理する
+  note: '範囲: 予約の受付・変更・キャンセル／作る数の決定と製造／当日の受け渡し／取りに来なかった分・売れ残りの扱い。予約の窓口: 各店舗の店頭と自社サイト・アプリ（店頭は現状は紙の予約票。新しいシステムでは紙をやめ、その場で入力する: D2）。受け取り: 予約した店舗の店頭でだけ受け取る（別の店舗での受け取り・配送はしない）。支払い: 予約するときに全額前払い。受け取り日時: 日付だけ選んでもらう（時間帯の枠はない）。予約の上限: 商品ごとにチェーン全体で上限がある（店頭とネットで同じ枠を取り合う）。予約の締切: 受け取り日によらず全員同じ日。変更: 予約の中身は変えられない（キャンセルして予約し直す）。キャンセル: 受け付ける。締切前なら全額返金して上限に空きを戻す。締切後は返金しない（D1）。製造数: 締切後、予約数＋当日売りの分。当日売りの分は昨年の実績から決まった割合で自動的に決まる。配送: 工房から受け取り日ごとに、その日の朝店舗へ届く。取りに来なかった分: 受け取り日の閉店後、翌日の店頭で当日売りに出す'
+  phase: '3'
+questions:
+  - id: Q1
+    topic: 予約の締切日は具体的に何月何日か（全員共通の 1 日）
+    why: 締切が工房の製造数を確定するきっかけになるかを決めるため。12/20 は質問の例として出しただけで未確認
+    status: open
+  - id: Q2
+    topic: キャンセルしたときの返金の扱い（締切前後で変わるか）
+    why: 最初は「いつでも返金しない」と回答。キャンセルを受け付けて枠を戻すと決まったので、回答者から聞き直しの依頼があった
+    status: closed
+    note: '聞き直しの回答: 締切前なら全額返金、締切後は返金しない（2026-12-13）'
+    decision_id: D1
+  - id: Q3
+    topic: 受け取り日として選べる日付の範囲と、予約受付の開始日
+    why: 物語では日付を書いていない。選択肢の例（12/22〜25）は未確認
+    status: open
+  - id: Q4
+    topic: 工房で作ったケーキを、受け取り日ごとに各店舗へ届けているか（前日にまとめて届けるのか）
+    why: 物語の仮置き。製造と店舗への配送の区切りがモデルの境目になるため
+    status: closed
+    note: '回答: 受け取り日ごとに、その日の朝届く（2026-12-13）。業務の事実なので決定は作らない'
+  - id: Q5
+    topic: アプリを使わず店頭で予約したお客さんは、受け取りのとき何で予約を確かめるか
+    why: 確認手段がアプリの QR コードだけだと、店頭予約のお客さんが受け取れない
+    status: closed
+    decision_id: D3
+  - id: Q6
+    topic: アプリ登録を断るお客さん（スマホを持たない人など）の店頭予約はどうするか
+    why: D3 で店頭予約にもアプリ登録をお願いすることにしたが、断られた場合の扱いが決まっていない
+    status: open
+narratives:
+  - id: happy-path
+    title: 予約から受け取りまで
+    kind: happy
+    prose: "チェーンの各店舗の店頭と自社サイト・アプリで、クリスマスケーキの予約受付が始まる。お客さんは商品と個数、受け取る店舗、受け取り日（日付だけ。時間帯の枠はない）を選び、その場で代金を全額支払う。商品ごとにチェーン全体の予約上限があり、店頭の予約（スタッフがその場で入力する）もネットの予約も同じ枠を使うので、上限に達した商品はどの窓口でも予約できなくなる。\n予約締切日（全員共通の 1 日）を過ぎると、予約数が確定する。工房は商品ごとの予約数に、昨年の実績から決まった割合の当日売りの分を足して製造数を決め、受け取り日ごとに製造して各店舗へ届ける。\n受け取り日、お客さんは予約した店舗の店頭に来て、予約を確かめてもらい、ケーキを受け取る。支払いは済んでいるので、その場のやり取りは受け渡しだけで終わる。\n当日売りの分は、予約なしで来たお客さんに店頭で販売する。\n\n"
+  - id: cancel-before-deadline
+    title: 締切前にキャンセル・予約し直す
+    kind: alt
+    prose: "予約したお客さんが、締切前に「やっぱりやめたい」と店頭かネットで申し出る。締切前なのでキャンセルを受け付け、代金を全額返金する。その分の予約枠はチェーン全体の上限に戻り、ほかのお客さんが予約できるようになる。\n受け取り日や商品を変えたいときも、予約の中身は変えられない。いったんキャンセルして（締切前なので全額返金）、あらためて予約し直してもらう。\n締切後に申し出があった場合もキャンセルは受け付けるが、返金はしない。製造数はすでに決まっているので、そのケーキはそのまま作られる。\n"
+  - id: no-show
+    title: 受け取り日に来なかった
+    kind: alt
+    prose: "受け取り日の閉店までに、予約したお客さんが店舗に来なかった。代金は前払いで受け取っており、返金はしない。取りに来なかったケーキは、翌日の店頭で当日売りとして販売する。\n"
+  - id: sold-out
+    title: 上限に達して予約できない
+    kind: alt
+    prose: "人気の商品が締切前にチェーン全体の上限に達した。店頭でもネットでもその商品は予約できなくなり、お客さんにはほかの商品をすすめる。締切前に誰かがキャンセルすると枠が戻り、また予約できるようになる。\n"
+contexts:
+  - label_ja: 予約受付
+    lang:
+      actors:
+        Customer: お客さん
+        StoreStaff: 店舗スタッフ
+      cmds:
+        CancelReservation: 予約をキャンセルする
+        PlaceReservation: ケーキを予約する
+      evts:
+        ReservationCancelled: 予約がキャンセルされた
+        ReservationPlaced: 予約された
+    name: reservation
+  - label_ja: 工房での製造
+    lang:
+      actors:
+        Baker: 工房スタッフ
+      cmds:
+        BakeCakes: ケーキを製造する
+        DeliverCakesToStore: 店舗へケーキを届ける
+      evts:
+        CakesBaked: ケーキが製造された
+        CakesDeliveredToStore: 店舗にケーキが届いた
+    name: production
+  - label_ja: 店頭での受け渡し・販売
+    lang:
+      actors:
+        StoreStaff: 店舗スタッフ
+      cmds:
+        HandOverReservedCake: 予約のケーキを引き渡す
+        MoveUncollectedCakeToWalkIn: 取りに来なかったケーキを当日売りに回す
+        SellWalkInCake: 当日売りのケーキを販売する
+        MarkDownLeftoverCake: 売れ残ったケーキを値下げする
+      evts:
+        ReservedCakeHandedOver: 予約のケーキが引き渡された
+        UncollectedCakeMovedToWalkIn: 取りに来なかったケーキが当日売りに回された
+        WalkInCakeSold: 当日売りのケーキが売れた
+        LeftoverCakeMarkedDown: 売れ残ったケーキが値下げされた
+    name: store-sales
+scenarios:
+  - actor: Customer
+    cmd: PlaceReservation
+    ctx: reservation
+    evt: ReservationPlaced
+    name: お客さんがネットでケーキを予約する
+    pivotal: true
+  - actor: StoreStaff
+    cmd: PlaceReservation
+    ctx: reservation
+    evt: ReservationPlaced
+    name: 店舗スタッフが店頭で予約を受け付ける
+    rules:
+      - rule: 店頭の予約は紙に書かず、受け付けたその場でシステムに入力する（その時点でチェーン全体の上限を使う）
+        why: 店頭とネットが同じ上限を取り合うため（D2）
+      - rule: 店頭で予約するお客さんにもアプリ登録をお願いし、予約はそのお客さんのアカウントに紐づける
+        why: 受け取りの確かめ方をアプリの QR コードにそろえるため（D3）
+  - actor: Customer
+    cmd: CancelReservation
+    ctx: reservation
+    evt: ReservationCancelled
+    name: お客さんが予約をキャンセルする
+  - actor: Baker
+    cmd: BakeCakes
+    ctx: production
+    evt: CakesBaked
+    name: 工房スタッフがケーキを製造する
+    pivotal: true
+  - actor: Baker
+    cmd: DeliverCakesToStore
+    ctx: production
+    evt: CakesDeliveredToStore
+    name: 工房スタッフが店舗へケーキを届ける
+  - actor: StoreStaff
+    cmd: HandOverReservedCake
+    ctx: store-sales
+    evt: ReservedCakeHandedOver
+    name: 店舗スタッフが予約のケーキを引き渡す
+    pivotal: true
+    rules:
+      - rule: 予約はアプリの QR コードで確かめてから引き渡す
+        why: 受け取りに来た人が予約した本人（の代理）であることを確かめるため。回答者の選択
+  - actor: StoreStaff
+    cmd: SellWalkInCake
+    ctx: store-sales
+    evt: WalkInCakeSold
+    name: 店舗スタッフが当日売りのケーキを販売する
+  - actor: StoreStaff
+    cmd: MoveUncollectedCakeToWalkIn
+    ctx: store-sales
+    evt: UncollectedCakeMovedToWalkIn
+    name: 店舗スタッフが取りに来なかったケーキを当日売りに回す
+  - name: 店舗スタッフが売れ残ったケーキを値下げする
+    ctx: store-sales
+    actor: StoreStaff
+    cmd: MarkDownLeftoverCake
+    evt: LeftoverCakeMarkedDown
+    rules:
+      - rule: 当日売りで閉店までに売れ残ったケーキは、値下げして翌日も売る
+        why: 回答者の選択（売れ残りの扱い）
+decisions:
+  - id: D1
+    topic: お客さん都合でキャンセルしたときの返金
+    chosen: refund-before-deadline
+    decided_by: user
+    options:
+      - name: refund-before-deadline
+        label: 締切前なら全額返金、締切後は返金しない
+        adopted: true
+        why: キャンセルを受け付けて締切前なら枠を戻すと決めたので、それに合わせて締切前は全額返す（回答者が聞き直しで選択）
+      - name: never-refund
+        label: いつでも返金しない
+        note: 最初の回答。キャンセルを受け付けることになり、聞き直しで置き換えた
+      - name: fee-after-deadline
+        label: 締切後はキャンセル料を引いて返金
+      - name: manager-judges
+        label: その都度、店長が判断する
+    affects:
+      - CancelReservation
+    note: '選び直し: いつでも返金しない → 締切前なら全額返金（2026-12-13）'
+  - id: D2
+    topic: 店頭の予約をいつチェーン全体の上限に数えるか
+    chosen: enter-on-the-spot
+    decided_by: user
+    options:
+      - name: enter-on-the-spot
+        label: 新しいシステムでは紙をやめて、その場で入力する
+        adopted: true
+        why: 店頭とネットが同じ上限を取り合うので、受け付けたその場で枠を使わないと、上限を超えて予約を取ってしまう
+      - name: staff-enters-paper-immediately
+        label: 紙の予約票を書いてもらい、その場でスタッフが入力する
+      - name: batch-after-closing
+        label: 閉店後にまとめて入力する
+    affects:
+      - PlaceReservation
+      - reservation
+    note: 回答者は理由を述べていない。why は「店頭とネットが同じ上限を取り合う」という既出の事実から AI が推したもの
+  - id: D3
+    topic: 店頭で予約したお客さんの、受け取り時の確かめ方
+    chosen: require-app-registration
+    decided_by: user
+    options:
+      - name: require-app-registration
+        label: 店頭予約でもアプリ登録をお願いする
+        adopted: true
+        why: 受け取りの確かめ方をアプリの QR コード 1 つにそろえられる（回答者の選択。理由は AI が補足）
+      - name: printed-qr-slip
+        label: 店頭でも QR コードを印刷した控えを渡す
+      - name: reservation-number-slip
+        label: 店頭予約の人は予約番号の控えで確かめる
+    affects:
+      - PlaceReservation
+      - HandOverReservedCake

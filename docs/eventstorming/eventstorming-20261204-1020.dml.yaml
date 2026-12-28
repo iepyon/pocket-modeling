@@ -1,0 +1,1074 @@
+# ⚠ This file is managed by dmlctl (.claude/skills/eventstorming-facilitator/scripts/dmlctl.py).
+# AI agents must use `dmlctl view/init/set/add/remove/update` and MUST NOT edit this file directly
+# (PreToolUse hook blocks direct Read/Edit/Write). Humans may edit outside Claude Code.
+
+# =============================================================================
+# DML テンプレート — 新規 EventStorming セッション
+# =============================================================================
+# `dmlctl init <file> --session-id=... --domain=...` がこのテンプレートから
+# session 入りの空 DML を生成する。以降は dmlctl set/add/update で育てる。
+#
+# 全フィールドは optional。空 YAML（{} のみ）でも valid（進行中セッション許容）。
+# HTML（dist/eventstorming/*.html）は本 YAML のみから自動生成される。
+#
+# 各フィールドの書き方の正典：
+#   - 型・必須・enum      → references/dml.schema.yaml（書く前に `dmlctl hint --path=<a.b.c>`）
+#   - 設計判断・モデリングルール → references/ddd-playbook.md（DDD 概念軸の正典）
+#   - 記入済みのフル例    → examples/sample.dml.yaml
+# =============================================================================
+#
+# トップレベルフィールド一覧（記入順の目安 = フェーズ進行順）：
+#
+#   session:      # セッションメタ（id / domain / phase / status / goal / started_at）
+#                 # phase の前進は `dmlctl advance` を使う（enum 検証つき）
+#
+#   narratives:   # 散文＋フロー起点。kind: happy は 1 本（400〜600 字）、
+#                 # kind: alt は複数可（100〜200 字）。entry 指定で §2 フロー図を駆動
+#
+#   domains:      # サブドメイン分類（subs[].type: CORE/SUPPORTING/GENERIC_SUBDOMAIN）
+#
+#   contexts:     # BC 宣言。name / description（散文）/ lang（英→日辞書：
+#                 # aggs/actors/cmds/evts/pols/qrys/vos）/ up / dn / aggs（AGG 名簿）
+#
+#   aggregates:   # AGG 詳細。name / ctx / purpose / background / constraints /
+#                 # states / transitions / attrs / events
+#                 # 生成 CMD は transitions に書かない（ddd-playbook §8「transitions[] の初期化規約」）
+#
+#   scenarios:    # CMD 実行ユースケース。name（日本語・アクター＋行為）/ ctx / actor /
+#                 # cmd / evt|brs / agg / rules / errs / next（フロー連鎖）
+#
+#   policies:     # EVENTUAL-TX 専用。trg（単一）or trgs（join/OR）/ cmd / evt /
+#                 # bulk（true なら qry 必須）/ within（遅延許容 SLA）
+#
+#   decisions:    # 意思決定ログ。topic / chosen / options[]（name/label/why/why_not）/ affects
+#
+#   questions:    # オープンクエスチョン（status: open|closed、closed は decision_id 必須）
+#   actions:      # 次のアクション（done フラグで進捗管理。`dmlctl action` で更新）
+#   queries:      # リードモデル候補（name / ctx / purpose / users / sources / formula)
+#
+# aggregates / policies / scenarios を足したら、所属 BC の contexts[].lang にも
+# 英→日ラベルを同時登録する（漏れは language_coverage チェックが検出）。
+# =============================================================================
+session:
+  id: es-20261204-1020
+  domain: 中堅メーカーの受発注と外部連携
+  phase: '7'
+  status: Phase 7 完了（自動実行）。v10 の書き方に移行済み（2026-12-04）。AI 決定 9 件と AI が決めた要素 10 件は本人未確認
+  started_at: '2026-12-04T10:20:00+09:00'
+  html_link: ../../dist/eventstorming/eventstorming-20261204-1020.html
+  goal: 基幹（受注管理）刷新に向けて、受注〜出荷〜売上計上〜請求締めの流れと、3PL・会計パッケージ・取引先EDIとの連携の境界、部署ごとに意味が違う言葉（出荷・確定・締め）を一枚の地図で合意する
+questions:
+  - id: Q1
+    topic: 返品・赤黒訂正（売上取消）を範囲に入れるか
+    why: ペルソナは「たぶん入れたほうがいいけど、おまかせ」。入れると会計連携の訂正仕訳が論点になる
+    status: closed
+    decision_id: D1
+  - id: Q2
+    topic: 3PL への出荷指示の締め時刻（前日 15 時か 16 時か）
+    why: ペルソナは「15 時だったと思うが最近 16 時に変わったかも」。締め時刻は分納・納期回答の約束に効くので AI が決めない
+    status: open
+  - id: Q3
+    topic: 営業が取引先に「出荷しました」と伝えるのを、出荷指示の時点から実績の時点に変えられるか
+    why: 営業の「出荷」と経理の「出荷」（売上の基準日）がずれる根本。業務ルールの変更は本人の判断
+    status: open
+  - id: Q4
+    topic: 会計パッケージを今後 5 年で替える予定はあるか
+    why: D5（会計パッケージにそのまま合わせる）は、替えない前提で選んだ
+    status: open
+  - id: Q5
+    topic: 月次締めのあとに届いた出荷実績・実績の訂正の売上を、どの月に計上するか（いまは翌月で計上し直している「と思う」、前月に入れて監査で指摘されたこともある）
+    why: モデル検査で「締めのあとに出荷完了した分が売上に載らない」反例が出た（DispatchedGoodsAreBilled）。計上の月の決まりは経理の判断
+    status: open
+    note: 'モデル検査（liveness DispatchedGoodsAreBilled）の反例（T22）: 3PL が出荷完了 → 自動の売上計上が拒否され、請求に載らないまま止まる。原因は売上の月が一度も開いていない（「システムが新しい月の売上を受け付け始める」が実行されない）ことだった。v10 移行後の再検査（2026-12-04）では、人でない actor の操作を liveness で必ず 1 回は起きる扱いにする変換になり、この反例は消えた（網羅して違反なし）。ただし配送優先の検査なので「月が締まったあとに出荷完了した分」の扱いは確かめていない。計上の月の決まりは経理の判断で、直し方の候補: (a) 締め後の実績は翌月の売上として計上する決まりを足す (b) 締め後の実績は経理が手で計上する。AI は先回りして直さない'
+  - id: Q6
+    topic: 帳簿在庫が足りないとき、入荷後の引当し直しは誰がいつやるか
+    why: T16 で「入荷したら引当し直す」とのこと。自動か営業事務の手作業かで、受注が在庫不足のまま残る期間が変わる
+    status: open
+  - id: Q7
+    topic: 分納で残った数量を、次の出荷指示に載せるのは自動か営業事務か
+    why: 意味チェック（saga-completeness）で、一部だけ出荷したあとの残りが次の出荷指示につながっていないと指摘された。ペルソナは「受注の残数が自動で次の指示に入る……はず」
+    status: open
+  - id: Q8
+    topic: 3PL が出荷実績を訂正してきたとき、計上済みの売上をどう直すか（締め前の訂正）
+    why: 意味チェック（saga-completeness）で、実績の訂正に対する売上の訂正（補償）が無いと指摘された
+    status: open
+  - id: Q9
+    topic: AI が選んだ決定 D1〜D9 と、決定ログの外で AI が 1 案で決めた要素（集約の分け方・物流連携などの窓口の境界・月を開けるシナリオ・不変条件 2 本・出荷済ポリシーの起動を出荷完了だけにしたこと）は、部長の考えと合っていますか？（違うものだけ教えてください）
+    why: 自動実行モードで AI が部長の目線で選んだ。本人の選択ではない
+    status: open
+  - id: Q10
+    topic: 経理は会計パッケージの言葉（勘定科目・仕訳の形・「売上確定」など）で日々の仕事をしていますか？
+    why: D5（会計パッケージにそのまま合わせる）の理由に AI が補った事実（AI の推測）。v10 移行で why から出典を分けた（F12）
+    status: open
+  - id: Q11
+    topic: 3PL が今後また倉庫システムや連携の形式・ステータスコードを変える見込みはありますか？（3PL を替える予定も含む）
+    why: D4（物流連携の窓口で翻訳する）の効き目は、3PL 側がまた変わるかどうかで変わる。ペルソナは 2 年前の変更だけを話しており、今後の見込みは聞いていない（F12）
+    status: open
+decisions:
+  - id: D1
+    topic: 返品・赤黒訂正（売上取消）を今回の範囲に入れるか
+    chosen: out-of-scope
+    decided_by: ai-default
+    options:
+      - name: out-of-scope
+        label: 今回は範囲外（連携の口だけ残す）
+        adopted: true
+        why: 部長の悩みは、営業・物流・経理が「出荷」「確定」「締め」を別の意味で話して要件定義の会議で揉めること（T2）。まず正常の流れと締めの境界を固めるほうが刷新の要件定義に効く（AI の判断）
+      - name: in-scope
+        label: 範囲に入れる
+    affects:
+      - session
+    note: ペルソナの「おまかせ」に対し AI が既定を選んだ（ai-default）。返品の件数が増えた、または会計側で訂正仕訳の手作業が問題になったら再検討（件数の目安は本人に確認）
+  - id: D2
+    topic: 取引先の内示（月 1 回のフォーキャスト）を範囲に入れるか
+    chosen: out-of-scope
+    decided_by: ai-default
+    options:
+      - name: out-of-scope
+        label: 範囲外
+        adopted: true
+        why: 内示は 3PL の在庫補充（購買部の発注）に使うもので、受注〜請求締めの言葉のずれには関わらない
+      - name: in-scope
+        label: 範囲に入れる
+    affects:
+      - edi-gateway
+    note: ペルソナが「内示は範囲外でいいかな、おまかせ」と回答。自動実行中の「おまかせ」なので ai-persona ではなく ai-default にした
+  - id: D3
+    topic: 自社で変えられない外部のシステム（取引先 EDI・3PL の倉庫システム・会計パッケージ）をモデルにどう置くか
+    chosen: external-as-context
+    decided_by: ai-persona
+    options:
+      - name: external-as-context
+        label: 外部も 1 つの境界として地図に載せ、つなぎ方を書く
+        adopted: true
+        why: 部長の悩みは「どこで言葉を翻訳するか」。外部を地図に載せないと、翻訳の位置（3PL の言葉を受ける窓口がどこか）が描けない
+      - name: inside-integration-bc
+        label: 外部は載せず、つなぐ側の境界の説明文に書く
+        why_not: 地図の上で 3PL・会計パッケージとの関係の種類（翻訳する／そのまま従う）が見えなくなる
+    affects:
+      - partner-edi
+      - tpl-wms
+      - accounting-package
+    note: '情シス部長（要件定義で部署間の言葉のずれに苦労している人）の目線で AI が選んだ。最初はスキーマに外部の印が無かったので type: SYSTEM と note の [外部] で表した。v10 移行（2026-12-04）で 3 つの境界に external: true を付け、type: SYSTEM・[外部]・受け皿のサブドメイン bought-systems をやめた'
+  - id: D4
+    topic: 3PL の倉庫システムとのつなぎ方（3PL の言葉をそのまま使うか、翻訳するか）
+    chosen: acl
+    decided_by: ai-persona
+    options:
+      - name: acl
+        label: 出荷の窓口で翻訳する（3PL の言葉を社内に持ち込まない）
+        adopted: true
+        why: 2 年前に 3PL が倉庫システムを入れ替えたとき、連携の形式とステータスコードが変わって受注・請求の画面まで直した（ペルソナ談、T10）。翻訳を物流連携の窓口に置けば、3PL の形式が次に変わっても直す範囲を窓口だけに閉じ込められる（AI の判断。3PL がまた変える見込みがあるかは聞いていない → Q11）
+      - name: conformist
+        label: 3PL の形式・ステータスをそのまま使う
+        why_not: 3PL の「出荷完了」と営業の「出荷済」が社内でさらに混ざる
+    affects:
+      - logistics-gateway
+      - tpl-wms
+    note: 情シス部長の目線で AI が選んだ
+  - id: D5
+    topic: 会計パッケージとのつなぎ方
+    chosen: conformist
+    decided_by: ai-persona
+    options:
+      - name: conformist
+        label: 会計パッケージの仕訳形式・勘定科目にそのまま合わせる
+        adopted: true
+        why: 取込形式はパッケージの仕様で変えられない（ペルソナ談、T11）。経理は会計パッケージの言葉（勘定科目・仕訳の形）で仕事をしている（AI の推測 → Q10）ので、翻訳を挟むと経理と情シスの話が逆にずれる（AI の判断）
+      - name: acl
+        label: 会計連携の窓口で翻訳する
+        why_not: 仕訳の形を社内の言葉に翻訳しても、経理が使うのはパッケージの形なので得るものが少ない（AI の判断）
+    affects:
+      - accounting-link
+      - accounting-package
+    note: 情シス部長の目線で AI が選んだ。「パッケージを当面替えない」を前提にしている（未確認。Q4）
+  - id: D6
+    topic: 取引先 EDI とのつなぎ方
+    chosen: acl-on-published-language
+    decided_by: ai-persona
+    options:
+      - name: acl-on-published-language
+        label: 業界標準の電文を受け、取引先ごとの方言を EDI 連携の窓口で翻訳する
+        adopted: true
+        why: 業界標準の形式はあっても取引先ごとに方言があり、いまも変換ソフトのマッピングで吸収している。受注管理を方言から守る
+      - name: conformist
+        label: 業界標準の電文をそのまま受注のデータにする
+        why_not: 取引先ごとの方言が受注管理に流れ込む
+    affects:
+      - edi-gateway
+      - partner-edi
+    note: 情シス部長の目線で AI が選んだ
+  - id: D7
+    topic: 情報が双方向に流れる境界（受注と EDI 連携、受注と出荷）の上流・下流をどう書くか
+    chosen: main-direction-only
+    decided_by: ai-persona
+    options:
+      - name: main-direction-only
+        label: 主な流れ（注文が流れる向き）だけを上流・下流に書き、戻りは note に書く
+        adopted: true
+        why: 部長の目的は「どこで言葉を翻訳するか」を決めること（T2）。戻り（納期回答・出荷実績）まで上流・下流に書くと矢印が両向きになり、翻訳の位置が地図から読めなくなる（AI の判断）
+      - name: both-directions
+        label: 戻りも上流・下流に書く（両方向）
+        why_not: 両向きの矢印が 2 組でき、どちらが主導権を持つのかが地図から読めない
+      - name: partnership
+        label: 双方向の組は Partnership にする
+        why_not: 出荷の窓口の先は 3PL で、こちらから協調して形を変えられる相手ではない
+    affects:
+      - order-entry
+      - edi-gateway
+      - logistics-gateway
+    note: 情シス部長の目線で AI が選んだ。v10 の playbook §9（双方向の流れは 1 本の上流・下流＋逆向きは note、向きは「どちらの都合に合わせるか」）と一致する。受注管理と EDI 連携は、EDI 連携が受注管理の取込データの形に合わせて翻訳する Customer-Supplier（受注管理が顧客）として、EDI 連携を上流のままにした。逆向きの流れの note は下流側の up[].note に移した（2026-12-04）
+  - id: D8
+    topic: 3PL とつなぐ境界の名前に「出荷」を使うか
+    chosen: logistics-gateway
+    decided_by: ai-persona
+    options:
+      - name: logistics-gateway
+        label: 「物流連携」と呼ぶ（出荷という言葉を境界の名前に使わない）
+        adopted: true
+        why: 「出荷」は営業・3PL・経理で意味が違う言葉そのもの。境界の名前にすると、どの部署の「出荷」の境界なのかでまた揉める
+      - name: shipping
+        label: 「出荷」のまま
+    affects:
+      - logistics-gateway
+    note: 情シス部長の目線で AI が選んだ。dmlctl rename --from=shipping --to=logistics-gateway --ctx= で一括変更
+  - id: D9
+    topic: 部署ごとに意味が違う「締め」を、図のラベルにどう書くか
+    chosen: department-words
+    decided_by: ai-persona
+    options:
+      - name: qualified-labels
+        label: 「請求を締める」「月次決算を締める」のように何の締めかを付けて書き分け、部署の言い方は境界の説明に書く
+        why_not: チェックを通すために部署の言葉をラベルから外すことになり、部長の目的（部署ごとの言葉の違いを地図に載せて、どこで翻訳するかを決める、T2）に合わない
+      - name: department-words
+        label: 各部署の言い方どおり「締め処理する」「締めた」と書き、その境界での意味は境界の note に書く
+        adopted: true
+        why: 部長の目的は部署ごとに違う「出荷」「確定」「締め」の意味を地図で合意すること（T2）。同じ「締め」が請求と会計パッケージで別の意味を持つのは境界が正しく引けているしるしで、各境界の lang に部署の言葉そのものを書くほうが目的に合う（AI の判断）
+    affects:
+      - billing
+      - accounting-package
+    note: '情シス部長の目線で AI が選んだ。選び直し: qualified-labels → department-words（2026-12-04、v10 移行）。最初の選択は、構造チェック bc_vocabulary_collision が BC をまたぐ同じラベルを error で止め、注記を書いても消えなかったことに後押しされていた。v10 で BC をまたぐ食い違いは warn（外部の境界は対象外）になり、playbook §9 も「チェックを通すために部署の言葉をラベルから外さない」としたので、部署の言葉に戻した。各境界での意味は contexts[name=billing].note と contexts[name=accounting-package].note に書いた'
+narratives:
+  - id: happy
+    kind: happy
+    title: ハッピーパス — EDI で受けた注文を出荷し、売上計上して請求締めするまで
+    prose: "代理店から業界 VAN 経由で EDI の確定注文が届く（毎朝 6 時と 13 時の 2 回受信）。市販の EDI 変換ソフトが取引先ごとのマッピングで社内の受注取込データに変換し、営業事務が受注管理システムに取り込んで受注を登録する。\n受注を登録すると帳簿在庫から引き当て、引当できたら納期を決めて EDI で納期回答を返す。営業はこの「納期回答を返した」時点を「受注確定」と呼ぶ。\n出荷予定日の前日の締め時刻までに、受注管理システムが 3PL へ出荷指示データを SFTP で送る。画面のステータスは「出荷指示済」になるが、営業は取引先にこの時点で「出荷しました」と伝えている。\n3PL は自社の WMS でピッキング・出庫し、トラックに積んだ時点を「出荷完了」と呼ぶ。出荷実績データは翌朝の夜間バッチで受注管理に戻り、ここで画面のステータスが「出荷済」になる。\n経理は出荷実績の日付で売上を計上する（出荷基準）。売上仕訳は日次で会計パッケージ向けの CSV にして取り込む。\n取引先ごとの請求締め日（20 日または末日）に、営業事務が締め処理をして請求書を発行する。経理は翌月第 5 営業日に月次決算を締め、締めた月の売上はもう変えない（経理はこれを「売上確定」と呼ぶ）。\n"
+    entry: EDI変換ソフトが確定注文を受信する
+  - id: alt-stockout
+    kind: alt
+    title: 代替 — 3PL の実在庫が足りず出荷できない（分納）
+    prose: "受注管理の帳簿在庫では引当できていたのに、3PL の倉庫の実在庫が足りない。3PL は出荷実績データで数量を 0 または一部にして返す（急ぎのときはメールでも連絡が来る）。営業事務は取引先に連絡して分納にし、残りを次回の出荷指示に回す。月に 10〜20 件くらい。\n"
+    entry: 3PLが出荷実績を返す
+    via:
+      3PLが出荷実績を返す: GoodsPartiallyDispatched
+  - id: alt-late-actual
+    kind: alt
+    title: 代替 — 月末の出荷実績が締めのあとに届く
+    prose: "月末最終日に出庫した分の出荷実績は翌朝に届く。経理の月次締めの前なら当月売上に入るが、3PL の実績の訂正（数量の打ち直し）が締めのあとに来ると、前月の売上か当月の売上かで営業と経理が揉める。営業は「指示を出したから出荷済」、経理は「実績が来ていないから売上ではない」と考える。\n"
+    entry: 3PLが出荷実績を訂正する
+    via:
+      3PLが出荷実績を訂正する: CorrectionAfterPeriodLock
+  - id: alt-edi-change
+    kind: alt
+    title: 代替 — 取引先が確定注文を訂正してくる
+    prose: "取引先が EDI で確定注文の数量や納期を訂正してくる。出荷指示を送る前なら営業事務が受注を変更すればよい。出荷指示を送ったあとだと、3PL に電話して止めてもらう。止まらなかった分は返品扱いになる（返品は今回の範囲外）。\n"
+    entry: EDI変換ソフトが注文訂正を受信する
+    via:
+      営業事務が受注を訂正する: LogisticsStopRequested
+  - id: alt-gl-reject
+    kind: alt
+    title: 代替 — 会計パッケージが売上仕訳を取り込めない
+    prose: "会計パッケージが売上仕訳 CSV の取込で、勘定科目や取引先のコードが合わないとエラーにする。経理がエラーの行を手で直して取り込み直す。新しい取引先を登録したときに会計側の取引先コードの登録が漏れているのが主な原因。\n"
+    entry: システムが売上仕訳を会計パッケージへ送る
+    via:
+      システムが売上仕訳を会計パッケージへ送る: JournalEntriesRejected
+  - id: alt-month-start
+    kind: alt
+    title: 代替 — 月替わりで新しい月の売上を受け付け始める
+    entry: システムが新しい月の売上を受け付け始める
+    prose: 情シスが前月の締め月を進めると、翌月の売上は自動で受け付ける扱いになる（T17）。月替わりの直後に届いた前月末の出荷実績をどちらの月に入れるかは Q5 で確認中。
+scenarios:
+  - name: システムが新しい月の売上を受け付け始める
+    ctx: billing
+    actor: System
+    cmd: OpenRevenuePeriod
+    evt: RevenuePeriodOpened
+    agg: RevenuePeriod
+    note: 締め月マスタを進めると翌月は自動で受け付ける扱い（T17）
+    decided_by: ai-persona
+  - name: EDI変換ソフトが確定注文を受信する
+    ctx: edi-gateway
+    actor: EdiTranslator
+    cmd: ReceiveOrderMessage
+    evt: OrderMessageReceived
+    next: 営業事務が受注を登録する
+  - name: 営業事務が受注を登録する
+    ctx: order-entry
+    actor: SalesClerk
+    cmd: RegisterSalesOrder
+    evt: SalesOrderRegistered
+    next: システムが帳簿在庫を引き当てる
+    agg: SalesOrder
+  - name: システムが帳簿在庫を引き当てる
+    ctx: order-entry
+    actor: System
+    cmd: AllocateBookStock
+    brs:
+      - cond: 帳簿在庫が足りる
+        evt: BookStockAllocated
+        next: 営業事務が納期回答を返す
+        to: ALLOCATED
+      - cond: 帳簿在庫が足りない
+        evt: BookStockShortageDetected
+        to: SHORTAGE
+    agg: SalesOrder
+    note: 入荷予定を見て納期を後ろにずらして回答し、入荷したら引当し直す（T16）
+  - name: 営業事務が納期回答を返す
+    ctx: order-entry
+    actor: SalesClerk
+    cmd: ConfirmSalesOrder
+    evt: SalesOrderConfirmed
+    pivotal: true
+    next: EDI変換ソフトが納期回答を送信する
+    agg: SalesOrder
+    rules:
+      - rule: A delivery date is replied only for an order whose book stock is allocated
+        why: 引当できていない数量に納期を約束すると、代理店への約束を守れない（営業の「確定」は取引先への約束）
+    errs:
+      - cond: not allocated
+        err: DeliveryReplyBeforeAllocation
+        when: 帳簿在庫を引き当てる前に納期回答しようとした
+  - name: EDI変換ソフトが納期回答を送信する
+    ctx: edi-gateway
+    actor: EdiTranslator
+    cmd: SendDeliveryReply
+    evt: DeliveryReplySent
+    next: システムが3PLへ出荷指示を送る
+  - name: システムが3PLへ出荷指示を送る
+    ctx: logistics-gateway
+    actor: Scheduler
+    cmd: SendShippingOrder
+    evt: ShipmentInstructed
+    pivotal: true
+    next: 3PLが出荷実績を返す
+    agg: ShippingOrder
+    requires:
+      - agg: SalesOrder
+        in:
+          - CONFIRMED
+    rules:
+      - rule: A shipping order is sent only for a confirmed sales order
+        why: 納期回答していない受注を出すと、取引先との約束と 3PL の出荷がずれる
+      - rule: A shipping order sent after the 3PL cut-off ships one day later than planned
+        why: 3PL は前日の締め時刻（Q2）までの指示しか翌日に出さない。違反ではなく出荷日が 1 日ずれる
+  - name: 3PLが出荷実績を返す
+    ctx: logistics-gateway
+    actor: ThirdPartyLogistics
+    cmd: ReportShipmentActual
+    brs:
+      - cond: 全数出庫
+        evt: GoodsDispatched
+        to: DISPATCHED
+      - cond: 実在庫不足で一部または 0
+        evt: GoodsPartiallyDispatched
+        to: PARTIALLY_DISPATCHED
+    pivotal: true
+    next:
+      happy: システムが売上を計上する
+      alt-stockout: 営業事務が分納を手配する
+    agg: ShippingOrder
+    rules:
+      - rule: 3PL status codes are translated into dispatched / partially dispatched before leaving the logistics gateway
+        why: 3PL のコード（40=出荷完了 など）を社内に持ち込むと、3PL の仕様変更が受注・請求まで波及する（D4）
+    errs:
+      - cond: unknown status code
+        err: UnknownLogisticsStatusCode
+        when: 3PL が新しいステータスコードを送ってきた
+  - name: システムが受注を出荷済にする
+    ctx: order-entry
+    actor: System
+    cmd: MarkSalesOrderShipped
+    evt: SalesOrderShipped
+    agg: SalesOrder
+    requires:
+      - agg: ShippingOrder
+        in:
+          - DISPATCHED
+  - name: 営業事務が分納を手配する
+    ctx: order-entry
+    actor: SalesClerk
+    cmd: ArrangeBackorder
+    evt: BackorderArranged
+    agg: SalesOrder
+  - name: システムが売上を計上する
+    ctx: billing
+    actor: System
+    cmd: RecognizeRevenue
+    evt: RevenueRecognized
+    pivotal: true
+    next: システムが売上仕訳を会計パッケージへ送る
+    agg: BillingCycle
+    requires:
+      - agg: RevenuePeriod
+        in:
+          - OPEN
+    rules:
+      - rule: Revenue is recognized on the actual dispatch date reported by the 3PL, not on the shipping order date
+        why: 経理の「出荷」は売上の基準日＝3PL がトラックに積んだ日。営業の「出荷しました」（指示の日）で計上すると月末にずれる
+      - rule: Revenue is not recognized into a locked month
+        why: 経理が締めた月の売上は変えない（監査で前月に入れたことを指摘された、T17）
+    errs:
+      - cond: period locked
+        err: RevenueMonthAlreadyLocked
+        when: 出荷実績の日付の月を経理がもう締めている
+  - name: システムが売上仕訳を会計パッケージへ送る
+    ctx: accounting-link
+    actor: Scheduler
+    cmd: ExportJournalEntries
+    brs:
+      - cond: 取込成功
+        evt: JournalEntriesAccepted
+        next: 営業事務が請求を締める
+        to: ACCEPTED
+      - cond: コード不一致で取込エラー
+        evt: JournalEntriesRejected
+        next: 経理が取込エラーを直して再送する
+        to: REJECTED
+    agg: JournalBatch
+    errs:
+      - cond: partner code missing in ledger
+        err: PartnerCodeNotRegisteredInLedger
+        when: 新しい取引先の会計側コードが登録されていない
+  - name: 経理が取込エラーを直して再送する
+    ctx: accounting-link
+    actor: Accountant
+    cmd: ResubmitJournalEntries
+    evt: JournalEntriesResubmitted
+    agg: JournalBatch
+  - name: 営業事務が請求を締める
+    ctx: billing
+    actor: SalesClerk
+    cmd: CloseBillingCycle
+    evt: BillingCycleClosed
+    next: 営業事務が請求書を発行する
+    agg: BillingCycle
+    rules:
+      - rule: A billing cycle closes on the partner closing day (20th or month end)
+        why: 取引先ごとに締め日が違う。経理の月次締めとは別の「締め」
+  - name: 営業事務が請求書を発行する
+    ctx: billing
+    actor: SalesClerk
+    cmd: IssueInvoice
+    evt: InvoiceIssued
+    next: 経理が月次決算を締める
+    agg: BillingCycle
+  - name: 経理が月次決算を締める
+    ctx: accounting-package
+    actor: Accountant
+    cmd: CloseFiscalMonth
+    evt: FiscalMonthClosed
+    next: 情シスが売上の締め月を更新する
+  - name: 情シスが売上の締め月を更新する
+    ctx: billing
+    actor: ItAdmin
+    cmd: LockRevenuePeriod
+    evt: RevenuePeriodLocked
+    agg: RevenuePeriod
+  - name: 3PLが出荷実績を訂正する
+    ctx: logistics-gateway
+    actor: ThirdPartyLogistics
+    cmd: CorrectShipmentActual
+    brs:
+      - cond: その月の売上がまだ締まっていない
+        evt: ShipmentActualCorrected
+      - cond: その月の売上がもう締まっている
+        evt: CorrectionAfterPeriodLock
+    agg: ShippingOrder
+    note: 締め後の訂正はいま翌月の売上で計上し直している「と思う」（T17、Q5）
+  - name: EDI変換ソフトが注文訂正を受信する
+    ctx: edi-gateway
+    actor: EdiTranslator
+    cmd: ReceiveOrderChangeMessage
+    evt: OrderChangeMessageReceived
+    next: 営業事務が受注を訂正する
+  - name: 営業事務が受注を訂正する
+    ctx: order-entry
+    actor: SalesClerk
+    cmd: AmendSalesOrder
+    brs:
+      - cond: 出荷指示の前
+        evt: SalesOrderAmended
+      - cond: 出荷指示の後（3PL に電話で止める）
+        evt: LogisticsStopRequested
+    agg: SalesOrder
+contexts:
+  - name: partner-edi
+    label_ja: 取引先EDI（業界VAN）
+    note: '取引先と業界 VAN が持つ EDI。電文の形式は業界標準（取引先ごとの方言あり）。自社では変えられない（外部であることは external: true で表す。v10 移行で type: SYSTEM と note の [外部] から置き換え）'
+    up: []
+    dn:
+      - ctx: edi-gateway
+        rel: Published-Language
+    external: true
+  - name: edi-gateway
+    label_ja: 取引先EDI連携
+    up:
+      - ctx: partner-edi
+        rel: ACL
+        note: 取引先ごとの方言を EDI 変換ソフトのマッピングで社内の受注取込データに翻訳する（T12）。取引先の「確定注文」はここで受注管理の「受注」に変わる。D6
+    dn:
+      - ctx: order-entry
+        rel: Customer-Supplier
+    lang:
+      actors:
+        EdiTranslator: EDI変換ソフト
+      cmds:
+        ReceiveOrderMessage: 確定注文を受信する
+        SendDeliveryReply: 納期回答を送信する
+        ReceiveOrderChangeMessage: 注文訂正を受信する
+      evts:
+        OrderMessageReceived: 確定注文を受信した
+        DeliveryReplySent: 納期回答を送信した
+        OrderChangeMessageReceived: 注文訂正を受信した
+      pols:
+        SendReplyOnOrderConfirmed: 受注確定で納期回答を返す
+    description: "**境界の理由**: 取引先ごとの EDI の方言（業界標準＋取引先ごとの差）を受け止め、社内の受注取込データに翻訳する窓口。取引先の「確定注文」はここで受注管理の言葉に変わる。\n**含むシナリオ**: 確定注文の受信／注文訂正の受信／納期回答の送信\n"
+    sub: partner-integration
+    decided_by: ai-persona
+  - name: order-entry
+    label_ja: 受注管理
+    up:
+      - ctx: edi-gateway
+        rel: Customer-Supplier
+        note: 'EDI 連携が受注管理の取込データの形で注文を渡す（受注管理が顧客）。逆向きの流れ: 受注確定（納期回答）を EDI 連携が拾って取引先へ返す。関係は 1 本で書く（D7）'
+    dn:
+      - ctx: logistics-gateway
+        rel: Customer-Supplier
+      - ctx: billing
+        rel: Customer-Supplier
+    lang:
+      actors:
+        SalesClerk: 営業事務
+        System: システム
+      cmds:
+        RegisterSalesOrder: 受注を登録する
+        AllocateBookStock: 帳簿在庫を引き当てる
+        ConfirmSalesOrder: 納期回答して受注確定する
+        ArrangeBackorder: 分納を手配する
+        AmendSalesOrder: 受注を訂正する
+        MarkSalesOrderShipped: 出荷済にする
+      evts:
+        SalesOrderRegistered: 受注を登録した
+        BookStockAllocated: 引当した
+        BookStockShortageDetected: 帳簿在庫が足りない
+        SalesOrderConfirmed: 受注確定した
+        BackorderArranged: 分納を手配した
+        SalesOrderAmended: 受注を訂正した
+        LogisticsStopRequested: 3PLに出荷の取り止めを頼んだ
+        SalesOrderShipped: 出荷済になった
+      pols:
+        MarkOrderShippedOnDispatch: 出荷実績で出荷済にする
+      aggs:
+        SalesOrder: 受注
+      states:
+        REGISTERED: 登録済
+        ALLOCATED: 引当済
+        SHORTAGE: 在庫不足
+        CONFIRMED: 受注確定
+        SHIPPED: 出荷済
+      qrys:
+        OrderShipmentStatus: 受注ごとの出荷状況
+    description: "**境界の理由**: 営業事務が受注を登録し、帳簿在庫を引き当て、納期を回答して「受注確定」する範囲。営業の言葉（確定＝納期回答を返した、出荷済＝実績が戻った）が通じる。\n**含むシナリオ**: 受注登録／帳簿在庫の引当／納期回答／受注訂正／分納手配／出荷済への更新\n**制約**: 在庫の現物は 3PL にあり、ここで扱うのは帳簿在庫だけ\n"
+    sub: order-promising
+    aggs:
+      - SalesOrder
+  - name: logistics-gateway
+    label_ja: 物流連携
+    up:
+      - ctx: order-entry
+        rel: Customer-Supplier
+        note: '受注確定した受注から出荷指示を作る。逆向きの流れ: 出荷実績（出荷完了・一部だけ出荷した）を受注管理が受けて出荷済にする。関係は 1 本で書く（D7）'
+      - ctx: tpl-wms
+        rel: ACL
+        note: 3PL のステータスコード（40=出荷完了 など）と CSV 項目名を、社内の 3 つの出来事（出荷指示した／出荷完了／一部だけ出荷した）に翻訳する（T10）。3PL の言葉は窓口の外に出さない。D4
+    dn:
+      - ctx: billing
+        rel: Customer-Supplier
+    lang:
+      actors:
+        ThirdPartyLogistics: 3PL
+        Scheduler: 定時バッチ
+      cmds:
+        SendShippingOrder: 出荷指示を送る
+        ReportShipmentActual: 出荷実績を返す
+        CorrectShipmentActual: 出荷実績を訂正する
+      evts:
+        ShipmentInstructed: 出荷指示した
+        GoodsDispatched: 出荷完了
+        GoodsPartiallyDispatched: 一部だけ出荷した
+        ShipmentActualCorrected: 出荷実績を訂正した
+        CorrectionAfterPeriodLock: 締めた月の実績訂正が来た
+      aggs:
+        ShippingOrder: 出荷指示
+      states:
+        INSTRUCTED: 出荷指示済
+        DISPATCHED: 出荷完了
+        PARTIALLY_DISPATCHED: 一部出荷
+    description: "**境界の理由**: 3PL への出荷指示と、3PL から戻る出荷実績を扱う窓口。3PL の言葉（ステータスコード 40=出荷完了 など）はここで翻訳し、社内には「出荷指示した」「出荷完了」「一部だけ出荷した」の 3 つだけを出す。\n**含むシナリオ**: 出荷指示の送信／出荷実績の受信／出荷実績の訂正\n**背景**: 2 年前の 3PL の倉庫システム入れ替えで連携の形式が変わり、受注・請求まで改修が及んだ\n"
+    sub: partner-integration
+    aggs:
+      - ShippingOrder
+    decided_by: ai-persona
+  - name: tpl-wms
+    label_ja: 3PLの倉庫システム
+    note: '物流会社の WMS。連携 CSV の形式・ステータスコードは 3PL 指定。2 年前の WMS 入れ替えで形式が変わった（T10）'
+    up: []
+    dn:
+      - ctx: logistics-gateway
+        rel: ACL
+    external: true
+  - name: billing
+    label_ja: 請求
+    note: 営業事務はこれを単に「締め」と呼ぶ（請求締め＝取引先ごとの締め日、T5）。lang の「締め処理する」「締めた」は、この境界では請求締めの意味。会計パッケージの「締め」（経理の月次決算締め）とは同じ言葉で別の意味で、部署の言葉のまま両方の lang に書いている（D9 の選び直し）
+    up:
+      - ctx: order-entry
+        rel: Customer-Supplier
+      - ctx: logistics-gateway
+        rel: Customer-Supplier
+        note: 出荷完了・一部だけ出荷したの実績日で売上を計上する（経理の「出荷」＝売上の基準日）
+      - ctx: accounting-package
+        rel: Conformist
+        note: 経理の月次決算の締めにそのまま従い、情シスが手で売上の締め月を進めている（T11）。会計パッケージの「締め」と請求の「締め」は別の意味（D9）
+    dn:
+      - ctx: accounting-link
+        rel: Customer-Supplier
+    lang:
+      actors:
+        SalesClerk: 営業事務
+        System: システム
+        ItAdmin: 情シス
+      cmds:
+        RecognizeRevenue: 売上を計上する
+        CloseBillingCycle: 締め処理する
+        IssueInvoice: 請求書を発行する
+        LockRevenuePeriod: 前月の売上を締め済にする
+        OpenRevenuePeriod: 新しい月の売上を受け付け始める
+      evts:
+        RevenueRecognized: 売上を計上した
+        BillingCycleClosed: 締めた
+        InvoiceIssued: 請求書を発行した
+        RevenuePeriodLocked: 前月の売上を締め済にした
+        RevenuePeriodOpened: 新しい月を受け付け始めた
+      pols:
+        RecognizeRevenueOnDispatch: 出荷実績で売上を計上する
+      aggs:
+        RevenuePeriod: 売上の締め月
+        BillingCycle: 請求締め
+      states:
+        RevenuePeriod.OPEN: 売上を受け付け中
+        RevenuePeriod.LOCKED: 締め済
+        BillingCycle.OPEN: 未締め
+        BillingCycle.CLOSED: 請求締め済
+        BillingCycle.INVOICED: 請求書発行済
+      qrys:
+        MonthEndCutoffGap: 月末の締めずれ一覧
+    description: "**境界の理由**: 出荷実績の日付で売上を計上し、取引先ごとの締め日（20 日または末日）で請求を締めて請求書を出す範囲。ここでの「締め」は請求締め。\n**含むシナリオ**: 売上計上／請求締め／請求書発行／売上の締め月の更新\n**制約**: 経理が月次決算を締めた月の売上は変えない（締め月は情シスが手で更新）\n"
+    sub: fulfillment-and-billing
+    aggs:
+      - RevenuePeriod
+      - BillingCycle
+  - name: accounting-link
+    label_ja: 会計連携
+    up:
+      - ctx: billing
+        rel: Customer-Supplier
+      - ctx: accounting-package
+        rel: Conformist
+        note: 仕訳の形式・勘定科目コードは会計パッケージの仕様にそのまま合わせる（翻訳しない）。D5
+    dn: []
+    lang:
+      actors:
+        Accountant: 経理
+        Scheduler: 定時バッチ
+      cmds:
+        ExportJournalEntries: 売上仕訳を送る
+        ResubmitJournalEntries: 仕訳を直して再送する
+      evts:
+        JournalEntriesAccepted: 仕訳を取り込んだ
+        JournalEntriesRejected: 仕訳の取込エラー
+        JournalEntriesResubmitted: 仕訳を再送した
+      aggs:
+        JournalBatch: 日次の仕訳
+      states:
+        ACCEPTED: 取込済
+        REJECTED: 取込エラー
+        RESUBMITTED: 再送済
+    description: "**境界の理由**: 計上した売上を会計パッケージの仕訳の形にして日次で渡す窓口。会計パッケージの形式にそのまま合わせる。\n**含むシナリオ**: 売上仕訳の送信／取込エラーの手直しと再送\n"
+    sub: partner-integration
+    aggs:
+      - JournalBatch
+    decided_by: ai-persona
+  - name: accounting-package
+    label_ja: 会計パッケージ
+    note: '市販の会計パッケージ。取込形式・勘定科目体系はパッケージ仕様（T11）。経理は月次決算締めを単に「締め」、締めた月の売上を「売上確定」と呼ぶ（T4・T5。営業の「確定」＝納期回答とは別）。lang の「締め処理する」「締めた」は、この境界では月次決算の締めの意味（請求の「締め」とは別。D9 の選び直し）'
+    up: []
+    dn:
+      - ctx: accounting-link
+        rel: Conformist
+      - ctx: billing
+        rel: Conformist
+    lang:
+      actors:
+        Accountant: 経理
+      cmds:
+        CloseFiscalMonth: 締め処理する
+      evts:
+        FiscalMonthClosed: 締めた
+    external: true
+policies:
+  - name: SendReplyOnOrderConfirmed
+    ctx: edi-gateway
+    trg: SalesOrderConfirmed
+    cmd: SendDeliveryReply
+    evt: DeliveryReplySent
+  - name: RecognizeRevenueOnDispatch
+    ctx: billing
+    trgs:
+      evts:
+        - GoodsDispatched
+        - GoodsPartiallyDispatched
+      mode: any
+    cmd: RecognizeRevenue
+    evt: RevenueRecognized
+    agg: BillingCycle
+    requires:
+      - agg: RevenuePeriod
+        in:
+          - OPEN
+  - name: MarkOrderShippedOnDispatch
+    ctx: order-entry
+    cmd: MarkSalesOrderShipped
+    evt: SalesOrderShipped
+    agg: SalesOrder
+    trg: GoodsDispatched
+    note: 一部だけ出荷した場合は出荷済にせず、営業事務が分納を手配する
+    requires:
+      - agg: ShippingOrder
+        in:
+          - DISPATCHED
+    decided_by: ai-persona
+domains:
+  - name: order-to-cash
+    vision: 代理店からの注文に早く正確に納期を返し、出荷・売上・請求までを部署間の言葉のずれなくつなぐ
+    subs:
+      - name: order-promising
+        type: CORE_SUBDOMAIN
+        vision: 納期回答の速さと正確さ。代理店は回答が早いメーカーに発注する（ペルソナ談）
+      - name: fulfillment-and-billing
+        type: SUPPORTING_SUBDOMAIN
+        vision: 出荷指示・売上計上・請求締めを正しく回す
+      - name: partner-integration
+        type: SUPPORTING_SUBDOMAIN
+        vision: 取引先 EDI・3PL・会計パッケージの言葉を社内の言葉に翻訳する窓口
+aggregates:
+  - name: SalesOrder
+    ctx: order-entry
+    purpose: 取引先の 1 回の注文について、帳簿在庫の引当と納期回答（営業のいう受注確定）を一貫させ、確定した納期を守れる数量だけを出荷に回すことを保証する
+    background: 営業は納期回答を返した時点を「確定」と呼び、取引先にはその納期を約束している。代理店は回答が早いメーカーに発注する（T13）
+    constraints:
+      - 引当できていない受注には納期回答を返さない
+      - 出荷指示を送ったあとの訂正は、受注の変更だけでは完結しない（3PL に止めてもらう必要がある）
+    states:
+      - REGISTERED
+      - ALLOCATED
+      - SHORTAGE
+      - CONFIRMED
+      - SHIPPED
+    transitions:
+      - from: NONE
+        to: REGISTERED
+        via: RegisterSalesOrder
+      - from: REGISTERED
+        to:
+          - ALLOCATED
+          - SHORTAGE
+        via: AllocateBookStock
+        when: 帳簿在庫が足りるか
+      - from: SHORTAGE
+        to: ALLOCATED
+        via: AllocateBookStock
+        when: 入荷して引当し直せた
+      - from: ALLOCATED
+        to: CONFIRMED
+        via: ConfirmSalesOrder
+      - from: CONFIRMED
+        to: SHIPPED
+        via: MarkSalesOrderShipped
+    terminalStates:
+      - SHIPPED
+    events:
+      - name: SalesOrderRegistered
+      - name: BookStockAllocated
+      - name: BookStockShortageDetected
+      - name: SalesOrderConfirmed
+      - name: SalesOrderShipped
+      - name: BackorderArranged
+      - name: SalesOrderAmended
+      - name: LogisticsStopRequested
+    attrs:
+      - name: salesOrderId
+        type: SalesOrderId
+        required: true
+      - name: partnerId
+        type: PartnerId
+        required: true
+        note: 取引先（代理店・商社）
+      - name: partnerOrderNo
+        type: string
+        required: true
+        note: 取引先側の注文番号（EDI の確定注文の番号）
+      - name: lines
+        type: list<OrderLine>
+        required: true
+      - name: promisedDate
+        type: date
+        note: 納期回答で約束した日（営業の「確定」）
+  - name: ShippingOrder
+    ctx: logistics-gateway
+    purpose: 3PL へ送った 1 回の出荷指示と、3PL から戻った出荷実績（全数・一部・訂正）を対にして持ち、3PL の言葉を社内の出荷の言葉に翻訳したうえで売上計上の根拠にすることを保証する
+    background: 分納になると受注 1 件に出荷指示が 2〜3 件になる（T15）。3PL の連携形式とステータスコードは 3PL 指定で、2 年前に変わった（T10）
+    constraints:
+      - 出荷実績は出荷指示 1 件に対して戻る
+      - 3PL のステータスコードは社内の 3 つの出来事（出荷指示した／出荷完了／一部だけ出荷した）に翻訳してから外に出す
+    states:
+      - INSTRUCTED
+      - DISPATCHED
+      - PARTIALLY_DISPATCHED
+    transitions:
+      - from: NONE
+        to: INSTRUCTED
+        via: SendShippingOrder
+      - from: INSTRUCTED
+        to:
+          - DISPATCHED
+          - PARTIALLY_DISPATCHED
+        via: ReportShipmentActual
+        when: 全数か一部か
+    terminalStates:
+      - DISPATCHED
+      - PARTIALLY_DISPATCHED
+    events:
+      - name: ShipmentInstructed
+        params:
+          - name: shippingOrderId
+            type: ShippingOrderId
+          - name: instructedOn
+            type: date
+      - name: GoodsDispatched
+        params:
+          - name: shippingOrderId
+            type: ShippingOrderId
+          - name: dispatchedOn
+            type: date
+          - name: dispatchedQty
+            type: int
+      - name: GoodsPartiallyDispatched
+        params:
+          - name: shippingOrderId
+            type: ShippingOrderId
+          - name: dispatchedOn
+            type: date
+          - name: dispatchedQty
+            type: int
+          - name: shortQty
+            type: int
+      - name: ShipmentActualCorrected
+        params:
+          - name: shippingOrderId
+            type: ShippingOrderId
+          - name: correctedQty
+            type: int
+      - name: CorrectionAfterPeriodLock
+        params:
+          - name: shippingOrderId
+            type: ShippingOrderId
+          - name: lockedMonth
+            type: yearMonth
+    attrs:
+      - name: shippingOrderId
+        type: ShippingOrderId
+        required: true
+      - name: salesOrderId
+        type: SalesOrderId
+        required: true
+        note: 分納だと 1 受注に 2〜3 件
+      - name: instructedOn
+        type: date
+        required: true
+        note: 出荷指示を送った日（営業が「出荷しました」と言う日）
+      - name: dispatchedOn
+        type: date
+        note: 3PL がトラックに積んだ日（経理の売上の基準日）
+      - name: dispatchedQty
+        type: int
+      - name: tplStatusCode
+        type: string
+        note: 3PL の生のステータスコード。窓口の外には出さない
+    decided_by: ai-persona
+  - name: RevenuePeriod
+    ctx: billing
+    purpose: 経理が月次決算を締めた月の売上を、受注管理側で後から動かせないようにすることを保証する（締め月のロック）
+    background: いまは経理が締めたあと情シスが締め月マスタを手で更新している（T11）。月末の出荷実績の訂正が締めのあとに来ると、前月か当月かで営業と経理が揉める
+    constraints:
+      - 締めた月の日付で売上を計上・訂正しない
+    states:
+      - OPEN
+      - LOCKED
+    transitions:
+      - from: NONE
+        to: OPEN
+        via: OpenRevenuePeriod
+      - from: OPEN
+        to: LOCKED
+        via: LockRevenuePeriod
+    terminalStates:
+      - LOCKED
+    events:
+      - name: RevenuePeriodOpened
+      - name: RevenuePeriodLocked
+    attrs:
+      - name: month
+        type: yearMonth
+        required: true
+    decided_by: ai-persona
+  - name: BillingCycle
+    ctx: billing
+    purpose: 取引先ごとの締め日（20 日または末日）までに計上した売上を 1 つの請求にまとめ、締めたあとに請求書を発行することを保証する
+    background: 営業事務はこれを「締め」と呼ぶ。経理の「締め」（月次決算）とは別（D9）
+    constraints:
+      - 締めたあとの売上は次の締めに回す
+      - 請求書は締めてから発行する
+    states:
+      - OPEN
+      - CLOSED
+      - INVOICED
+    transitions:
+      - from: NONE
+        to: OPEN
+        via: RecognizeRevenue
+        when: その取引先の締め期間で最初の売上
+      - from: OPEN
+        to: CLOSED
+        via: CloseBillingCycle
+      - from: CLOSED
+        to: INVOICED
+        via: IssueInvoice
+    terminalStates:
+      - INVOICED
+    events:
+      - name: RevenueRecognized
+      - name: BillingCycleClosed
+      - name: InvoiceIssued
+    attrs:
+      - name: partnerId
+        type: PartnerId
+        required: true
+      - name: closingDay
+        type: string
+        required: true
+        note: 20 日 または 末日
+      - name: revenueLines
+        type: list<RevenueLine>
+    decided_by: ai-persona
+  - name: JournalBatch
+    ctx: accounting-link
+    purpose: 1 日分の売上仕訳を会計パッケージの取込形式で渡し、取込エラーになった仕訳を直して再送し終えるまでを追えるようにすることを保証する
+    background: 新規取引先の会計側コード登録漏れで取込エラーになり、経理が手で直している（T6）
+    constraints:
+      - 仕訳の形式・勘定科目コードは会計パッケージの仕様に従う（D5）
+    states:
+      - ACCEPTED
+      - REJECTED
+      - RESUBMITTED
+    transitions:
+      - from: NONE
+        to:
+          - ACCEPTED
+          - REJECTED
+        via: ExportJournalEntries
+        when: 取込できたか
+      - from: REJECTED
+        to: RESUBMITTED
+        via: ResubmitJournalEntries
+    terminalStates:
+      - ACCEPTED
+      - RESUBMITTED
+    events:
+      - name: JournalEntriesAccepted
+      - name: JournalEntriesRejected
+      - name: JournalEntriesResubmitted
+    attrs:
+      - name: businessDate
+        type: date
+        required: true
+      - name: rejectedLines
+        type: list<JournalLine>
+        note: 会計パッケージが取込エラーにした行
+invariants:
+  - name: ShippedOnlyAfterDispatch
+    kind: safety
+    never:
+      - agg: SalesOrder
+        in:
+          - SHIPPED
+      - agg: ShippingOrder
+        in:
+          - INSTRUCTED
+    note: 営業の出荷済は 3PL の出荷完了（実績）が戻ってから。指示を送っただけで出荷済にしない（T8）
+    decided_by: ai-persona
+  - name: DispatchedGoodsAreBilled
+    kind: liveness
+    when:
+      agg: ShippingOrder
+      in:
+        - DISPATCHED
+    eventually:
+      agg: BillingCycle
+      in:
+        - OPEN
+        - CLOSED
+        - INVOICED
+    note: 3PL が出荷完了した分は、いずれ必ず売上として請求に載る（月末の実績が締めのあとに来るケース＝alt-late-actual を確かめたい）
+    decided_by: ai-persona
+queries:
+  - name: OrderShipmentStatus
+    ctx: order-entry
+    purpose: 営業事務が取引先に「出荷しました」と言う前に、出荷指示を送っただけか、3PL が実際に出荷したかを受注ごとに見分ける
+    users: 営業事務
+    sources:
+      - SalesOrder
+      - ShippingOrder
+    formula: 受注ごとに 出荷指示の件数・出荷完了の件数・一部出荷の残数
+  - name: MonthEndCutoffGap
+    ctx: billing
+    purpose: 月末の出荷完了のうち、売上の締め月のロック後に実績や訂正が届いたものを一覧し、前月か当月かの揉め事を締めの前に潰す
+    users: 経理
+    sources:
+      - ShippingOrder
+      - RevenuePeriod
+      - BillingCycle
+    formula: 出荷完了日の月が締め済なのに、売上が未計上・訂正ありの出荷指示
+actions:
+  - id: A1
+    text: 'AI が選んだ決定（D1〜D9）と、decided_by: ai-persona を付けた要素（dmlctl view --view=ai-decided の ai_elements）の本人確認。特に D7（双方向の流れは主な向きだけ上流・下流に書く）と D9（「締め」を部署の言葉で書く、v10 移行で選び直し）'
+    owner: 情シス部長
+    done: false
+    note: 自動実行モードで AI が選んだ。確認したら decided_by を user に直す
+  - id: A2
+    text: 未確認事項 Q2〜Q8 を営業・物流・経理に確認する（締め時刻、営業の「出荷しました」の時点、締め後の実績の計上月、分納の残り、実績訂正時の売上訂正）
+    owner: 情シス部長
+    done: false
+  - id: A3
+    text: モデル検査の反例（締めのあとに出荷完了した分が請求に載らない）を経理と確認し、Q5 の答えに沿って計上の決まりをモデルに足す
+    owner: 情シス部長
+    done: false

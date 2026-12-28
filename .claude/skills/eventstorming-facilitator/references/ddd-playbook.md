@@ -47,6 +47,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 
 - schema: `#/$defs/scenario`。必須 `[name, ctx, actor]`。`evt` と `brs` は同時指定禁止、`brMode` 単独指定禁止。
 - `name` は日本語（§1）。`cmd` / `evt` / `agg` の値は PascalCase。`pol` は配列のみ。
+- `brs[].to`（任意）: その分岐で集約が移る状態。分岐が 2 つ以上あるときに書く（遷移先が 2 つ以上のとき＝`transitions[].to` が配列、または同じ `via` の遷移が複数のときは特に。遷移先が 1 つでも、書かないと「先頭の分岐が遷移」と推測される）。書かないとモデル検査は分岐と遷移先を出現順で推測し（変換時に警告）、外れると偽の反例が出る。状態を変えない分岐（「最少催行人数に届かず確定しない」）には書かない。
 
 ### 設計判断ルール
 
@@ -74,6 +75,8 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 
 - **不変条件 / Invariant（`rules[].rule`）**: 集約が**常に**守るべき業務ルール。違反したら集約が壊れる（例: 「在庫数は 0 以上」）。CMD 実行の事前条件・状態遷移後の事後条件。
 - **業務エラー / ERR（`errs[].err`）**: 不変条件違反や前提条件未充足で起きる業務エラー（例: `OutOfStock`）。
+- **集約をまたぐ不変条件（`invariants[]`）**: 複数の集約の状態の組み合わせについての決まり。`kind: safety` は「`never` に並べた状態が同時に成り立ってはいけない」、`kind: liveness` は「`when` が成り立ったら、いずれ `eventually` が成り立つ」。モデル検査（`dmlctl quint --check`）の対象。
+- **実行の前提（`scenarios[].requires` / `policies[].requires`）**: その CMD を実行してよい**他の集約の状態**（`{agg, in: [状態]}` の配列）。満たさないときメッセージは拒否される。モデル検査が配送の条件に使う。
 
 ### 命名・構文
 
@@ -98,12 +101,27 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
   | 並行制御の衝突 | `OptimisticLockFailure` | リトライ / トランザクション境界の話 |
 
   判別のコツ: (1) 業務関係者（PO / 主催者 / 法務）が想定するエラーか → YES なら書く。(2) 実装エンジニアがコードレビューで指摘するエラーか → YES なら書かない。(3) 同事象でも業務語彙に寄せられるなら寄せる（NG: `err: TooEarlyForNoShow, when: スケジューラ誤発火` → OK: `err: NoShowDetectionTooEarly, when: 早期判定試行（遅刻者の余裕未確保）`）。
+- **決まりの書き分け（どこに書くと何が検査されるか）**:
+
+  | 決まりの種類 | 書く場所 | 検査 |
+  |---|---|---|
+  | 1 つの集約の中の状態の決まり（「提出済みなら直せない」） | `aggregates[].transitions[]`（その状態から出る遷移を書かない） | モデル検査 |
+  | 他の集約の状態が前提（「答え待ちの相談があるあいだは提出できない」） | 実行するシナリオ／ポリシーの `requires` ＋ 説明として `rules[]` | モデル検査 |
+  | 同時に成り立ってはいけない状態の組（「開催済みなのに会場が仮押さえ」） | `invariants[]`（`kind: safety`） | モデル検査 |
+  | 自動処理が最後まで運ぶべき結果（「条件付き承認は期限切れか確認で決着する」） | `invariants[]`（`kind: liveness`） | モデル検査 |
+  | 属性・回数・金額・権限（「差し戻しは 5 回まで」） | `rules[]` | **されない**（自然文） |
+
+  検査したい金額・期限は、数のまま書かずに状態・出来事に直すと検査できる: 金額は「通常案件／高額案件」のような**区分を状態**に、期限は「期限が来た」を**いつ起きてもよい EVT**（期限切れの POLICY のトリガー）にする。回数の上限は今は検査できない（README「できないこと」）。
+
+  `rules[]` の文に**他の集約の状態**が出てきたら、`requires` か `invariants[]` を対で書く。自然文だけだと、構造チェックも意味チェックも「その決まりが実際に効いているか」を見ない。
+  - **liveness は自動処理が運ぶ性質にだけ書く**: 検査は「システム側の配送・自動処理が尽きた状態」で判定するので、次の一手が人の操作である性質（「経営会議に上がればいずれ結論が出る」）は必ず違反になる。保証したいなら期限と自動処理（期限切れの POLICY）をモデルに足す。
 - **`rules[]`/`errs[]` は全 scenario 義務ではない**: goal に直結し業務価値を持つ scenario に絞る。単純な CRUD・導線・通知だけの scenario は空でよい。`dmlctl view --view=coverage` の「未記入」は**意図的に許容した箇所**と**未着手**を区別して読む（残欠そのものはバグではない）。迷ったら「この不変条件が破れると業務が困るか？」を基準にする。
 
 ### 検証観点
 
-- 構造: `err_name_quality`（数字入りコード風 / 1 語の汎用語を検出）。
+- 構造: `err_name_quality`（数字入りコード風 / 1 語の汎用語を検出）、`invariant_refs`（`invariants[]` / `requires` の集約・状態が実在するか）。
 - 意味: [`checks/scenario-rules-quality.md`](./checks/scenario-rules-quality.md)（rule=不変条件か・err=業務エラーか・why/when 補強）。
+- モデル検査: `dmlctl quint <file> --check`（`invariants[]` が守られるか、各条件に到達できるか）。同じ種類の集約どうしの取り合い（同じ枠を 2 人が取る・誰かの繰り上げ中に別の人が取り消す）は、その集約に `instances: 2`（1〜3）を書いて検査する。このとき `requires` は既定で「ある件が」。「すべての件が」は `every: true`、「どの件も…でない」（誰も待っていなければ、など）は `none: true` を条件に添える（∃ の条件を補集合で書いて「誰もいない」の代わりにしない。2 件目で破れる）、`never` に同じ集約を 2 回書くと「別々の 2 件が同時に」。業務より強い `requires` を足して 1 件の抽象に合わせるより先にこちらを使う。liveness は配送・タイマー満了・人の操作を順不同に探索する（期限内の取り消し・配送中の割り込みも反例になる）。手順と報告の文言は [`quality-check.md`](./quality-check.md) §標準フロー 3。
 
 ---
 
@@ -185,26 +203,52 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 - **時間・期限・SLA**: ドメインの時間制約は散文に逃がさず専用フィールドで一級表現する。
   - `policies[].within` — EVENTUAL-TX の**遅延許容 SLA**（例「火金の週2回」「出荷から24時間以内」）。バッチ・定期実行であることを明示し、競合の議論の起点になる。
   - `brs[].after` — **タイムアウト分岐**の待機時間（例「入金なく1週間」）。時刻駆動の分岐を cond の散文でなくフィールドで表す。
-  - いずれも optional・自然文。値は `flow-causality` view に載り意味チェックが時間観点を評価できる。
-- **POLICY のガード条件は呼び出される SCENARIO の `rules[]` に書く**（正典。`checks/saga-completeness.md` はここへ委譲）: policy schema には `rules[]` が無い。「この POLICY を skip すべき業務条件」は policy の `note` に簡潔に書きつつ、**policy が起動する CMD を実行する SCENARIO の `rules[]` / `errs[]` にガードを書く**。これにより scenario 側の構造チェック（dangling_cmd・state_reachability 等）でガード抜けが検出されやすくなる。
+  - `policies[].timer` — **時間で起きる POLICY**（v10）。`trg`（または `trgs`）が起きてから `after` だけ待って起動し、`cancel_on` のどれかが先に起きたら起動しない。`repeat: true` は督促のような繰り返し（止める条件は `cancel_on` か `requires`）。`within` は「**最大**これだけ遅れてよい」、`timer.after` は「**最低**これだけ待つ」で、意味が逆なので混ぜない。
+  - いずれも optional・自然文。HTML のフロー図とカードに ⏱ で出る。値は `flow-causality` view に載り意味チェックが時間観点を評価できる。
+  - **AI が数字を仮置きしたら `decided_by: ai-assumed`**（`brs[]`・`timer` に付けられる）を付け、`questions[]` に確認を open で残す。本人が答えたら外す（`dmlctl view --view=ai-decided` で一覧できる）。
 
-  典型的な暴発リスク: `bulk: true` の POLICY が cascade 発火するとき後続 POLICY を意図せず起動する。例: `NotifyParticipantsOnEventCancelled`（bulk Cancel）→ `ParticipationCancelled` 連発 → `PromoteOnCancelled` が繰上を試みるが Event 自体が CANCELLED なので業務矛盾。防ぐには繰上 scenario に：
+  タイマーの例（書類が 14 日届かなければ督促、届いたら止める。督促は繰り返す）:
 
   ```yaml
-  scenarios:
-    - name: システムが繰上を実行する
-      cmd: PromoteFromWaitlist
+  policies:
+    - name: RemindOnDocumentsMissing
+      ctx: claims
+      trg: DocumentsRequested          # 起点
+      cmd: SendReminder
+      agg: Claim
+      timer: { after: 14日, cancel_on: [DocumentsSubmitted], repeat: true }
       rules:
-        - { rule: Skip promotion when Event itself is CANCELLED, why: alt-cancel フロー連鎖中の暴発防止 }
-      errs:
-        - { cond: 対応する Event が CANCELLED, err: EventAlreadyCancelled, when: alt-cancel 連鎖中の繰上試行 }
+        - { rule: Stop reminding once the claim is withdrawn, why: 取り下げ後に督促しない }
+      requires: [{ agg: Claim, in: [WAITING_DOCUMENTS] }]
   ```
 
-  合わせて `policies[...].note` に「`EventAlreadyCancelled` ガードで連鎖発火を防いでいる」と明記するとレビュー時に relation を辿りやすい。
+  「どの待ち状態からでも時効で閉じる」のように遷移元が複数ある遷移は、`transitions[].from` に配列を書く（`from: [WAITING_DOCUMENTS, INVESTIGATING]`）。
+- **POLICY のガード条件は POLICY 自身の `rules[]` に書く**（v10・正典。`checks/saga-completeness.md` はここへ委譲）: 「この POLICY が起動してよい／起動しない業務条件」は `policies[].rules[]`（自然文）に書き、モデル検査に効かせたい条件は同じ POLICY の `requires`（他の集約の状態）にも書く。v9 までは「起動される SCENARIO の `rules[]` に書く」としていたが、そのために人でない actor（System など）のシナリオを置くと、モデル検査がそれを「いつでも出せる操作」と読み、偽の反例と状態数の膨張を生んだ（S1 で約 4 倍）。
+
+  典型的な暴発リスク: `bulk: true` の POLICY が cascade 発火するとき後続 POLICY を意図せず起動する。例: `NotifyParticipantsOnEventCancelled`（bulk Cancel）→ `ParticipationCancelled` 連発 → `PromoteOnCancelled` が繰上を試みるが Event 自体が CANCELLED なので業務矛盾。防ぐには繰上 POLICY に：
+
+  ```yaml
+  policies:
+    - name: PromoteOnCancelled
+      trg: ParticipationCancelled
+      cmd: PromoteFromWaitlist
+      agg: Waitlist
+      rules:
+        - { rule: Skip promotion when Event itself is CANCELLED, why: alt-cancel フロー連鎖中の暴発防止 }
+      requires: [{ agg: Event, in: [PUBLISHED] }]
+  ```
+
+- **POLICY の CMD に、人でない actor のシナリオを置かない**: POLICY が出す CMD は、POLICY の `cmd` / `evt` / `agg` だけで書く。CMD の失敗（`errs`）を書きたいときや、**人が手で同じ CMD を出す経路も本当にある**ときだけシナリオを置き、その `actor` は人（`Receptionist` など）にする。`System` / `Scheduler` / `Timer` / `Batch` や、名前が `Robot` / `Agent` / `Bot` で終わる actor（構造チェックとモデル検査はこれらを「自動の主体」とみなす）で POLICY と同じ CMD のシナリオを書くと、モデル検査は POLICY の配送としてだけ扱い（`⚠ 変換:` で知らせる）、図では POLICY の後ろにまとめて描く。
+
+- **人が担う運用ルールは POLICY にしない**: POLICY は「システム（または仕組み）が**必ず**そうする」という意味で、モデル検査も POLICY を「必ず配送される自動処理」として扱う。職員が見回りで拾う・窓口で判断するなど、**人が担い、忘れうる**運用ルールは、人の actor（`Librarian` など）のシナリオにして、決まりはそのシナリオの `rules[]` に書く（運用の選び方は `decisions[]`）。これを POLICY に書くと、「人が拾い漏らす」という困りごとが liveness の検査で「違反なし」に化ける。システムの自動処理と人の経路が両方本当にあるときだけ両方を書き、POLICY の `note` にどちらが本来の担い手かを書く。
+- **人が見回って期限を判定する業務**（朝の見回りで期限切れを確かめる等）: 期限の数え方は、人のシナリオの `rules[]`（「受取期限は連絡の翌日から 7 開館日」）に書く。期限が来たこと自体を見える出来事にしたいなら、`timer` 付きの POLICY が「期限が来た」EVT（例 `HoldPickupDue`）だけを出し、職員のシナリオがその EVT を受けて期限切れを確定する（状態を変えるのは人のシナリオ）。POLICY に状態変更まで持たせると、上の「人が担う運用」を自動処理と読ませることになる。
+
+- **POLICY が起動する CMD のシナリオへ `next` でつなぐのは、前のシナリオがその POLICY の `trg` を発行するときだけ**: ビルダーは「前のシナリオの evt → その evt を `trg` に持つ POLICY を挿入 → `next` で POLICY の CMD を実行するシナリオへ」とフローを描く（POLICY の `cmd` 付箋は後続シナリオと重複するので描かない）。前のシナリオが `trg` を発行していないのに `next` でつなぐと、図の上では手順の直結に見え、「在庫が閾値を下回ったら焙煎する」という起動条件が消える（例: 入荷の `next` が焙煎に直結）。この場合は、`trg` を発行するシナリオ（例: `システムが在庫の減少を検知する`）を間に挟む。人が直接起動する経路も本当にあるなら、`actor` の違うシナリオに分ける（例: `マスターが焙煎を指示する` / `焙煎ロボットが生豆を焙煎する`）。構造チェック `next_bypasses_policy` が警告する。
+- **POLICY とシナリオで同じ動きを書くときは中身を揃える**: POLICY の `cmd` と同じ `cmd` のシナリオがあるなら、POLICY の `evt` / `agg` はそのシナリオの `evt` / `agg` と一致させる。`cmd` を持たない副作用専用 POLICY（通知など）の `evt` を、別のシナリオにも発行させない（同じ通知の二重記述）。内部の集約を変えないなら POLICY だけに、変えるならシナリオを書いて POLICY は `cmd` でそれを指す。構造チェック `policy_scenario_overlap` が警告する。
 
 ### 検証観点
 
-- 構造: `unknown_evt_in_policy`（trg/trgs の実在）、`dangling_cmd`（policies[].cmd）。
+- 構造: `unknown_evt_in_policy`（trg/trgs の実在）、`dangling_cmd`（policies[].cmd）、`next_bypasses_policy`（`trg` を発行しないシナリオから POLICY の CMD へ `next` で直結）、`policy_scenario_overlap`（POLICY とシナリオで同じ動きの中身が食い違う・副作用の二重記述）。
 - 意味: [`checks/saga-completeness.md`](./checks/saga-completeness.md)（Saga 完結性・POLICY オーバーラップ・補償 TX・OR の妥当性）。
 
 ---
@@ -253,12 +297,15 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
   | `background` | 「なぜ今この AGG を切り出すか・既存運用の何が痛いか」（1〜3 文・WHY） |
   | `constraints[]` | 業務／法令／プラットフォーム由来の制約（技術スタック制約に偏らせない） |
   | `states` / `transitions[]` | 状態名（UPPER_SNAKE）と遷移。`via` は scenarios[].cmd と突合 |
+  | `terminalStates[]` | 終端状態（出る遷移を持たない states の宣言・任意）。`state_dead_end` の除外に使う |
   | `attrs[]` | ペイロード属性（`name`/`type`/`required`/`note`）。HTML §7 で属性表 |
   | `events[]` | emit する EVT 宣言（`params[]` は `attrs[]` と同構造）。HTML §7 でペイロード表 |
 
 - **`purpose` は業務語彙・単一責任で**（`checks/agg-purpose-quality.md` の根拠）: 実装詳細（「テーブル trade_in を CRUD する」）や短すぎる記述（「下取を扱う」）は NG。OK 例「旧機種の引き受けから売買成立まで状態を所有し、各遷移の根拠を法令準拠で明示する」。
+- **不変条件と運用モードを分ける**: `constraints[]` は「どの運用でも破れない業務の制約」（例: 焙煎ロットは生豆ロット 1 つからだけ作る）を書く場所。「当面は全ロットを試飲する」「繁忙期は予約を止める」のような**店の運用の選び方（運用モード）**は、変わりうる方針なので `constraints[]` に書かない。運用モードは `decisions[]`（何を選んだか・なぜか）に記録し、モードで振る舞いが分かれるなら SCENARIO の `rules[]` か `brs[].cond` に条件として書く。`constraints[]` に運用モードが混ざると、方針を変えたときに集約の定義そのものを書き換えることになる。
 - **AGG は所有 BC が 1 つ**: 複数 BC で参照される AGG でも `ctx` は 1 つに決める。参照側 BC は up/dn の依存関係で表現する（§9）。
-- **transitions[] の初期化規約**: **AGG 生成（creation）は `transitions[]` に書かない**（schema の `from` は実在状態名のみ、`(initial)` 等の疑似状態は不可）。
+- **transitions[] の初期化規約**: 原則として **AGG 生成（creation）は `transitions[]` に書かない**（`(initial)` 等の独自の疑似状態は不可）。
+  - **例外: 集約をまたぐ検査に出てくる集約は、生成を `from: NONE` で書く**。`NONE` は「まだ存在しない」を表す唯一の擬似状態で、構造チェック（`transition_state_integrity` / `invariant_refs`）とモデル検査が受け付ける。書かないとモデル検査はその集約が最初から `states[0]` にあると見なすので、「相談が 1 件も無いのに答え待ち」のような存在しない状態を作り、偽の反例を出す。`invariants[]` / `requires` の `in` にも `NONE` を書ける（「まだ予約が無い」）。
 
   | 状況 | 書き方 |
   |---|---|
@@ -271,7 +318,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 
 ### 検証観点
 
-- 構造: `orphan_agg`（どの scenario からも参照されない）、`dangling_cmd`、`state_reachability`、`agg_purpose_minlength`、`cross_bc_state_name_collision`。
+- 構造: `orphan_agg`（どの scenario からも参照されない）、`dangling_cmd`、`state_reachability`、`agg_purpose_minlength`、`cross_bc_state_name_collision`、`scenario_agg_consistency`（不足する `events[]` は `dmlctl derive-agg-events` で補える）。
 - 意味整合の突合: `scenarios[].agg` ⇔ `aggregates[].name`、`scenarios[].cmd` ⇔ `transitions[].via`、`scenarios[].evt` ⇔ `events[].name`、`contexts[].aggs` ⇔ `aggregates[].ctx`。
 - 意味: [`checks/agg-purpose-quality.md`](./checks/agg-purpose-quality.md)（単一責任・業務語彙・WHY）。
 
@@ -300,13 +347,31 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
   ```
 
 - 値は**短い日本語ラベル**（フロー図の付箋ラベルに直接使う）。長い説明文は `purpose` / `background` / `note` 側へ。
-- 依存方向: **上流 / Upstream（`up`）** = 自分が参照する側の BC（提供される側でなく借りる側）。**下流 / Downstream（`dn`）** = 自分が提供する側。
+- 依存方向: **`up` には「自分が情報やサービスを受け取る相手」（上流）を、`dn` には「自分が情報やサービスを渡す相手」（下流）を書く**。上流の都合が下流に影響する向き。例: 受注 BC が物流会社の出荷実績を受け取るなら、受注の `up` に物流、物流の `dn` に受注。A の `dn` に B を書いたら B の `up` に A を書く（片側だけでもよいが、食い違いは構造チェック `context_relation_symmetry` が警告）。
+- **外部システム（`external: true`、v10）**: 自社で変えられない相手（3PL・会計パッケージ・取引先 EDI・決済代行など）は BC として地図に載せ、`external: true` を付ける。外部 BC は集約・語彙・サブドメイン分類を求めない（チェックの対象外）。HTML では破線枠で描く。
 
 ### 設計判断ルール
 
+- **目的が「システムを作る」でなく「運用ルールをそろえる」で、自社の業務システムが変えられないパッケージのとき**: パッケージを `external: true` の BC として置き、その動き（「取り消しても棚の本はそのまま」など）は外部 BC の出来事・`description` に書く。自社の BC には人（職員）の業務を置き、運用ルールは人の actor のシナリオの `rules[]` と `decisions[]` に書く（§6「人が担う運用ルールは POLICY にしない」）。パッケージの動きと運用の差（人が埋める隙間）は、人のシナリオの `rules[]` か `questions[]` に残し、パッケージの制約を自社の集約の `constraints[]` に書き込まない。パッケージが実際にどう動くかが分からない点は業務の事実なので、AI が決めずに `questions[]` に残す。
 - **`contexts[].lang` / `up` / `dn` は HTML §6 の LANGUAGE / 依存方向、および glossary_index（英→日変換）の唯一の真実源**（別の用語集は持たない）。境界の理由・含むシナリオ・目的・背景・制約の散文は `contexts[].description` に書く。
 - **同じ識別子が複数 BC で出る場合は最初の登録を優先**（後勝ちにすると flow 描画ラベルが BC 順序依存になり不安定）。
-- **関係タイプ**: Customer-Supplier（下流が上流に API を注文でき優先順位を交渉できる）／ Conformist（下流が上流の形にそのまま従う・交渉力なし）／ ACL（下流に変換レイヤを挟み上流の言葉を隔離）／ Shared-Kernel（両 BC で共有する小さなモデル・変更は両方の合意）。
+- **関係タイプ（`rel`）**: 8 種から選ぶ。
+
+  | rel | いつ使うか | 例 |
+  |---|---|---|
+  | Customer-Supplier | 下流が上流に要望を出せ、優先順位を交渉できる | 社内の受注と在庫 |
+  | Conformist | 下流が上流の形にそのまま従う（交渉力なし） | 会計パッケージの仕訳形式に合わせる |
+  | ACL | 下流に変換の層を挟み、上流の言葉を持ち込まない | 3PL の出荷ステータスを自社の言葉に変換 |
+  | Shared-Kernel | 両 BC で小さなモデルを共有し、変更は両者の合意 | 共通の商品コード |
+  | Partnership | 両チームが一緒に計画し、成否を共にする | 同時リリースが要る 2 チーム |
+  | Open-Host-Service | 上流が誰でも使える公開の窓口を用意する | 取引先向けの受注 API |
+  | Published-Language | やり取りの形式が文書化された共通言語 | EDI の標準電文 |
+  | Separate-Ways | あえて連携しない（別々に作る方が安い） | 部署ごとの独自集計 |
+
+  `roles` / `prRoles` は、1 つの関係に複数の役割（例: 上流が OHS + PL、下流が ACL）が重なるときに CML の略号で書く。`rel` で 1 つに言い切れるなら `rel` だけでよい。
+- **ACL を置く場所**: ACL は**下流の BC の中**に置く（外部の言葉を下流の言葉に変える責任は下流にある）。変換の要点（どの言葉をどう変えるか）は下流 BC の `up[].note` に書く。変換を専用の POLICY（例: `TranslateShipmentStatus`）で表すなら、その POLICY の `ctx` を下流 BC にする。
+- **双方向の流れ**（例: 受注 → 物流へ出荷指示、物流 → 受注へ出荷実績）: 関係は 1 本の上流・下流として書き、逆向きの流れは `note` に書く。「どちらの都合に合わせるか」で向きを決める（外部の 3PL に合わせるなら 3PL が上流）。互いを上流にも下流にも書く（up を持ち合う）と `context_relation_symmetry` が warn を出す。対等に合わせ合う関係なら `rel: Partnership` と書く。
+- **同じ言葉が BC ごとに違う意味**（例: 営業の「締め」＝受注の締切、経理の「締め」＝月次決算）: これは境界が正しく引けているしるし。各 BC の `lang` にその BC での意味のラベルを書き、意図を `contexts[].note` に残す。構造チェック `bc_vocabulary_collision` は、BC をまたぐ食い違いは warn（確認を促すだけ）、同じ BC の中の食い違いは error にする。**チェックを通すために部署の言葉をラベルから外さない**。
 - **インフラ系ドメインの BC 昇格 vs POLICY 留置**: 業務ドメインと独立した技術基盤（通知・バッチ・外部 API 連携・決済・メール等）は毎回どちらか判定する（正典。session-guide はここへ委譲）。
 
   | POLICY 留置で十分なサイン | BC に昇格すべきサイン |
@@ -321,7 +386,8 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 
 ### 検証観点
 
-- 構造: `language_coverage`（AGG/CMD/EVT/POL が lang に未登録）、`dangling_lang_entry`（lang の名前の実体が本体に無い）、`bc_vocabulary_collision`（同 EN 別ラベル / 同ラベル別 EN の完全一致衝突）、`cross_bc_state_name_collision`。
+- 構造: `language_coverage`（AGG/CMD/EVT/POL が lang に未登録。外部 BC は対象外）、`dangling_lang_entry`（lang の名前の実体が本体に無い）、`bc_vocabulary_collision`（同 EN 別ラベル / 同ラベル別 EN。BC をまたぐものは warn）、`cross_bc_state_name_collision`、`context_relation_symmetry`（`up`/`dn` の参照先の実在と対称性）。
+- 同じ BC の 2 つの集約が同じ状態名を持ち、意味が違うときは、`lang.states` のキーを `Agg.STATE`（例 `Shipment.CLOSED`）にして書き分ける。
 - 意味: [`checks/bc-vocabulary-consistency.md`](./checks/bc-vocabulary-consistency.md)（異名同義・同名異義・Conformist/ACL の判断）。
 
 ---
@@ -370,11 +436,13 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
   | `options[]` | 検討した全選択肢を書く（1 件しか書かないと「比較していない」シグナル） |
   | `options[].why` / `why_not` | **業務文脈**で書く（採用: 業務が何が楽になるか／不採用: 業務的に何が不利か）。「実装が楽」だけでなく業務的な違いを |
   | `affects[]` | 影響を受ける AGG / Policy / BC 名。AGG 名は必ず含める。Policy 連鎖に影響するなら Policy 名も。Event 単独は粒度が低すぎる |
-  | `note` | 「決まったが後で見直す可能性のある条件」「関連する未決問題」等 |
+  | `note` | 「決まったが後で見直す可能性のある条件」「関連する未決問題」等。決着したら「Q○で確認中」のような古い記述は消す |
+  | `decided_by` | 誰が選んだか。`user`（本人が選んだ・既定）／`ai-default`（「おまかせ」で AI が選んだ）／`ai-persona`（自動実行で、AI が顧客像に沿って代わりに選んだ）。`ai-*` は本人未確認の印で、`dmlctl view --view=ai-decided` で一覧できる。本人が確認したら `user` に直す |
 
 - **業務文脈で書く**（`why`/`why_not`）の目安: 「この理由を後から読んだ人が、自分でコードレビューに反映できるか」。できないなら抽象的すぎる。
   - わかりにくい: `why_not: 責務違反` → わかりやすい: `Participation 集約に capacity を持たせると、申込のたびに他を全部読んで合計しないと残席が出せず、ロック競合が頻発する`。
 - **ストローマン論法を避ける**: `why_not` を複数 decision で使い回すと選択肢の固有性を語れていない。各オプションの固有の不利点に書き換える。
+- **理由が分からない `why_not` は省略する**: 回答者が理由を言わずに選んだとき、選ばなかった案の `why_not` は空でよい。「回答者は選ばなかった（理由は未確認）」の定型文や AI の推測で埋めない（意味チェックが「同じ文言の `why_not` が 3 件以上」を指摘する）。理由を聞く価値のある論点だけ、次の質問で聞く。
 - **「決められないとき」**: `chosen: 未確定` で保留し `options[]` の理由だけ埋めておく。`[?]` より一段構造化されており、品質チェックが「未確定 decision の長期残存」を検出する余地もある。
 
 ### 検証観点
@@ -407,7 +475,21 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 - **`narratives[].entry`** は `scenarios[].name` を指す（typo は `flow_chain_resolution` が検出）。
 - **`scenarios[].next`** が dict のとき、キーは `narratives[].id` の集合のサブセット。
 - **`scenarios[].brs[].next`** — branch ごとに連鎖を変える時に書く。**`sc.next` より優先**。
-- **`scenarios[].brs[].terminal`** 値は `narratives[].id` のいずれか。`brs[].next` と同時指定は禁止（schema の not 制約）。
+- **`scenarios[].brs[].terminal`** 値は `narratives[].id` のいずれか。意味は「**この分岐をたどった場合、指定したフローはここで終わる**」。`brs[].next` と同時指定は禁止（schema の not 制約）。**`terminal: happy` を失敗の分岐（在庫不足など）に書かない**: ハッピーパスがその分岐をたどってしまい、本線が途中で終わる（構造チェック `happy_path_truncated` が検出）。失敗の分岐は、それを描く代替フローの id（`terminal: alt-out-of-stock`）にするか、何も書かない。
+- **`narratives[].via`**（v10）: フローが分岐のあるシナリオを通るとき、どの分岐をたどるかを `{シナリオ名: 分岐の evt}` で指定する。書かないと**先頭の分岐**をたどるので、代替フロー（分納・期限超過・取消の拒否など）は必ず `via` を書く。値に分岐の evt ではなくそのシナリオの `errs[].err` を書くと、「この流れではこの操作が断られて終わる」を表す（図は命令の後に破線の赤い「断られる」付箋を描いて終わる。flow-causality view は `rejected` を出す）。例: `via: {患者が予約を取り消す: CancellationAfterCheckIn}`。
+
+  ```yaml
+  narratives:
+    - id: alt-partial-shipment
+      kind: alt
+      title: 在庫が足りず分納する
+      entry: 受注担当が注文を受け付ける
+      via:
+        倉庫が在庫を引き当てる: StockPartiallyAllocated   # 先頭の StockAllocated ではなくこちらをたどる
+      prose: ...
+  ```
+
+  同じ出来事をきっかけに、前提（`requires`）が排他な POLICY が 2 つあるとき（例: 待っている人がいれば繰り上げ／いなければ枠を開放）は、図では「分岐 X（前提で分かれる）」として描かれる。どちらをたどるかは `via` のキーに **POLICY 名**を書いて選ぶ（`via: {ReleaseSlotWhenNobodyWaits: SlotReleased}`）。
 - 順序は因果連鎖と整合させる（前 scenario の `evt` が後続 scenario の `cmd` まで policy 連鎖で繋がる）。
 - 同一 `ctx` の連続 sync ステップはビルダーが 1 レーンに併合。`ctx` 変化・policy ステップ・`trgs` join は非同期矢印・sync-bar として描画。
 - **複数 `narratives[].entry` が同一 scenario を指す場合**は当該 scenario の `next` を dict 形式 `{happy: ..., alt-X: ...}` にしてフロー別の継続先を分岐させる。
@@ -415,7 +497,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 
 ### 検証観点
 
-- 構造: `flow_chain_resolution`（entry/next/terminal の解決）、`narrative_entry_consistency`（共有 entry で next が dict 分岐していない）、`narrative_happy_unique`（happy が 2 件以上）。
+- 構造: `flow_chain_resolution`（entry/next/terminal/via の解決）、`happy_path_truncated`（ハッピーパスが terminal で途中終了）、`prose_open_marker`（フェーズ 6 以降、散文に「[?]」「仮決め」が残る。open の質問を指すものは除く）、`alt_narrative_without_via`（代替フローが分岐で先頭をたどり、ハッピーパスと同じ道になる）、`narrative_entry_consistency`（共有 entry で next が dict 分岐していない）、`narrative_happy_unique`（happy が 2 件以上）、`alt_narrative_entry`（entry の無い代替 narrative・warn）、`unreachable_scenario`（どの entry からも next / brs[].next / policy で辿れないシナリオ・warn。独立した操作なら、それを entry にした `kind: alt` の narrative を足す）。
 - 意味: [`checks/causal-chain-completeness.md`](./checks/causal-chain-completeness.md)、[`checks/saga-completeness.md`](./checks/saga-completeness.md)。
 
 ---
@@ -425,7 +507,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 | レイヤ | 担保するもの | 例 |
 |------|------|------|
 | **JSON Schema**（機械・決定論的） | 構文 validity。型・必須・enum・命名 pattern・排他制約・未知フィールド禁止（全量は [`dml.schema.yaml`](./dml.schema.yaml)） | `cmd` が PascalCase か、`bulk:true` に `qry` があるか |
-| **構造チェック**（Python・LLM 不要） | 参照実在・命名・到達可能性（19 観点は [`quality-check.md`](./quality-check.md)、実体は [`checks.py`](../scripts/dml_filters/checks.py)） | `trg` が実在 EVT を指すか、`scenarios[].cmd` ↔ `transitions[].via` |
+| **構造チェック**（Python・LLM 不要） | 参照実在・命名・到達可能性（観点一覧は [`quality-check.md`](./quality-check.md)、実体は [`checks.py`](../scripts/dml_filters/checks.py)） | `trg` が実在 EVT を指すか、`scenarios[].cmd` ↔ `transitions[].via` |
 | **意味チェック**（観点別 LLM） | 因果整合・モデル品質（6 観点は [`checks/*.md`](./checks/)） | 分岐の MECE 性、業務語彙の適切さ、Saga 完結性 |
 
 **スキーマ通過は必要条件であって十分条件ではない。** ビルダー（`eventstorming_build.py`）は読込時に schema 検証し HTML §9 にバナー（✅ / ⚠ 違反一覧）を描画する。検証は**非ブロッキング**（違反があっても HTML は生成される）。全行コメントのみ（YAML→`None`）や空ファイルは「未記述」として検証対象外（進行中セッション許容）。
