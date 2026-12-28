@@ -60,10 +60,10 @@ docs/eventstorming/*.dml.yaml ──┬──→ eventstorming_build.py ──�
 
 ## セットアップ
 
-リポジトリルートから実行。Python 3 と以下が必要:
+リポジトリルートから実行。Python 3.10 以上と以下が必要:
 
 ```sh
-pip install pyyaml jsonschema ruamel.yaml
+pip install "pyyaml>=6.0.5" jsonschema ruamel.yaml
 ```
 
 - `pyyaml` / `jsonschema` — 検証・ビルド用
