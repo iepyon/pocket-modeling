@@ -7,25 +7,44 @@
 3. README の「Python 3」を「Python 3.10 以上」にする。PyYAML 6.0.5 は Python 3.10 以上でしか導入できないため。
 4. 既存の DML と DimML の扱いは、更新の前後で同じ結果になる。
 
+### PR 作成後に追加した要件
+
+この作業は 129 コミット古い main（ebda62e）から始めたため、最新の main（77c4a95）と README が衝突した。最新の main では導入手順が `requirements.txt` に移っていて、README だけを直しても古い版の導入を防げない。そのため、利用者の了承を得て次の 2 つを加える。
+
+5. 最新の main を取り込み、README の衝突を解消する。
+6. `.claude/skills/eventstorming-facilitator/requirements.txt` の PyYAML の指定を 6.0.5 以上にする。
+
 ## 設計
 
 ### README
 
-「セットアップ」の 2 か所だけを変える。`>` がリダイレクトと解釈されないよう、引用符で囲む。
+最新の main の構成を残し、「セットアップ」の 1 か所だけを変える。版の指定は `requirements.txt` にあるため、README には書かない。
 
 ```diff
--リポジトリルートから実行。Python 3 と以下が必要:
-+リポジトリルートから実行。Python 3.10 以上と以下が必要:
--pip install pyyaml jsonschema ruamel.yaml
-+pip install "pyyaml>=6.0.5" jsonschema ruamel.yaml
+-2. Python 3 と依存ライブラリを入れる:
++2. Python 3.10 以上と依存ライブラリを入れる:
+```
+
+最初の設計では、README の `pip install` に `"pyyaml>=6.0.5"` と書いていた。この行は最新の main で `pip install -r` に置き換わったため、取りやめる。
+
+### requirements.txt
+
+下限だけを上げる。上限の `<7` は、予期しない大きな更新を防ぐためのもので、変える理由がないので残す。
+
+```diff
++# pyyaml の下限は CVE-2026-142207 の修正版（Python 3.10 以上が必要）
+-pyyaml>=6.0,<7
++pyyaml>=6.0.5,<7
 ```
 
 ### ほかの場所はそろえない
 
 | 場所 | 内容 | 変えない理由 |
 | --- | --- | --- |
-| `dmlctl.py:94`、`dimml_build.py:690` | エラーメッセージの `pip install pyyaml` | PyYAML が入っていないときにだけ出る。その状態で実行すると、使える最新版が入る |
-| `CLAUDE.md:49`、`RENDER_SPEC.md`、`smoke_test_dmlctl.sh:5` | 必要なライブラリの名前だけ | 導入手順ではない |
+| `dmlctl.py:121` | エラーメッセージの `pip install pyyaml` | PyYAML が入っていないときにだけ出る。その状態で実行すると、使える最新版が入る |
+| `references/artifact-grill.md:9` | `pip install -r` の案内 | `requirements.txt` を参照しているので、そのまま新しい指定が効く |
+| `CLAUDE.md:28`、`RENDER_SPEC.md`、テストのコメント | 必要なライブラリの名前だけ | 導入手順ではない |
+| `docs/skill-improvements/` | 過去の作業の記録 | 記録なので書き換えない |
 
 ### 共通環境の更新
 
@@ -64,10 +83,14 @@ flowchart TD
 - 上の比較を共通環境の更新の前後でやり直し、差がない。
 - 既存のテストがすべて通る。
 - DML ファイルのハッシュ値と、メインの作業ツリーの `git status` が前後で同じ。
-- README の手順が 6.0.5 以上を指定している。
+- README の手順で使う `requirements.txt` が、6.0.5 以上を指定している。
+- 最新の main と衝突しない。
+- 最新の main の DML とテストで、6.0.3 と 6.0.5 の結果に差がない。DimML は最新の main で削除された（#24）ので対象にしない。
 
 ## 懸念点
 
+- SessionStart フック（`.claude/hooks/session-start.sh`）は、3 つのライブラリがあるかどうかだけを見て、版は見ない。古い PyYAML が入った環境では何もしないので、6.0.5 には更新されない。今回は直さず報告する。
+- Python 3.9 以下では `requirements.txt` の導入が失敗する。フックは失敗してもセッションを止めず、手動での導入を案内する。
 - 1,000 個を超えるコロン区切りの数値は、6.0.5 では読めずにエラーになる。今の DML と DimML に該当するものはない。
 - 共通環境を使うほかのプロジェクトの動作は確かめない。確かめるのは版の条件と `pip check` まで。
 - 起動中のプログラムは、再起動するまで古い版を使い続ける。
