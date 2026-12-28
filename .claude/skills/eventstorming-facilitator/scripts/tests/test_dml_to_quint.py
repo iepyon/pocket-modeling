@@ -766,7 +766,7 @@ class ProcessHandlingTest(unittest.TestCase):
     def test_timeout_with_grandchild_holding_the_pipe(self):
         # 指摘: 孫がプロセスグループの外でパイプを握ると、communicate が 2 回とも打ち切られて out が未定義になっていた
         pidfile = self.d / "grandchild"
-        exe = fake_quint(self.d, PROGRESS + f'setsid sleep 30 & echo $! > {pidfile}\nexec sleep 30\n')
+        exe = fake_quint(self.d, PROGRESS + f'set -m\nsleep 30 & echo $! > {pidfile}\nexec sleep 30\n')
         try:
             r = run_tlc([str(exe)], self.qnt, "inv", "step", timeout=0.3, grace=0.3)
             self.assertEqual((r.status, r.depth), ("timeout", 5))  # 途中までの出力から深さを読む

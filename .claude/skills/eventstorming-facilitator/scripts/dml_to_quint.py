@@ -1771,7 +1771,7 @@ def stop_group(proc: subprocess.Popen, grace: float = 10) -> str | None:
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(proc.pid, sig)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):  # macOS は回収待ちだけのグループに EPERM を返す
             pass
         try:
             out, _ = proc.communicate(timeout=grace)
