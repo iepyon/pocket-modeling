@@ -81,7 +81,7 @@ flowchart TD
 - `pip freeze` の前後の差が PyYAML の 1 行だけ。
 - `pip check` の出力が前後で同じ。
 - 上の比較を共通環境の更新の前後でやり直し、差がない。
-- 既存のテストがすべて通る。
+- 既存のテストが通る。最新の main で以前から失敗する `test_timeout_with_grandchild_holding_the_pipe` は除く。別の作業で直す。
 - DML ファイルのハッシュ値と、メインの作業ツリーの `git status` が前後で同じ。
 - README の手順で使う `requirements.txt` が、6.0.5 以上を指定している。
 - 最新の main と衝突しない。

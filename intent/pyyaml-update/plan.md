@@ -42,8 +42,9 @@
 - `python3` が読み込む版が 6.0.5 で、`pip freeze` の差が PyYAML の 1 行だけ。
 - `pip check` の出力が前後で同じ。
 - DML 4 件、サンプルの DML、DimML 1 件の検証、全 view、全 check、HTML に差がない。
-- 単体テスト 34 件とスモークテスト 31 件が通る。
+- PR の作成前: 単体テスト 34 件とスモークテスト 31 件が通る。
+- 最新の main の取り込み後: DML 11 件とサンプルの DML で同じ比較をし、全テストを 6.0.3 と 6.0.5 の両方で実行して結果が同じことを見る。
 - `requirements.txt` を `pip install --dry-run -r` で実行する。6.0.3 だけがある状態で、6.0.5 が選ばれることも確かめる。
 - フックの判定を、6.0.3 を読み込む状態で実行し、更新が必要と判断するかを見る。
-- `test_timeout_with_grandchild_holding_the_pipe` は、macOS に `setsid` がないため以前から失敗する。別の作業で直すので触らない。
+- `test_timeout_with_grandchild_holding_the_pipe` は、macOS に `setsid` がないため以前から失敗する。このテストを呼び出すスモークテストも 1 件失敗する。別の作業で直すので触らない。
 - DML のハッシュ値と、メインの作業ツリーの `git status` が前後で同じ。
