@@ -36,7 +36,7 @@ DML 品質チェックは **2 段階**で行い、`invariants[]` があるとき
 | `cross_bc_state_name_collision` | 複数 AGG で同名 state が lang.states のラベルで差別化されていない | lang.states を BC ごとに書き分け |
 | `question_decision_link` | closed question の `decision_id` が decisions[].id に存在しない | リンク修正 |
 | `agg_purpose_minlength` | aggregates[].purpose が欠落 or 30 字未満 | 「何を保証する集約か」を 30 字以上で言語化 |
-| `decision_chosen_adopted` | `chosen` と `options[].adopted: true` の不整合（不在 / 0 件 / 複数 / 不一致） | chosen と adopted を対で修正 |
+| `decision_chosen_adopted` | `chosen` が `options[].name` に無い／`adopted: true` が複数、または `chosen` と不一致（`adopted` は任意。省略は違反ではない） | `chosen` を選択肢の name に合わせる。`adopted` は 1 件にするか省く |
 | `decision_affects_presence` | decisions[].affects が欠落 / 空 | 影響を受ける AGG / Policy / BC を記載 |
 | `err_name_quality` | errs[].err が数字入りコード風 or 1 語のみの汎用語 | 業務語彙の複合語エラー名に |
 | `bc_vocabulary_collision` | lang 辞書の同名異義（同 EN 別ラベル）/ 異名同義（同ラベル別 EN） | 識別子統一 or note で Conformist/ACL 明示 |
