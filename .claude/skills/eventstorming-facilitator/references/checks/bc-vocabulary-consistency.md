@@ -75,9 +75,9 @@ python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py view docs/eve
 
 ## 期待される所見
 
-- ✅ 異名同義の正当例: store-front `Order` / trade-in `TradeIn` — 別概念なので OK
-- ❌ 異名同義の不正例: 両 BC が「注文」を扱うのに `Order` / `Purchase` で分かれている
-- ⚠ 同名異義: `Quote` が store-front では「概算見積」、別 BC では「引用」になっているなど
+- ✅ 指摘しない例: store-front `Order`「注文」/ trade-in `TradeIn`「下取」— 別の概念に別の言葉
+- ❌ 同名異義の不正例: 両 BC が「注文」を扱うのに `Order` / `Purchase` で分かれている
+- ⚠ 異名同義: `Quote` が store-front では「概算見積」、別 BC では「引用」になっているなど
 
 ## 連携する構造チェック
 

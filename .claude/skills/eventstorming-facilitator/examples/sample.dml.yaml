@@ -288,6 +288,7 @@ scenarios:
         evt: ParticipationWaitlisted
         terminal: alt-waitlist
 
+    pivotal: true
   - name: システムが申込を確定し監査記録する
     ctx: participation
     actor: System
@@ -306,26 +307,11 @@ scenarios:
     evt: ParticipationCancelled
     agg: Participation
 
-  - name: システムが決済を実行する
-    ctx: payment
-    actor: System
-    cmd: ExecutePayment
-    evt: PaymentCompleted
-    agg: Payment
-
-    pivotal: true
   - name: システムが決済を返金する
     ctx: payment
     actor: System
     cmd: RefundPayment
     evt: PaymentRefunded
-    agg: Payment
-
-  - name: システムが申込を確定する
-    ctx: payment
-    actor: System
-    cmd: FinalizeEnrollment
-    evt: EnrollmentFinalized
     agg: Payment
 
 policies:
