@@ -9,10 +9,10 @@
 - `.claude/skills/eventstorming-facilitator/references/chat-output-format.md`: 350行目
 
 ## 作業の順番
-- [ ] artifact-grill.md の5行を直す
-- [ ] chat-output-format.md の1行を直す
-- [ ] 文書から取り出したコマンドをルートで実行し、既存のテストも実行する
-- [ ] evidence.md を書く
+- [x] artifact-grill.md の5行を直す
+- [x] chat-output-format.md の1行を直す
+- [x] 文書から取り出したコマンドをルートで実行し、既存のテストも実行する
+- [x] evidence.md を書く
 
 ## リスク
 - 長い行の一部だけを直すので、ほかの文まで変えるおそれがある。diff を語の単位で見て防ぐ。
