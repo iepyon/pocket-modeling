@@ -106,6 +106,10 @@ questions:
     topic: 流れを大きく区切る節目は、どの出来事か
     status: closed
     decision_id: D7
+  - id: Q14
+    topic: 観察には、ひとりで行くか、だれかと行くか
+    status: open
+    note: アプリを使うのは自分ひとり、とだけ聞いている（D2）。観察にだれと行くかは聞いていない
 decisions:
   - id: D1
     topic: 野鳥観察のどの場面を助けるか
@@ -203,11 +207,12 @@ decisions:
       - name: spot-record
         label: 鳥が見つかる・記録が残る
         adopted: false
+    note: 「鳥が分かる」だけが節目。「見分けるのをあきらめた」は節目に選ばれていない
 narratives:
   - id: place-first
     kind: happy
     title: 行く場所を決めてから出かける
-    prose: 自分ひとりで野鳥観察に出かける。出かける前に、まず行く場所を決める。観察中に鳥を見つけたら、最初に、何の鳥かを見分ける。何の鳥か分かったら、写真を撮る。観察から帰ったら、最初に、見た鳥を記録に残す。[?] 記録に何を書くか、そのあと何をするかは、まだ聞いていない。
+    prose: 観察に出かける前に、まず行く場所を決める。観察中に鳥を見つけたら、最初に、何の鳥かを見分ける。何の鳥か分かったら、写真を撮る。観察から帰ったら、最初に、見た鳥を記録に残す。[?] 記録に何を書くか、そのあと何をするか、だれと観察に行くかは、まだ聞いていない。
   - id: bird-first
     kind: alt
     title: 見たい鳥を決めてから出かける
@@ -231,6 +236,7 @@ contexts:
         IdentifyBird: 何の鳥か見分ける
         PhotographBird: 写真を撮る
         RecordSighting: 見た鳥を記録に残す
+        GiveUpIdentification: 見分けるのをあきらめる
       evts:
         TargetBirdChosen: 見たい鳥が決まった
         BirdLocationLookedUp: その鳥がいる場所が分かった
@@ -268,13 +274,15 @@ scenarios:
     ctx: birding
     actor: Birder
     cmd: IdentifyBird
-    brMode: exclusive
-    brs:
-      - cond: 見分けられた
-        evt: BirdIdentified
-      - cond: 見分けられない
-        evt: IdentificationGivenUp
     pivotal: true
+    evt: BirdIdentified
+    note: 見分けられたとき。見分けられないときは、代わりに「見分けるのをあきらめる」になる
+  - name: 観察する人が見分けるのをあきらめる
+    ctx: birding
+    actor: Birder
+    cmd: GiveUpIdentification
+    evt: IdentificationGivenUp
+    note: 見分けられないときだけ。「何の鳥か分かった」とは、どちらか一方しか起きない。このあとは次の鳥を探す
   - name: 観察する人が写真を撮る
     ctx: birding
     actor: Birder
@@ -285,5 +293,5 @@ scenarios:
     actor: Birder
     cmd: RecordSighting
     evt: SightingRecorded
-    note: '観察から帰ったあと'
     pivotal: true
+    note: 観察から帰ったあと
