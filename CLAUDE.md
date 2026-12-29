@@ -43,6 +43,8 @@ d build --all                           # 全 DML の HTML を作り直す
 
 テスト: `cd <skill>/scripts && python3 -m pytest -q tests`（`test_dml_to_quint*` は quint が要り遅い）、`bash tests/smoke_test_dmlctl.sh`。
 
+- 変更前から落ちるテストがあれば「変更前と同じ結果ならよい」を完成条件にしない。直すことを intent.md と spec.md の範囲に含める。直せないときは、理由を添えて承認前に利用者に尋ねる。
+
 ## アーキテクチャ
 
 DML → HTML の片方向パイプライン。
