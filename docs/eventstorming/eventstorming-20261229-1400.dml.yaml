@@ -1,0 +1,2531 @@
+# ⚠ This file is managed by dmlctl (.claude/skills/eventstorming-facilitator/scripts/dmlctl.py).
+# AI agents must use `dmlctl view/init/set/add/remove/update` and MUST NOT edit this file directly
+# (PreToolUse hook blocks direct Read/Edit/Write). Humans may edit outside Claude Code.
+
+# =============================================================================
+# DML テンプレート — 新規 EventStorming セッション
+# =============================================================================
+# `dmlctl init <file> --session-id=... --domain=...` がこのテンプレートから
+# session 入りの空 DML を生成する。以降は dmlctl set/add/update で育てる。
+#
+# 全フィールドは optional。空 YAML（{} のみ）でも valid（進行中セッション許容）。
+# HTML（dist/eventstorming/*.html）は本 YAML のみから自動生成される。
+#
+# 各フィールドの書き方の正典：
+#   - 型・必須・enum      → references/dml.schema.yaml（書く前に `dmlctl hint --path=<a.b.c>`）
+#   - 設計判断・モデリングルール → references/ddd-playbook.md（DDD 概念軸の正典）
+#   - 記入済みのフル例    → examples/sample.dml.yaml
+# =============================================================================
+#
+# トップレベルフィールド一覧（記入順の目安 = フェーズ進行順）：
+#
+#   session:      # セッションメタ（id / domain / phase / status / goal / started_at）
+#                 # phase の前進は `dmlctl advance` を使う（enum 検証つき）
+#
+#   narratives:   # 散文＋フロー起点。kind: happy は 1 本（400〜600 字）、
+#                 # kind: alt は複数可（100〜200 字）。entry 指定で §2 フロー図を駆動
+#
+#   domains:      # サブドメイン分類（subs[].type: CORE/SUPPORTING/GENERIC_SUBDOMAIN）
+#
+#   contexts:     # BC 宣言。name / description（散文）/ lang（英→日辞書：
+#                 # aggs/actors/cmds/evts/pols/qrys/vos）/ up / dn / aggs（AGG 名簿）
+#
+#   aggregates:   # AGG 詳細。name / ctx / purpose / background / constraints /
+#                 # states / transitions / attrs / events
+#                 # 生成 CMD は transitions に書かない（ddd-playbook §8「transitions[] の初期化規約」）
+#
+#   scenarios:    # CMD 実行ユースケース。name（日本語・アクター＋行為）/ ctx / actor /
+#                 # cmd / evt|brs / agg / rules / errs / next（フロー連鎖）
+#
+#   policies:     # EVENTUAL-TX 専用。trg（単一）or trgs（join/OR）/ cmd / evt /
+#                 # bulk（true なら qry 必須）/ within（遅延許容 SLA）
+#
+#   decisions:    # 意思決定ログ。topic / chosen / options[]（name/label/why/why_not）/ affects
+#
+#   questions:    # オープンクエスチョン（status: open|closed、closed は decision_id 必須）
+#   actions:      # 次のアクション（done フラグで進捗管理。`dmlctl action` で更新）
+#   queries:      # リードモデル候補（name / ctx / purpose / users / sources / formula)
+#
+# aggregates / policies / scenarios を足したら、所属 BC の contexts[].lang にも
+# 英→日ラベルを同時登録する（漏れは language_coverage チェックが検出）。
+# =============================================================================
+session:
+  id: eventstorming-20261229-1400
+  domain: 【シミュレーション】建築工事の施工（所長決定〜検査済証）
+  status: Phase 6 完了（意思決定ログの棚卸し）
+  goal: AI を前提にした仕事の進め方を社内でそろえるために、人（所長・現場）と AI の分担を決める。のちにシステムの要件としても使う。とくに工程の組み替え（工事が遅れたときに工程表を組み直し、関係先と調整し直すところ）を整理する
+  started_at: '2026-12-29T14:00:00+09:00'
+  html_link: ../../dist/eventstorming/eventstorming-20261229-1400.html
+  note: 担当者の答えは、AI が演じた役の発言である
+  phase: '6'
+questions:
+  - id: Q1
+    topic: この現場が中間検査の対象かどうか（どの工程が対象か）
+    why: 所長は「対象だと思っている」と答えたが、確かめた記録がない。対象でなければ、合格証を待つ止まりどころが無くなる
+    status: open
+    note: '[?] 対象かどうかも、どの工程が対象かも行政の指定で決まる。対象である前提でモデル化している。所長が、工事監理をしている設計事務所に聞いたうえで、行政の指定を確かめる（A3・優先度: 次に急ぐ）'
+  - id: Q2
+    topic: 協力会社の返事が 5 営業日を過ぎても来ないとき、どうするか（だれが催促するか、何日おきか）
+    why: 5 営業日以内に返してもらうことにはしているが、過ぎたときの取り決めが無い。決まらないと、協力会社が決まらないまま準備が止まる
+    status: open
+    note: '[?] 所長の答えは「決まっていない」。モデルには催促も自動の打ち切りも入れない（優先度: 急がない）'
+  - id: Q3
+    topic: 図面が新しくなったことを、だれが AI に知らせるか
+    why: 知らせないと影響の洗い出しが始まらない。D10 で、洗い出しが出るまではどの発注も承認できなくしたので、だれも知らせないと全部の発注が止まったままになる
+    status: open
+    note: '[?] 【先に決める】所長の答え：この場では決めず、若手や本社と話してから決める。選択肢は D11'
+    decision_id: D11
+  - id: Q4
+    topic: 施工手順の図の最初の案を、AI がいつ作り始めるか
+    why: きっかけがはっきりしないと、着工までに職長と打ち合わせる時間が残らないことがある
+    status: closed
+    note: 所長の答え：資材の発注のあとで合っている。一度に全部ではなく、階ごとに案を作る
+    decision_id: D16
+  - id: Q5
+    topic: 所長が不在のとき、AI の案をだれが承認するか
+    why: 遅れが出て組み替えの案が来た日に所長が休んでいると、だれも承認できず、協力会社への聞き直しも納期の変更も始まらない
+    status: open
+    note: '[?] 所長の答えは「決まっていない」。モデルでは、承認できるのは所長だけとしている。所長が本社と相談して決める（A2・優先度: 次に急ぐ）'
+  - id: Q6
+    topic: ほかの仕入れ先で買ったとき、元の発注をどうするか。所長の承認がもう一度要るか
+    why: 取りやめられないと、同じ資材が二重に届くか、費用が二重にかかるおそれがある。いまは、別の仕入れ先への発注が所長の承認を通らずに発注済みになる
+    status: open
+    note: '[?] まだ聞いていない。D12 で、ほかの仕入れ先を探すと決めたときに出てきた（優先度: 急がない）'
+  - id: Q7
+    topic: 着工までに、施工手順の図をどの階まで決めておくか
+    why: 図は階ごとに案を作り、着工の前に職長と決めるが、全部の階がそろうまで着工を待つのかどうかが分からない
+    status: open
+    note: '[?] まだ聞いていない。モデルでは着工の条件にしていない（優先度: 急がない）'
+  - id: Q8
+    topic: 所長をだれが決めるか・中間検査と完了検査をだれが行うか・変わった図面をだれから受け取るか
+    why: 図では「本社」「検査を行う側」とだけ書いている。システムの要件にするときに、相手の名前が要る
+    status: open
+    note: '[?] まだ聞いていない（優先度: 急がない）'
+  - id: Q9
+    topic: 中間検査をだれがいつ申請するか。中間検査や完了検査に合格しなかったときにどうするか
+    why: 決まると、申請の出来事と、直して受け直す道を足せる
+    status: open
+    note: '[?] まだ聞いていない（意味チェックで出た）。モデルには合格したときだけを書いている'
+  - id: Q10
+    topic: 本社が予算を承認しないとき、作り直して出し直すのか
+    why: 差し戻しがあるなら、返事待ちと差し戻しを分けて見られるようにする
+    status: open
+    note: '[?] まだ聞いていない（意味チェックで出た）。モデルには承認されたときだけを書いている'
+  - id: Q11
+    topic: 予算の承認が無いまま進むこと、施工手順の図を決めずに着工すること、合格証の前に次へ進むこと、変更を書面にしないことで、それぞれ何が困るか
+    why: 目的や決まりに理由を書ける。理由が分からないと、決まりを変えてよいかを判断できない
+    status: open
+    note: '[?] まだ聞いていない（意味チェックで出た）。背景や理由を推測で埋めず、空けてある'
+  - id: Q12
+    topic: 別の会社が見つからずに工程を組み替えたあと、その作業をだれに頼むか
+    why: 決まらないと、担当の会社が空いたまま日程だけが決まる
+    status: open
+    note: '[?] まだ聞いていない（意味チェックで出た）。工程の組み替えに直接かかわる'
+  - id: Q13
+    topic: 止められなかった物が新しい図面に合わないとき、足りない資材や新しく要る資材をどう手配するか
+    why: いまは費用の相談だけが残り、新しい図面に合う資材を発注する道が無い
+    status: open
+    note: '[?] まだ聞いていない（意味チェックで出た）。'
+  - id: Q14
+    topic: 図面の変更を受けたとき、決めてある施工手順の図、納期を変えている途中の発注、最初の質問に答えている途中の図面を、それぞれどうするか
+    why: 影響の洗い出しの範囲と、止める発注の範囲が決まる
+    status: open
+    note: '[?] まだ聞いていない（意味チェックで出た）。モデルでは、洗い出すのは数量・工程・発注済みの資材だけ'
+  - id: Q15
+    topic: 納期の変更や、協力会社への聞き直しが終わらないうちに、もう一度組み替えたとき、途中の分をどうするか
+    why: いまは、1 つ前の工程表の日程のまま手配が進むおそれがある
+    status: open
+    note: '[?] まだ聞いていない（意味チェックで出た）。'
+  - id: Q16
+    topic: 日程の仮押さえは、頼めば押さえたことになるのか、協力会社の返事が要るのか。断られたらどうするか
+    why: 返事が要るなら、返事待ちと断られた場合を足す
+    status: open
+    note: '[?] まだ聞いていない（意味チェックで出た）。モデルでは、頼んだ時点で押さえたことにしている'
+  - id: Q17
+    topic: 組み替えの案を出す遅れの日数（いまは 3 日）をだれが決めるか。休みの日も数えるか
+    why: 所長によって違うので、システムの要件にするときに決め方が要る
+    status: open
+    note: '[?] まだ聞いていない（意味チェックで出た）。'
+  - id: Q18
+    topic: 工事の完了を、いつまでに発注者へ伝えるか。申請が 4 日を過ぎたらどうなるか
+    why: 「日を置かずに」だけでは、守れたかどうかを確かめられない
+    status: open
+    note: '[?] まだ聞いていない（意味チェックで出た）。'
+  - id: Q19
+    topic: 協力会社への割り付けの案は、全体をまとめて承認するのか、1 社ごとに承認するのか
+    why: 承認の記録を、案の全体に付けるか、1 社ごとに付けるかが変わる
+    status: open
+    note: '[?] まだ聞いていない（意味チェックで出た）。モデルでは 1 社ごとに承認の記録を持っている'
+  - id: Q20
+    topic: 施工手順の図の案を、資材の発注のあとに階ごとに作っているのはなぜか
+    why: 理由が分かると、着工に間に合わないときに順番を変えてよいかを判断できる
+    status: open
+    note: '[?] まだ聞いていない（意味チェックで出た）。D16 の理由が空いている'
+  - id: Q21
+    topic: 工期に収まる案があるのに、収まらない案を選びたいときはどうするか
+    why: 相談を始めてよい条件と、承認してよい条件をそろえる
+    status: open
+    note: '[?] まだ聞いていない（意味チェックで出た）。モデルでは、どの案も収まらないときだけ相談を始める'
+narratives:
+  - id: happy
+    kind: happy
+    title: 順調に進む現場（所長決定〜検査済証）
+    prose: "本社の営業から受注の連絡が来て、現場の所長が決まる。所長は工事の内容を引き継ぎ、発注者から図面・仕様書・見積調書を受け取って AI に渡す。AI は足りない所と食い違う所を質問の一覧にして返す。所長か若手が答え、設計のことは設計事務所に質疑を出す。返事はだいたい 1 週間で来る。\nAI は数量を拾い出し、工程表の案を作る。所長が案を直して承認し、受注からおよそ 3 週間で全体工程表がまとまる。続いて所長は予算を作って本社の承認をもらい、協力会社を決め、資材の発注を本社に頼む。着工の前には、階ごとの施工手順の図を協力会社の職長と打ち合わせて決める。\n着工すると、職長が終わった作業を毎日入れ、AI が毎朝それを工程表と比べる。決められた工程が終わるたびに中間検査を受け、合格証が出てから次の決められた工程に進む。工事が終わると社内の検査をし、直す所があれば直しきる。そのあと発注者が完了検査を申請し、合格して検査済証が出る。\n"
+    entry: 本社が所長を決める
+  - id: alt-reschedule
+    kind: alt
+    title: 遅れが出て工程を組み替える
+    prose: "AI が毎朝の比較で、予定より 3 日以上の遅れを見つける（日数は現場の目安で、所長によって違う）。AI は所長に知らせ、組み替えの案を 2〜3 個いっしょに出す。所長が 1 つを選び、理由を一言残して承認すると、それが正式な工程表になる。AI が資材の納期の変更の案を作り、所長が承認して購買に出す。まだ発注していない資材も、納期が変わる物だけは AI が案を作り直し、所長が承認し直す。若手は承認した工程表を協力会社に見せて、新しい日で来られるかを聞き直す。\n"
+    entry: 職長が終わった作業を入れる
+    via:
+      協力会社が新しい日に返事をする: NewDateAccepted
+      AI が毎朝、工程表と進み具合を比べる: DelayDetected
+  - id: alt-subcontractor-declines
+    kind: alt
+    title: 協力会社が新しい日では来られない
+    prose: "組み替えのあと、協力会社が「新しい日では行けない」と答える。所長は工程表をそのままにして、同じ日に来られる別の会社に頼む。見つからないときは、AI がもう一度組み替えの案を出し、所長が選んで承認し直す。\n"
+    entry: 若手が新しい日で来られるかを協力会社に聞き直す
+    via:
+      協力会社が新しい日に返事をする: NewDateDeclined
+      所長が別の会社を探して頼む: NoSubstituteFound
+    note: 納期の変更を手配したあと、ほかの協力会社に聞き直すところは「遅れが出て工程を組み替える」と同じ
+  - id: alt-drawing-change
+    kind: alt
+    title: 工事の途中で図面が変わる（資材を直す）
+    prose: "工事の途中で図面が変わる。変わった図面を受け取ると、AI の影響の洗い出しが出るまで、どの資材も承認と発注を待つ。AI が数量・工程・発注済みの資材への影響を洗い出し、関係する分の数量を拾い直す。関係する未発注の物は案に戻して承認し直し、関係のない物はそのまま進める。発注済みの物は、止められるかを本社の購買が確かめる。止められない物の費用は、所長が発注者と相談し、代金や工期が変わるなら書面にする。\n"
+    entry: 所長が変わった図面を受け取る
+    via:
+      本社の購買が発注済みの物を止められるか確かめる: OrderStopRefused
+      所長が発注者と変更の内容を決める: ContractChangeDocumented
+  - id: alt-drawing-change-reschedule
+    kind: alt
+    title: 図面の変更が工程に響く
+    entry: 所長が変わった図面を受け取る
+    via:
+      本社の購買が納期の変更を手配する: DeliveryChangeArranged
+      協力会社が新しい日に返事をする: NewDateAccepted
+    prose: "工事の途中で変わった図面の影響を AI が洗い出し、工程にも影響が出ると分かる。AI が組み替えの案を出し、所長が選んで承認する。そのあとは遅れのときと同じで、資材の納期を変え、協力会社に新しい日で来られるかを聞き直す。\n"
+  - id: alt-deadline-extension
+    kind: alt
+    title: 組み替えても工期に収まらない
+    entry: 所長が発注者に工期の相談を始める
+    via:
+      所長が発注者と変更の内容を決める: ContractChangeDocumented
+      本社の購買が納期の変更を手配する: DeliveryChangeArranged
+      協力会社が新しい日に返事をする: NewDateAccepted
+    prose: "AI の組み替えの案が、どれも工期に収まらない。所長は発注者と工期の相談を始める。話がつくまで案は承認できないので、若手が協力会社に、仮だとはっきり伝えて日程だけ押さえてもらう。工期の変更が書面になったら、所長が案を承認する。AI が取り消しを伝える会社の一覧を出し、若手は日程が合う会社に本決まり、合わない会社に取り消しを伝える。 そのあと資材の納期を変え、日程がずれた会社と仮押さえをしていない会社に聞き直す。\n"
+contexts:
+  - name: site-preparation
+    label_ja: 引き継ぎと予算
+    description: 所長が決まってから、予算を作って本社の承認をもらうまで。相手は本社。
+    up:
+      - ctx: schedule-control
+        note: 承認した工程表をもとに予算を作る
+    dn:
+      - ctx: subcontracting
+        note: 予算の承認が割り付けの案のきっかけになる
+    lang:
+      actors:
+        HeadOffice: 本社
+        SiteManager: 所長
+      cmds:
+        AssignSiteManager: 所長を決める
+        SubmitBudget: 予算を本社に出す
+        ApproveBudget: 予算を承認する
+      evts:
+        SiteManagerAssigned: 所長が決まった
+        BudgetSubmitted: 予算を本社に出した
+        BudgetApproved: 予算が承認された
+      aggs:
+        Budget: 現場の予算
+      states:
+        SUBMITTED: 本社の承認待ち
+        APPROVED: 予算が承認済み
+    sub: site-startup
+    aggs:
+      - Budget
+  - name: drawing-and-quantity
+    label_ja: 図面と数量
+    description: 最初の図面も変わった図面も、いまの正しい図面と、その図面で拾った数量を 1 か所で見る。図面の質問を片づけるところから、変更の影響の洗い出し、数量の拾い直しまで。
+    sub: drawing-and-quantity-control
+    up:
+      - ctx: design-office
+        note: 質疑の返事を受け取る
+      - ctx: project-owner
+        note: 図面・仕様書・見積調書を受け取る
+    dn:
+      - ctx: schedule-control
+        note: 拾い出した数量と、変更の影響を渡す
+      - ctx: procurement
+        note: いまの図面で拾った数量を渡す
+    lang:
+      actors:
+        SiteManager: 所長
+        DesignOffice: 設計事務所
+        SiteStaff: 現場の人
+      cmds:
+        ReceiveContractDocuments: 図面・仕様書・見積調書を受け取る
+        HandDocumentsToAi: 図面・仕様書・見積調書を AI に渡す
+        RaiseDocumentQuestions: 質問の一覧を作る
+        AnswerDocumentQuestions: 質問に答える
+        SendDesignInquiry: 設計事務所に質疑を出す
+        AnswerDesignInquiry: 質疑に返事をする
+        TakeOffQuantities: 数量を拾い出す
+        ReceiveDrawingChange: 変わった図面を受け取る
+        NotifyAiOfDrawingChange: 図面の変更を AI に知らせる
+        IdentifyChangeImpact: 変更の影響を洗い出す
+        RetakeQuantities: 新しい図面で数量を拾い直す
+        MarkQuantitiesOutdated: 数量を古い図面のものと見なす
+      evts:
+        ContractDocumentsReceived: 図面・仕様書・見積調書を受け取った
+        DocumentsHandedToAi: 図面・仕様書・見積調書を AI に渡した
+        DocumentQuestionsRaised: 質問の一覧を作った
+        DesignQuestionsRemained: 設計の質問が残った
+        AllQuestionsAnswered: 質問に全部答えた
+        DesignInquirySent: 設計事務所に質疑を出した
+        DesignInquiryAnswered: 質疑の返事が来た
+        QuantitiesTakenOff: 数量を拾い出した
+        DrawingChangeReceived: 変わった図面を受け取った
+        DrawingChangeNotifiedToAi: 図面の変更を AI に知らせた
+        ChangeImpactIdentified: 変更の影響を洗い出した
+        QuantitiesRetaken: 新しい図面で数量を拾い直した
+        QuantitiesOutdated: いまの数量が古い図面のものになった
+      pols:
+        RaiseQuestionsOnDocumentsHanded: 図面・仕様書・見積調書を渡されたら AI が質問の一覧を作る
+        TakeOffQuantitiesOnAnswersReady: 答えがそろったら AI が数量を拾い出す
+        IdentifyImpactOnDrawingChangeNotified: 知らせを受けたら AI が影響を洗い出す
+        MarkQuantitiesOutdatedOnDrawingChange: 図面が変わったら数量を古いものと見なす
+        RetakeQuantitiesOnImpactIdentified: 影響を洗い出したら AI が数量を拾い直す
+      aggs:
+        DrawingSet: 図面一式（仕様書・見積調書を含む）
+        QuantityTakeoff: 数量の拾い出し
+      states:
+        RECEIVED: 受け取った
+        HANDED_TO_AI: AI に渡した
+        QUESTIONS_OPEN: 質問に答えている
+        DESIGN_INQUIRY_NEEDED: 設計の質問が残っている
+        WAITING_DESIGN_REPLY: 設計事務所の返事待ち
+        SETTLED: 質問が片づいた
+        CHANGED: 図面が変わった
+        CHANGE_NOTIFIED: 変更を AI に知らせた
+        IMPACT_IDENTIFIED: 影響を洗い出した
+        CURRENT: いまの図面の数量
+        OUTDATED: 古い図面の数量
+      qrys:
+        CurrentDrawingAndQuantity: いまの図面と数量
+    aggs:
+      - DrawingSet
+      - QuantityTakeoff
+  - name: schedule-control
+    label_ja: 工程
+    description: 工程表の案づくりから、毎朝の比較、組み替え、発注者との工期や代金の取り決めまで。所長が承認した工程表だけを正式なものとして扱う。「費用」は止められず、できてしまった物にかかるお金、「代金」は発注者と契約で決めた金額のこと。
+    up:
+      - ctx: drawing-and-quantity
+        note: 拾い出した数量と、変更の影響を受け取る
+      - ctx: project-owner
+        note: 工期と代金の変更を取り決める相手
+    dn:
+      - ctx: site-preparation
+        note: 承認した工程表をもとに予算を作る
+      - ctx: subcontracting
+        note: 承認した工程表の日程で来られるかを聞く。逆に、来られる会社が見つからないことが組み替えのきっかけになる
+      - ctx: procurement
+        note: 納期の逆算と、組み替えのあとの納期の変更のもとになる。逆に、発注したことが施工手順の図の案のきっかけになり、納期を動かせないことが組み替えのきっかけになる
+      - ctx: inspection
+        note: 決められた工程が終わると中間検査を受ける
+    lang:
+      actors:
+        SiteManager: 所長
+        Foreman: 職長
+        SiteAiAgent: AI
+      cmds:
+        DraftSchedule: 工程表の案を作る
+        ApproveSchedule: 工程表を承認する
+        DraftWorkProcedure: 施工手順の図の案を作る
+        AgreeWorkProcedure: 施工手順の図を決める
+        StartConstruction: 着工する
+        ReportCompletedWork: 終わった作業を入れる
+        ProposeReschedule: 組み替えの案を出す
+        ApproveReschedule: 組み替えの案を選んで承認する
+        AgreeContractChange: 発注者と変更の内容を決める
+        CompareProgress: 工程表と進み具合を比べる
+        ConfirmStageFinished: 決められた工程の終わりを判断する
+        ReviseSchedule: 工程表を書き換える
+        ConsultOwnerOnDeadline: 発注者に工期の相談を始める
+        ConsultOwnerOnCost: 発注者に費用の相談を始める
+        TellManagerProposalsReplaced: 案が入れ替わったことを所長に知らせる
+      evts:
+        ScheduleDrafted: 工程表の案ができた
+        ScheduleApproved: 工程表が承認された
+        WorkProcedureDrafted: 施工手順の図の案ができた
+        WorkProcedureAgreed: 施工手順の図が決まった
+        ConstructionStarted: 着工した
+        CompletedWorkReported: 自分の会社の作業が終わったと入った
+        RescheduleProposed: 組み替えの案が出た
+        RescheduleApproved: 組み替えの案が承認された
+        ContractChangeDocumented: 変更の内容を書面にして渡した
+        ContractLeftUnchanged: 代金も工期も変えないことにした
+        ProgressOnSchedule: 予定どおりと分かった
+        DelayDetected: 決めた日数（いまは 3 日）以上の遅れが見つかった
+        StageFinished: 決められた工程が終わった
+        ScheduleRevised: 工程表を書き換えた
+        DeadlineConsultationOpened: 工期の相談を始めた
+        CostConsultationOpened: 費用の相談を始めた
+        DeadlineLeftUnchanged: 工期は変えないと決まった
+      pols:
+        DraftScheduleOnQuantitiesTakenOff: 数量が出たら AI が工程表の案を作る
+        DraftWorkProcedureOnMaterialOrdered: 資材を発注したら AI が施工手順の図の案を作る
+        ProposeRescheduleOnDelay: 決めた日数（いまは 3 日）以上遅れたら AI が組み替えの案を出す
+        ProposeRescheduleOnNoSubstitute: 別の会社が見つからなければ AI が案を出し直す
+        ProposeRescheduleOnImpactIdentified: 図面の変更が工程に響けば AI が案を出す
+        ReviseScheduleOnRescheduleApproved: 組み替えを承認したら工程表を書き換える
+        ProposeRescheduleOnDeliveryUnchangeable: 資材の納期を動かせなければ AI が案を出し直す
+        ProposeRescheduleOnDeadlineLeftUnchanged: 工期を変えないと決まったら AI が案を出し直す
+        TellManagerProposalsReplacedOnRescheduleProposed: 案が入れ替わったら AI が所長に知らせる
+      aggs:
+        MasterSchedule: 工程表
+        Reschedule: 工程の組み替え
+        WorkProcedure: 階ごとの施工手順の図
+        ContractChange: 発注者との変更の取り決め
+      states:
+        DRAFTED: 案
+        MasterSchedule.APPROVED: 正式な工程表
+        IN_PROGRESS: 工事中
+        PROPOSED: 案を選ぶ前
+        Reschedule.APPROVED: 案を承認済み
+        AGREED: 職長と決めた
+        DOCUMENTED: 書面にした
+        LEFT_UNCHANGED: 変えないことにした
+        CONSULTING_DEADLINE: 工期を相談中
+        CONSULTING_COST: 費用を相談中
+      qrys:
+        RescheduleComparison: 組み替えの案の比較
+    sub: schedule-management
+    aggs:
+      - MasterSchedule
+      - Reschedule
+      - WorkProcedure
+      - ContractChange
+  - name: subcontracting
+    label_ja: 協力会社の手配
+    description: 割り付けの案から、依頼と返事、組み替えの前の仮押さえ、組み替えのあとの聞き直しまで。
+    up:
+      - ctx: site-preparation
+        note: 予算の承認が割り付けの案のきっかけになる
+      - ctx: schedule-control
+        note: 承認した工程表の日程で来られるかを聞く
+    dn:
+      - ctx: procurement
+        note: 協力会社が依頼を受けると発注の案を作り始める
+    lang:
+      actors:
+        SiteManager: 所長
+        JuniorEngineer: 若手
+        Subcontractor: 協力会社
+      cmds:
+        DraftAssignmentPlan: 割り付けの案を作る
+        SendWorkRequest: 協力会社に依頼する
+        AnswerWorkRequest: 依頼に返事をする
+        AskNewDate: 新しい日で来られるかを聞き直す
+        AnswerNewDate: 新しい日に返事をする
+        RequestSubstitute: 別の会社を探して頼む
+        RequestDateHold: 日程の仮押さえを頼む
+        ConfirmDateHold: 本決まりと伝える
+        ReleaseDateHold: 仮押さえの取り消しを伝える
+        ListHoldsToRelease: 取り消す仮押さえを一覧にする
+      evts:
+        AssignmentPlanDrafted: 割り付けの案ができた
+        WorkRequestSent: 協力会社に依頼した
+        WorkRequestAccepted: 協力会社が受けた
+        WorkRequestDeclined: 協力会社が断った
+        NewDateAsked: 新しい日で来られるかを聞いた
+        NewDateAccepted: 新しい日で来られると返事があった
+        NewDateDeclined: 新しい日では行けないと返事があった
+        SubstituteRequested: 別の会社に頼んだ
+        NoSubstituteFound: 別の会社が見つからなかった
+        DateHoldRequested: 日程の仮押さえを頼んだ
+        DateHoldConfirmed: 仮押さえが本決まりになった
+        DateHoldReleased: 仮押さえの取り消しを伝えた
+        HoldReleaseListed: 取り消す仮押さえの一覧が出た
+      pols:
+        DraftAssignmentOnBudgetApproved: 予算が承認されたら AI が割り付けの案を作る
+        ListHoldsToReleaseOnRescheduleApproved: 組み替えを承認したら AI が取り消す仮押さえを一覧にする
+      aggs:
+        WorkRequest: 協力会社への依頼
+        DateHold: 日程の仮押さえ
+      states:
+        PLAN_DRAFTED: 割り付けの案
+        REQUESTED: 返事待ち
+        ACCEPTED: 受けた
+        DECLINED: 断られた
+        ASKING_NEW_DATE: 新しい日の返事待ち
+        NO_SUBSTITUTE: 別の会社が見つからない
+        HELD: 仮押さえ中
+        TO_RELEASE: 取り消しをまだ伝えていない
+        CONFIRMED: 本決まり
+        RELEASED: 取り消しを伝えた
+      qrys:
+        HoldsToRelease: 取り消す仮押さえの一覧
+    sub: subcontractor-arrangement
+    aggs:
+      - WorkRequest
+      - DateHold
+  - name: procurement
+    label_ja: 資材の発注
+    description: 発注の案から、所長の承認、本社の購買の発注、納期の変更と発注済みの物を止められるかの確認まで。
+    up:
+      - ctx: subcontracting
+        note: 協力会社が依頼を受けると発注の案を作り始める
+      - ctx: schedule-control
+        note: 納期の逆算と、組み替えのあとの納期の変更のもとになる。逆に、発注したことが施工手順の図の案のきっかけになり、納期を動かせないことが組み替えのきっかけになる
+      - ctx: drawing-and-quantity
+        note: いまの図面で拾った数量を受け取る
+    dn: []
+    lang:
+      actors:
+        SiteManager: 所長
+        PurchasingDepartment: 本社の購買
+      cmds:
+        DraftMaterialOrder: 発注の案を作る
+        ApproveMaterialOrder: 発注の案を承認する
+        PlaceMaterialOrder: 資材を発注する
+        DraftDeliveryChange: 納期の変更の案を作る
+        ApproveDeliveryChange: 納期の変更を承認する
+        ArrangeDeliveryChange: 納期の変更を手配する
+        CheckOrderStop: 発注済みの物を止められるか確かめる
+        HoldRelatedOrder: 関係する未発注の物を止める
+        FindAlternateSupplier: ほかの仕入れ先を探す
+        ReviseMaterialOrderDraft: 新しい納期で発注の案を作り直す
+      evts:
+        MaterialOrderDrafted: 発注の案ができた
+        MaterialOrderApproved: 発注の案が承認された
+        MaterialOrdered: 資材を発注した
+        DeliveryChangeDrafted: 納期の変更の案ができた
+        DeliveryChangeApproved: 納期の変更が承認された
+        DeliveryChangeArranged: 納期の変更を手配した
+        OrderStopConfirmed: 発注済みの物を止められると分かった
+        OrderStopRefused: 発注済みの物は止められないと分かった
+        RelatedOrderHeld: 関係する未発注の物を止めた
+        DeliveryChangeRefused: その日には動かせないと分かった
+        MadeToOrderDeliveryUnchangeable: 作ってもらう物の納期は動かせないと分かった
+        AlternateSupplierFound: ほかの仕入れ先が見つかった
+        AlternateSupplierNotFound: ほかの仕入れ先が見つからなかった
+        MaterialOrderDraftRevised: 新しい納期で発注の案を作り直した
+      pols:
+        DraftMaterialOrderOnRequestAccepted: 協力会社が依頼を受けたら AI が発注の案を作る
+        DraftDeliveryChangeOnRescheduleApproved: 組み替えを承認したら AI が納期の変更の案を作る
+        RedraftMaterialOrderOnQuantitiesRetaken: 数量を拾い直したら AI が発注の案を作り直す
+        HoldRelatedOrdersOnImpactIdentified: 影響を洗い出したら関係する未発注の物を止める
+        RedraftMaterialOrderOnOrderStopConfirmed: 発注済みの物を止められると分かり、数量も拾い直したら AI が案を作り直す
+        ReviseMaterialOrderDraftOnRescheduleApproved: 組み替えを承認したら、未発注で納期が変わる物の案を AI が作り直す
+      aggs:
+        MaterialOrder: 資材の発注
+      states:
+        DRAFTED: 発注の案
+        APPROVED: 発注の案を承認済み
+        ORDERED: 発注済み
+        DELIVERY_CHANGE_DRAFTED: 納期の変更の案
+        DELIVERY_CHANGE_APPROVED: 納期の変更を承認済み
+        STOPPABLE: 止められると分かった
+        NOT_STOPPABLE: 止められない
+        ON_HOLD: 数量の拾い直し待ち
+        FINDING_SUPPLIER: ほかの仕入れ先を探している
+    sub: material-procurement
+    aggs:
+      - MaterialOrder
+  - name: inspection
+    label_ja: 検査
+    description: 中間検査、社内の検査、完了検査から検査済証が出るまで。「決められた工程」は、中間検査を受けると行政が指定した工程のことで、日程としての「工程」とは別。
+    up:
+      - ctx: schedule-control
+        note: 決められた工程が終わると中間検査を受ける
+      - ctx: project-owner
+        note: 完了検査は発注者が申請する
+    dn: []
+    lang:
+      actors:
+        SiteManager: 所長
+        ProjectOwner: 発注者
+        Inspector: 検査を行う側
+      cmds:
+        IssueStageCertificate: 中間検査の合格証を出す
+        CompleteConstruction: 社内の検査の直しを終えて工事を完了とする
+        RequestCompletionInspection: 完了検査を申請する
+        IssueCompletionCertificate: 検査済証を出す
+        TellOwnerCompletion: 工事の完了を伝える
+      evts:
+        StageCertificateIssued: 中間検査の合格証が出た
+        CompletionInspectionRequested: 完了検査が申請された
+        CompletionCertificateIssued: 検査済証が出た
+        ConstructionCompleted: 工事が完了した（直しが全部終わった）
+        CompletionToldToOwner: 発注者に完了を伝えた
+      aggs:
+        StageInspection: 中間検査
+        CompletionInspection: 完了検査
+      states:
+        WAITING: 合格証待ち
+        PASSED: 合格証が出た
+        CONSTRUCTION_COMPLETED: 工事が完了した
+        OWNER_TOLD: 発注者に伝えた
+        REQUESTED: 申請済み
+        CERTIFIED: 検査済証が出た
+    sub: statutory-inspection
+    aggs:
+      - StageInspection
+      - CompletionInspection
+  - name: design-office
+    label_ja: 設計事務所
+    external: true
+    dn:
+      - ctx: drawing-and-quantity
+        note: 質疑の返事を渡す
+  - name: project-owner
+    label_ja: 発注者
+    external: true
+    dn:
+      - ctx: drawing-and-quantity
+        note: 図面・仕様書・見積調書を渡す
+      - ctx: schedule-control
+        note: 工期と代金の変更を取り決める相手
+      - ctx: inspection
+        note: 完了検査を申請する
+scenarios:
+  - name: 本社が所長を決める
+    ctx: site-preparation
+    actor: HeadOffice
+    cmd: AssignSiteManager
+    evt: SiteManagerAssigned
+    next: 所長が図面・仕様書・見積調書を受け取る
+    note: '[?] 所長をだれが決めるかは聞いていない（Q8）。本社の営業から連絡が来て決まる'
+  - name: 所長が図面・仕様書・見積調書を受け取る
+    ctx: drawing-and-quantity
+    actor: SiteManager
+    cmd: ReceiveContractDocuments
+    evt: ContractDocumentsReceived
+    next: 所長が資料を AI に渡す
+    note: 発注者から受け取る
+    agg: DrawingSet
+  - name: 所長が資料を AI に渡す
+    ctx: drawing-and-quantity
+    actor: SiteManager
+    cmd: HandDocumentsToAi
+    evt: DocumentsHandedToAi
+    next: 所長が質問に答える
+    note: 若手が渡すこともある。受け取っただけでは AI は動かない
+    agg: DrawingSet
+  - name: 所長が質問に答える
+    ctx: drawing-and-quantity
+    actor: SiteManager
+    cmd: AnswerDocumentQuestions
+    brs:
+      - cond: 設計のことが残る
+        evt: DesignQuestionsRemained
+        next: 所長が設計事務所に質疑を出す
+        to: DESIGN_INQUIRY_NEEDED
+      - cond: 現場ですべて答えられる
+        evt: AllQuestionsAnswered
+        next: 所長が工程表を直して承認する
+        to: SETTLED
+    note: 若手が答えることもある
+    agg: DrawingSet
+  - name: 所長が設計事務所に質疑を出す
+    ctx: drawing-and-quantity
+    actor: SiteManager
+    cmd: SendDesignInquiry
+    evt: DesignInquirySent
+    next: 設計事務所が質疑に返事をする
+    note: 若手が出すこともある
+    agg: DrawingSet
+  - name: 設計事務所が質疑に返事をする
+    ctx: drawing-and-quantity
+    actor: DesignOffice
+    cmd: AnswerDesignInquiry
+    evt: DesignInquiryAnswered
+    next: 所長が工程表を直して承認する
+    note: 返事はだいたい 1 週間
+    agg: DrawingSet
+  - name: 所長が工程表を直して承認する
+    ctx: schedule-control
+    actor: SiteManager
+    cmd: ApproveSchedule
+    evt: ScheduleApproved
+    pivotal: true
+    next: 所長が予算を作って本社に出す
+    note: 受注からおよそ 3 週間でまとめる
+    agg: MasterSchedule
+    rules:
+      - rule: AI の案を承認したら、だれが・いつ・どんな理由で承認したかを一言で残す
+        why: 責任を持つのは所長で、あとから聞かれたときに答えられるようにするため
+    errs:
+      - cond: 承認の理由が書かれていない
+        err: ApprovalReasonMissing
+        when: 理由が残らないと、あとから「なぜそうしたのか」と聞かれても答えられない
+  - name: 所長が予算を作って本社に出す
+    ctx: site-preparation
+    actor: SiteManager
+    cmd: SubmitBudget
+    evt: BudgetSubmitted
+    next: 本社が予算を承認する
+    agg: Budget
+  - name: 本社が予算を承認する
+    ctx: site-preparation
+    actor: HeadOffice
+    cmd: ApproveBudget
+    evt: BudgetApproved
+    next: 所長が割り付けの案を承認して協力会社に依頼する
+    agg: Budget
+  - name: 所長が割り付けの案を承認して協力会社に依頼する
+    ctx: subcontracting
+    actor: SiteManager
+    cmd: SendWorkRequest
+    evt: WorkRequestSent
+    next: 協力会社が依頼に返事をする
+    agg: WorkRequest
+    rules:
+      - rule: AI の案を承認したら、だれが・いつ・どんな理由で承認したかを一言で残す
+        why: 責任を持つのは所長で、あとから聞かれたときに答えられるようにするため
+    errs:
+      - cond: 承認の理由が書かれていない
+        err: ApprovalReasonMissing
+        when: 理由が残らないと、あとから「なぜそうしたのか」と聞かれても答えられない
+  - name: 協力会社が依頼に返事をする
+    ctx: subcontracting
+    actor: Subcontractor
+    cmd: AnswerWorkRequest
+    brs:
+      - cond: 受ける
+        evt: WorkRequestAccepted
+        to: ACCEPTED
+      - cond: 断る
+        evt: WorkRequestDeclined
+        next: 所長が別の会社を探して頼む
+        to: DECLINED
+    note: '[?] 5 営業日を過ぎたときの取り決めは無い（Q2）'
+    agg: WorkRequest
+    rules:
+      - rule: 依頼を受けてから 5 営業日以内に、受けるか断るかを返す
+        why: 返事が無いと、別の会社を探し始められない
+    next:
+      happy: 所長が発注の案を承認する
+  - name: 所長が発注の案を承認する
+    ctx: procurement
+    actor: SiteManager
+    cmd: ApproveMaterialOrder
+    evt: MaterialOrderApproved
+    next: 本社の購買が資材を発注する
+    agg: MaterialOrder
+    requires:
+      - agg: DrawingSet
+        in:
+          - SETTLED
+          - IMPACT_IDENTIFIED
+    rules:
+      - rule: 図面が変わったら、AI の影響の洗い出しが出るまで、どの発注も承認しない
+        why: どの資材が関係するかがまだ分からず、古い図面の数量で発注するおそれがある
+      - rule: 変更に関係する資材は、新しい図面で数量を拾い直したあとだけ承認できる
+        why: 前に、古い図面で拾った数量のまま発注したことがあった
+        note: 関係のない資材は承認してよい。全部止めると、関係のない資材まで納期に間に合わなくなる
+      - rule: AI の案を承認したら、だれが・いつ・どんな理由で承認したかを一言で残す
+        why: 責任を持つのは所長で、あとから聞かれたときに答えられるようにするため
+    errs:
+      - cond: 図面が変わり、影響の洗い出しがまだ出ていない
+        err: ChangeImpactUnknown
+        when: 関係する資材が分かるまで、どの発注も承認を待つ
+      - cond: 変更に関係する資材で、数量の拾い直しが終わっていない
+        err: QuantityFromOldDrawing
+        when: 前に、古い図面で拾った数量のまま発注したことがあった
+      - cond: 承認の理由が書かれていない
+        err: ApprovalReasonMissing
+        when: 理由が残らないと、あとから「なぜそうしたのか」と聞かれても答えられない
+    note: D10。前提（requires）で止まるのは、影響の洗い出しが出るまで。洗い出しのあとに関係する資材だけを断るのは、2 つ目の決まりと「古い図面の数量」のエラーで行う
+    qry:
+      - CurrentDrawingAndQuantity
+  - name: 本社の購買が資材を発注する
+    ctx: procurement
+    actor: PurchasingDepartment
+    cmd: PlaceMaterialOrder
+    evt: MaterialOrdered
+    next:
+      happy: 所長が施工手順の図を職長と決める
+    note: 鉄骨は 6 か月前に頼む
+    agg: MaterialOrder
+    requires:
+      - agg: DrawingSet
+        in:
+          - SETTLED
+          - IMPACT_IDENTIFIED
+    rules:
+      - rule: 図面が変わったら、所長が承認済みの物も、AI の影響の洗い出しが出るまで発注しない
+        why: 発注する前なら止めても損は出ないが、発注したあとだと、止められるかどうかは相手しだいになる
+      - rule: 変更に関係する物は、数量を拾い直して承認し直したあとだけ発注できる
+        why: 古い図面の数量だと分かっていて発注するのは、前の失敗と同じになる
+      - rule: 変更に関係しないと確かめられた物は、承認し直さずに発注を進める
+        why: 関係のない資材を納期に間に合わせるため
+      - rule: 組み替えで納期が変わる物は、所長が承認し直したあとだけ発注できる
+        why: 組み替える前の納期のまま発注すると、材料が来ない日に職人が来てしまう
+    errs:
+      - cond: 図面が変わり、影響の洗い出しがまだ出ていない
+        err: OrderPlacedOnUnknownImpact
+        when: 関係する資材かどうかが分からないまま発注すると、古い図面の数量で発注するおそれがある
+      - cond: 変更に関係する物で、承認し直しが終わっていない
+        err: ReapprovalRequired
+        when: 洗い出しの直後で、まだ案に戻っていない承認済みの物を、古い数量のまま発注してしまう
+      - cond: 組み替えで納期が変わる物で、承認し直しが終わっていない
+        err: DeliveryDateBeforeReschedule
+        when: 組み替えの承認の直後で、まだ案に戻っていない承認済みの物を、前の納期のまま発注してしまう
+  - name: 所長が施工手順の図を職長と決める
+    ctx: schedule-control
+    actor: SiteManager
+    cmd: AgreeWorkProcedure
+    evt: WorkProcedureAgreed
+    next: 所長が着工する
+    note: 最初の案は AI が作る。階ごとに職長と打ち合わせて直し、所長が決める
+    agg: WorkProcedure
+    rules:
+      - rule: AI の案を承認したら、だれが・いつ・どんな理由で承認したかを一言で残す
+        why: 責任を持つのは所長で、あとから聞かれたときに答えられるようにするため
+    errs:
+      - cond: 承認の理由が書かれていない
+        err: ApprovalReasonMissing
+        when: 理由が残らないと、あとから「なぜそうしたのか」と聞かれても答えられない
+  - name: 所長が着工する
+    ctx: schedule-control
+    actor: SiteManager
+    cmd: StartConstruction
+    evt: ConstructionStarted
+    pivotal: true
+    next: 職長が終わった作業を入れる
+    agg: MasterSchedule
+    note: '[?] 施工手順の図をどの階まで決めてから着工するかは決まっていない（Q7）'
+  - name: 職長が終わった作業を入れる
+    ctx: schedule-control
+    actor: Foreman
+    cmd: ReportCompletedWork
+    evt: CompletedWorkReported
+    next: AI が毎朝、工程表と進み具合を比べる
+    note: 毎日入れる
+    agg: MasterSchedule
+  - name: 検査を行う側が中間検査の合格証を出す
+    ctx: inspection
+    actor: Inspector
+    cmd: IssueStageCertificate
+    evt: StageCertificateIssued
+    next: 所長が社内の検査をして直す所を直しきる
+    note: '[?] 対象かどうかは行政の指定による（Q1）。だれが検査するかも聞いていない（Q8）。決められた工程が残っていれば、毎日の作業の入力と比較に戻る。すべて終わったら社内の検査に進む。申請と不合格のときの動きは聞いていない（Q9）'
+    agg: StageInspection
+  - name: 所長が社内の検査をして直す所を直しきる
+    ctx: inspection
+    actor: SiteManager
+    cmd: CompleteConstruction
+    evt: ConstructionCompleted
+    next: 所長が発注者に工事の完了を伝える
+    agg: CompletionInspection
+    rules:
+      - rule: 最後の決められた工程の合格証が出ているときだけ、社内の検査に進める
+        note: 「合格証が出るまで次に進まない」は、次の決められた工程に進むときも同じ。進まない理由は聞いていない（Q11）
+    requires:
+      - agg: StageInspection
+        in:
+          - PASSED
+    note: '[?] 中間検査の対象である前提（Q1）。対象でなければ、この前提は外す'
+  - name: 発注者が完了検査を申請する
+    ctx: inspection
+    actor: ProjectOwner
+    cmd: RequestCompletionInspection
+    evt: CompletionInspectionRequested
+    pivotal: true
+    next: 検査を行う側が検査済証を出す
+    rules:
+      - rule: 工事が完了した日から 4 日以内に申請する
+        why: 手順も日数も法律で決まっているため
+        note: 日数は所長の発言による。数え始めは、社内の検査で出た直しが全部終わった日。所長が伝えた日ではない
+    agg: CompletionInspection
+  - name: 検査を行う側が検査済証を出す
+    ctx: inspection
+    actor: Inspector
+    cmd: IssueCompletionCertificate
+    evt: CompletionCertificateIssued
+    agg: CompletionInspection
+  - name: 所長が組み替えの案を選んで承認する
+    ctx: schedule-control
+    actor: SiteManager
+    cmd: ApproveReschedule
+    evt: RescheduleApproved
+    pivotal: true
+    next:
+      alt-reschedule: 所長が納期変更の案を承認して購買に出す
+      alt-subcontractor-declines: 所長が納期変更の案を承認して購買に出す
+      alt-drawing-change-reschedule: 所長が納期変更の案を承認して購買に出す
+      alt-deadline-extension: 若手が仮押さえの会社に本決まりと伝える
+    note: 承認したものが正式な工程表になる（D1）。前提（requires）で止まるのは、発注者と工期を相談しているあいだだけ。相談をまだ始めていない、または工期を変えないと決まったときは、1 つ目の決まりと「工期の変更が書面になっていない」のエラーで断る
+    agg: Reschedule
+    requires:
+      - agg: ContractChange
+        in:
+          - NONE
+          - CONSULTING_COST
+          - DOCUMENTED
+          - LEFT_UNCHANGED
+    rules:
+      - rule: 工期に収まらない案は、発注者と工期の変更を決めて書面にするまで承認しない
+        why: 先に承認すると、延びる前提の日程で人も資材も動いてしまう
+      - rule: 出てきた案と、だれが・いつ・どんな理由でどれを選んだかを残す
+        why: 「なぜこの日程にしたのか」と聞かれたときに答えられるようにするため
+      - rule: 承認できるのは、いちばん新しい案だけ
+        why: きのうの時点の案をきょう承認しても、現場の状況はもう変わっていて日程が合わない
+    errs:
+      - cond: 工期に収まらない案で、工期の変更がまだ書面になっていない
+        err: DeadlineChangeNotDocumented
+        when: 発注者と話がつく前に、延びる前提の日程で現場が動いてしまう
+      - cond: 承認の理由が書かれていない
+        err: ApprovalReasonMissing
+        when: 理由が残らないと、あとから「なぜそうしたのか」と聞かれても答えられない
+      - cond: 選んだ案が、もう新しい案に入れ替わっている
+        err: ProposalReplaced
+        when: 3 日の遅れで作った案は、翌朝 4 日の遅れになっていたら日程が合わない
+    qry:
+      - RescheduleComparison
+  - name: 所長が納期変更の案を承認して購買に出す
+    ctx: procurement
+    actor: SiteManager
+    cmd: ApproveDeliveryChange
+    evt: DeliveryChangeApproved
+    next: 本社の購買が納期の変更を手配する
+    note: D2。ここで扱うのは発注済みの物。まだ発注していない物で納期が変わる分は、作り直した発注の案を所長が承認し直す（D17）
+    agg: MaterialOrder
+    rules:
+      - rule: AI の案を承認したら、だれが・いつ・どんな理由で承認したかを一言で残す
+        why: 責任を持つのは所長で、あとから聞かれたときに答えられるようにするため
+    errs:
+      - cond: 承認の理由が書かれていない
+        err: ApprovalReasonMissing
+        when: 理由が残らないと、あとから「なぜそうしたのか」と聞かれても答えられない
+  - name: 本社の購買が納期の変更を手配する
+    ctx: procurement
+    actor: PurchasingDepartment
+    cmd: ArrangeDeliveryChange
+    next:
+      alt-reschedule: 若手が新しい日で来られるかを協力会社に聞き直す
+      alt-drawing-change-reschedule: 若手が新しい日で来られるかを協力会社に聞き直す
+      alt-deadline-extension: 若手が新しい日で来られるかを協力会社に聞き直す
+    agg: MaterialOrder
+    brs:
+      - cond: その日に動かせる
+        evt: DeliveryChangeArranged
+        to: ORDERED
+      - cond: 動かせないが、ほかの仕入れ先で間に合うことがある物（ボードや金物など）
+        evt: DeliveryChangeRefused
+        to: FINDING_SUPPLIER
+        next: 本社の購買がほかの仕入れ先を探す
+      - cond: 動かせず、頼んで作ってもらう物（鉄骨など）
+        evt: MadeToOrderDeliveryUnchangeable
+        to: ORDERED
+        next: 所長が組み替えの案を選んで承認する
+    rules:
+      - rule: ほかの仕入れ先を探すのは、頼んで作ってもらう物でないときだけ
+        why: 頼んで作ってもらう物は、ほかを探してもまず間に合わない
+        note: 例は鉄骨（6 か月前から頼む）。作ってもらう物は、はじめから組み替えの案を出し直す
+  - name: 若手が新しい日で来られるかを協力会社に聞き直す
+    ctx: subcontracting
+    actor: JuniorEngineer
+    cmd: AskNewDate
+    evt: NewDateAsked
+    next: 協力会社が新しい日に返事をする
+    note: 所長が指示し、若手が各社に連絡する（D9）
+    agg: WorkRequest
+    rules:
+      - rule: 所長が組み替えを承認したあとだけ、新しい日で聞き直せる
+        why: 承認前の案で頼めるのは、仮押さえだけだから
+      - rule: 仮押さえの日程と承認した日程が同じ会社には、聞き直さない
+        why: 本決まりと伝えれば済む。1 日でもずれたら聞き直す
+    requires:
+      - agg: Reschedule
+        in:
+          - APPROVED
+  - name: 協力会社が新しい日に返事をする
+    ctx: subcontracting
+    actor: Subcontractor
+    cmd: AnswerNewDate
+    brs:
+      - cond: 来られる
+        evt: NewDateAccepted
+        to: ACCEPTED
+      - cond: 来られない
+        evt: NewDateDeclined
+        next: 所長が別の会社を探して頼む
+        to: DECLINED
+    agg: WorkRequest
+  - name: 所長が別の会社を探して頼む
+    ctx: subcontracting
+    actor: SiteManager
+    cmd: RequestSubstitute
+    brs:
+      - cond: 同じ日に来られる会社がある
+        evt: SubstituteRequested
+        next: 協力会社が依頼に返事をする
+        to: REQUESTED
+      - cond: 見つからない
+        evt: NoSubstituteFound
+        next: 所長が組み替えの案を選んで承認する
+        to: NO_SUBSTITUTE
+    note: まずは工程表をそのままにして探す（D15）。[?] 見つからずに組み替えたあと、その作業をだれに頼むかは聞いていない（Q12）
+    agg: WorkRequest
+    rules:
+      - rule: 断られたときに組み替えの案を出し直すのは、同じ日に来られる別の会社が見つからないときだけ
+        why: 工程表を組み直すと、断った 1 社だけでなく、来られると言ってくれたほかの会社の日程や資材の納期まで、また全部動いてしまう。別の会社が見つかれば、入れ替わるのは 1 社だけで済む
+  - name: 所長が発注者と変更の内容を決める
+    ctx: schedule-control
+    actor: SiteManager
+    cmd: AgreeContractChange
+    brs:
+      - cond: 代金か工期が変わる
+        evt: ContractChangeDocumented
+        to: DOCUMENTED
+      - cond: 工期の相談で、工期は変えないと決まった
+        evt: DeadlineLeftUnchanged
+        to: LEFT_UNCHANGED
+        next: 所長が組み替えの案を選んで承認する
+      - cond: 費用の相談で、代金も工期も変えないと決まった
+        evt: ContractLeftUnchanged
+        to: LEFT_UNCHANGED
+    note: 工期の相談と、止められなかった物の費用の相談の、どちらもここで決まる
+    agg: ContractChange
+    rules:
+      - rule: 代金か工期の変更は、書面にして互いに渡したあとだけ、決まったことにできる
+    next:
+      alt-deadline-extension: 所長が組み替えの案を選んで承認する
+      alt-drawing-change: 所長が発注の案を承認する
+  - name: 所長が変わった図面を受け取る
+    ctx: drawing-and-quantity
+    actor: SiteManager
+    cmd: ReceiveDrawingChange
+    evt: DrawingChangeReceived
+    next:
+      alt-drawing-change: 現場の人が図面の変更を AI に知らせる
+      alt-drawing-change-reschedule: 現場の人が図面の変更を AI に知らせる
+    note: '[?] だれから受け取るかは聞いていない（Q8）'
+    agg: DrawingSet
+  - name: 現場の人が図面の変更を AI に知らせる
+    ctx: drawing-and-quantity
+    actor: SiteStaff
+    cmd: NotifyAiOfDrawingChange
+    evt: DrawingChangeNotifiedToAi
+    next:
+      alt-drawing-change: 本社の購買が発注済みの物を止められるか確かめる
+      alt-drawing-change-reschedule: 所長が組み替えの案を選んで承認する
+    note: '[?] だれが知らせるかは決まっていない（Q3）。知らせないと AI の洗い出しは始まらない'
+    agg: DrawingSet
+  - name: 本社の購買が発注済みの物を止められるか確かめる
+    ctx: procurement
+    actor: PurchasingDepartment
+    cmd: CheckOrderStop
+    brs:
+      - cond: 止められる
+        evt: OrderStopConfirmed
+        next: 所長が発注の案を承認する
+        to: STOPPABLE
+      - cond: 止められない
+        evt: OrderStopRefused
+        next: 所長が発注者に費用の相談を始める
+        to: NOT_STOPPABLE
+    agg: MaterialOrder
+    rules:
+      - rule: AI が変更に関係すると洗い出した発注だけを、止められるか確かめる
+        why: 洗い出しの前は、どの資材が関係するかが分からない
+    requires:
+      - agg: DrawingSet
+        in:
+          - IMPACT_IDENTIFIED
+    note: 関係する発注済みの物が無ければ、ここは通らず、案に戻した物の承認に進む。[?] 止められなかった物で足りなくなる資材をどうするかは聞いていない（Q13）
+  - name: AI が毎朝、工程表と進み具合を比べる
+    ctx: schedule-control
+    actor: SiteAiAgent
+    cmd: CompareProgress
+    brs:
+      - cond: 遅れが、決めた日数（いまは 3 日）に届かない
+        evt: ProgressOnSchedule
+        next: 所長が決められた工程の終わりを判断する
+      - cond: 決めた日数（いまは 3 日）以上遅れている
+        evt: DelayDetected
+        next: 所長が組み替えの案を選んで承認する
+    note: 毎日くり返す。決められた工程がまだ終わっていない日は、翌日の作業の入力に戻る。3 日はいまの現場の目安で、所長によって違う。[?] 日数をだれが決めるか、休みの日を数えるかは聞いていない（Q17）
+    agg: MasterSchedule
+  - name: 所長が決められた工程の終わりを判断する
+    ctx: schedule-control
+    actor: SiteManager
+    cmd: ConfirmStageFinished
+    evt: StageFinished
+    next: 検査を行う側が中間検査の合格証を出す
+    rules:
+      - rule: ほかの会社の作業が残っていれば、決められた工程が終わったことにしない
+        why: 職長の「終わった」は自分の会社の受け持ち分のことなので、そのまま使うと、残りがあるのに検査を受けてしまう
+    agg: MasterSchedule
+  - name: 所長が発注者に工事の完了を伝える
+    ctx: inspection
+    actor: SiteManager
+    cmd: TellOwnerCompletion
+    evt: CompletionToldToOwner
+    next: 発注者が完了検査を申請する
+    rules:
+      - rule: 工事が完了したら、日を置かずに発注者へ伝える
+        why: 4 日は工事が完了した日から数えるので、伝えるのが 1 日遅れると、発注者が申請できる日数がその分減る
+    agg: CompletionInspection
+  - name: 若手が承認前の案で日程の仮押さえを頼む
+    ctx: subcontracting
+    actor: JuniorEngineer
+    cmd: RequestDateHold
+    evt: DateHoldRequested
+    agg: DateHold
+    next: 所長が発注者と変更の内容を決める
+    requires:
+      - agg: Reschedule
+        in:
+          - PROPOSED
+    rules:
+      - rule: 承認前の案で協力会社に頼めるのは、仮の日程だと伝えた仮押さえだけ
+        why: 前に、承認する前の案が協力会社に出回り、その日程で職人を押さえられてしまったことがあった
+    note: 所長の指示で若手が連絡する（D7）。[?] 協力会社の返事が要るか、断られたらどうするかは聞いていない（Q16）
+  - name: 若手が仮押さえの会社に本決まりと伝える
+    ctx: subcontracting
+    actor: JuniorEngineer
+    cmd: ConfirmDateHold
+    evt: DateHoldConfirmed
+    agg: DateHold
+    next: 若手が仮押さえの取り消しを伝える
+    requires:
+      - agg: Reschedule
+        in:
+          - APPROVED
+    rules:
+      - rule: 仮押さえの日程と承認した日程が同じときだけ、本決まりと伝えて済ませる
+        why: 日が 1 日でもずれたら、来られるかどうかは聞き直さないと分からない
+    errs:
+      - cond: 仮押さえの日程と承認した日程が 1 日でも違う
+        err: HeldDateShifted
+        when: ずれた日で来られるかが分からないまま本決まりにすると、当日に人が来ない
+    note: 本決まりと伝えた会社は、依頼の日程も承認した日程に変わる
+  - name: 若手が仮押さえの取り消しを伝える
+    ctx: subcontracting
+    actor: JuniorEngineer
+    cmd: ReleaseDateHold
+    evt: DateHoldReleased
+    agg: DateHold
+    rules:
+      - rule: 一覧に出た仮押さえは、相手の会社に取り消しを伝えたあとだけ、取り消し済みにできる
+        why: 伝え忘れると、使わない日程のために職人が押さえられたままになる
+    qry:
+      - HoldsToRelease
+    next:
+      alt-deadline-extension: 所長が納期変更の案を承認して購買に出す
+  - name: 所長が発注者に工期の相談を始める
+    ctx: schedule-control
+    actor: SiteManager
+    cmd: ConsultOwnerOnDeadline
+    evt: DeadlineConsultationOpened
+    agg: ContractChange
+    next: 若手が承認前の案で日程の仮押さえを頼む
+    requires:
+      - agg: Reschedule
+        in:
+          - PROPOSED
+    note: '[?] 収まる案があるのに、収まらない案を選びたいときにどうするかは聞いていない（Q21）'
+    rules:
+      - rule: 発注者と工期の相談を始めるのは、出てきた案がどれも工期に収まらないときだけ
+        why: 工期に収まるうちは、発注者には特に知らせていない
+  - name: 所長が発注者に費用の相談を始める
+    ctx: schedule-control
+    actor: SiteManager
+    cmd: ConsultOwnerOnCost
+    evt: CostConsultationOpened
+    agg: ContractChange
+    next: 所長が発注者と変更の内容を決める
+    note: 止められず、できてしまった物の費用をどうするか
+  - name: 本社の購買がほかの仕入れ先を探す
+    ctx: procurement
+    actor: PurchasingDepartment
+    cmd: FindAlternateSupplier
+    agg: MaterialOrder
+    brs:
+      - cond: 間に合う仕入れ先がある
+        evt: AlternateSupplierFound
+        to: ORDERED
+        next: 若手が新しい日で来られるかを協力会社に聞き直す
+      - cond: 見つからない
+        evt: AlternateSupplierNotFound
+        to: ORDERED
+        next: 所長が組み替えの案を選んで承認する
+    note: 工程表はそのままにして探す（D12）。[?] ほかで買ったときに、元の発注をどうするか、所長の承認がもう一度要るかは聞いていない（Q6）
+decisions:
+  - id: D1
+    topic: 組み替えた工程表は、いつから正式になるか
+    chosen: on-manager-approval
+    options:
+      - name: on-manager-approval
+        label: 所長が承認したとき
+        adopted: true
+        why: 正式な工程表が、所長の承認したもの 1 つに決まる。協力会社には、それをもとに新しい日で来られるかを聞ける
+      - name: when-all-subcontractors-accept
+        label: 協力会社の返事がそろったとき。それまでは前の工程表で動かす
+      - name: not-decided
+        label: とくに決めない
+    affects:
+      - MasterSchedule
+      - Reschedule
+      - WorkRequest
+      - ReviseScheduleOnRescheduleApproved
+    decided_by: ai-persona
+    note: 断られたときの動きは D15、承認の前に頼む仮押さえは D7
+  - id: D2
+    topic: 組み替えのとき、資材の納期の変更が抜けないようにするにはどうするか
+    chosen: ai-drafts-manager-approves
+    options:
+      - name: ai-drafts-manager-approves
+        label: 組み替えを承認したら AI が納期のずれる資材を洗い出して変更依頼の案を作り、所長が承認してから購買に出す
+        adopted: true
+        why: いまの発注と同じ形なので現場が迷わない。組み替えの承認が必ずきっかけになるので、変更の依頼が抜けなくなる
+      - name: ai-sends-directly
+        label: 組み替えを承認したら、AI がそのまま購買に変更の依頼を出す
+        why_not: 責任を持つのは所長なので、購買に出す前に自分の目で見ておきたい。鉄骨のように 6 か月前に頼む物は、日をずらすと影響が大きい
+      - name: named-person-sends
+        label: いまのとおり人が出す。ただし出す人を決めておく
+      - name: block-approval
+        label: 資材の納期が合わない案は、所長が承認できないようにする
+    affects:
+      - MaterialOrder
+      - Reschedule
+      - DraftDeliveryChangeOnRescheduleApproved
+    decided_by: ai-persona
+    note: 決めた背景：工程を組み替えたのに資材の納期が元のままで、材料が来ない日に職人が来てしまったことがあった（所長の話）
+  - id: D3
+    topic: どのまとまりに、いちばん力を入れて作り込むか
+    chosen: schedule-first
+    options:
+      - name: schedule-first
+        label: 工程を最優先にし、検査は決まった手順のまま扱い、残りはその中間に置く
+        adopted: true
+        why: 協力会社がおよそ 60 社入るので、工程が狂うと人も資材も全部ずれる。検査は手順も日数も法律で決まっていて、どこの会社でも同じになる
+      - name: treat-supporting-as-generic
+        label: 協力会社の手配や資材の発注も、市販の仕組みで済ませる
+        why_not: 協力会社や資材の話は工程とつながっているので、市販のものをそのままは使えない
+    affects:
+      - schedule-control
+      - subcontracting
+      - procurement
+      - site-preparation
+      - inspection
+      - drawing-and-quantity
+    decided_by: ai-persona
+  - id: D4
+    topic: 図面と数量を、1 つのまとまりで扱うか、準備と工程に分けて扱うか
+    chosen: one-place
+    options:
+      - name: one-place
+        label: 1 つのまとまりにする。最初の図面も変わった図面も同じ所で見る
+        adopted: true
+        why: 現場で困るのは「いまどれが最新の図面で、この数量はどの図面で拾ったのか」が分からなくなること。1 か所で見られるほうが合う
+      - name: split-by-timing
+        label: 分ける。最初の分は受注後の準備、変わった分は工程で扱う
+    affects:
+      - DrawingSet
+      - QuantityTakeoff
+      - drawing-and-quantity
+    decided_by: ai-persona
+    note: 前に、図面が新しくなったのに、古い図面で拾った数量のまま発注したことがあった（所長の話）
+  - id: D5
+    topic: 工程の組み替えを、工程表の書き換えで済ませるか、1 回ごとに 1 件として残すか
+    chosen: record-each-reschedule
+    options:
+      - name: record-each-reschedule
+        label: 組み替え 1 回ごとに 1 件とし、出てきた案・選んだ人・理由を残す
+        adopted: true
+        why: あとから「なぜこの日程にしたのか」と聞かれたときに答えられる
+      - name: overwrite-schedule
+        label: 現場に 1 つの工程表を書き換えるだけにする
+        why_not: AI の案をだれがどんな理由で承認したかが残らず、日程の理由を聞かれても答えられない
+    affects:
+      - Reschedule
+      - MasterSchedule
+    decided_by: ai-persona
+  - id: D6
+    topic: 「だれが、どんな理由で承認したか」を残すのは、どの承認までか
+    chosen: all-ai-proposals
+    options:
+      - name: all-ai-proposals
+        label: AI の案を所長が承認する場面すべてで残す。理由は一言でよい
+        adopted: true
+        why: 責任を持つのは所長なので、どの案でも、だれがいつ、どんな理由で承認したかを残しておきたい。理由が一言で済めば手間にならない
+      - name: reschedule-only
+        label: 工程の組み替えだけで残す
+      - name: selected-approvals
+        label: 組み替えと、いくつかの承認だけで残す
+    affects:
+      - Reschedule
+      - MasterSchedule
+      - WorkProcedure
+      - WorkRequest
+      - MaterialOrder
+    decided_by: ai-persona
+    note: 理由の長さの例は「納期に余裕があるため」（資材の発注）
+  - id: D7
+    topic: 所長が承認する前の組み替えの案を、協力会社に見せてよいか
+    chosen: tentative-hold-before-approval
+    options:
+      - name: tentative-hold-before-approval
+        label: 日程の仮押さえだけは、承認の前に頼んでよい。仮だとはっきり分かるようにする
+        adopted: true
+        why: 工期の変更が書面になるまで承認できず、待つ間が長くなる。早く日程を押さえないと人が取れない
+      - name: nothing-before-approval
+        label: 承認していない案は、協力会社に渡さない
+        why_not: 承認まで待つ間に、人が取れなくなる
+    affects:
+      - Reschedule
+      - WorkRequest
+      - DateHold
+    decided_by: ai-persona
+    note: '選び直し: 承認していない案は協力会社に渡さない → 仮押さえだけは承認前に頼む（2026-12-29）。D8 で承認が遅くなることが理由。前に、承認前の案が出回って職人を押さえられたことがあるので、仮だと伝える。使わない仮押さえの取り消しは D9'
+  - id: D8
+    topic: 工期に収まらない組み替えの案を、発注者と話がつく前に承認できるか
+    chosen: document-first
+    options:
+      - name: document-first
+        label: できない。工期の変更が決まって書面にしてから承認する
+        adopted: true
+        why: 先に承認すると、延びる前提の日程で人も資材も動いてしまう
+      - name: approve-first
+        label: できる。先に承認して現場を動かし、あとで発注者と相談する
+      - name: case-by-case
+        label: 場合による
+    affects:
+      - Reschedule
+      - ContractChange
+    decided_by: ai-persona
+  - id: D9
+    topic: 選ばれなかった案の仮押さえの取り消しを、伝え忘れないようにするにはどうするか
+    chosen: ai-lists-on-approval
+    options:
+      - name: ai-lists-on-approval
+        label: 所長が案を承認したら、AI が取り消しを伝える会社を一覧で出し、若手が連絡する
+        adopted: true
+        why: 前に、承認する前の案が協力会社に出回り、その日程で職人を押さえられてしまったことがあった。一覧があれば、若手が連絡し忘れない
+      - name: junior-remembers
+        label: 所長の指示だけで、若手が取り消す会社を思い出して連絡する
+        why_not: 連絡し忘れると、使わない日程のために職人が押さえられたままになる
+    affects:
+      - DateHold
+      - Reschedule
+      - ListHoldsToReleaseOnRescheduleApproved
+      - WorkRequest
+    decided_by: ai-persona
+    note: 仮押さえの日程と承認した日程が同じなら、本決まりと伝えるだけで聞き直さない。1 日でもずれたら聞き直す
+  - id: D10
+    topic: 図面が変わったとき、資材の発注の承認をどこまで止めるか
+    chosen: hold-related-only
+    options:
+      - name: hold-related-only
+        label: 変更に関係する資材だけ、数量を拾い直すまで止める。関係が分かるまでの間だけは、どの発注も承認を待つ
+        adopted: true
+        why: 古い図面の数量での発注を防ぎながら、関係のない資材は納期に間に合わせられる。どの資材が関係するかは AI の洗い出しで分かる
+      - name: hold-all
+        label: 拾い直しが終わるまで、すべての発注を止める
+        why_not: 関係のない資材まで納期に間に合わなくなる。5 階の間仕切りの変更で、外壁の発注まで止まるのは困る
+      - name: warn-only
+        label: 止めずに「古い図面の数量です」と知らせ、所長が判断する
+    affects:
+      - MaterialOrder
+      - QuantityTakeoff
+      - DrawingSet
+      - MarkQuantitiesOutdatedOnDrawingChange
+      - HoldRelatedOrdersOnImpactIdentified
+      - RetakeQuantitiesOnImpactIdentified
+      - RedraftMaterialOrderOnQuantitiesRetaken
+    decided_by: ai-persona
+    note: 「変わった」と見なすのは、変わった図面を受け取ったとき。だれが AI に知らせるかは決まっていない（D11・Q3）。知らせないと、全部の発注の承認が止まったままになる
+  - id: D11
+    topic: 図面が変わったことを、だれが AI に知らせるか
+    chosen: 未確定
+    options:
+      - name: receiver-tells
+        label: 変わった図面を受け取った人が、その場で AI に渡す
+      - name: named-person
+        label: 担当を決める（所長か若手のどちらか）
+      - name: ai-detects
+        label: 人が知らせるのをやめ、図面が届いたら AI が自動で気づく
+      - name: 未確定
+        label: この場では決めず、若手や本社と話してから決める
+        why: だれが知らせるかは今も決まっていないので、所長がこの場で決めてしまわずに、若手や本社とも話してから決めたい
+    affects:
+      - DrawingSet
+      - MaterialOrder
+      - IdentifyImpactOnDrawingChangeNotified
+    decided_by: ai-persona
+    note: 先に決める必要がある。決まらないと、図面が変わるたびに全部の発注が止まったままになるおそれがある（D10）。所長は、若手や本社と話してから決めたいと答えた（Q3）
+  - id: D12
+    topic: 組み替えを承認したあと、資材の納期を動かせないと分かったらどうするか
+    chosen: search-then-reschedule
+    options:
+      - name: search-then-reschedule
+        label: 工程表はそのままにして購買がほかの仕入れ先を探し、だめなら AI が案を出し直す。頼んで作ってもらう物は、はじめから案を出し直す
+        adopted: true
+        why: ボードや金物なら、ほかの仕入れ先で間に合うことがある。鉄骨のように 6 か月前から頼む物は、ほかを探してもまず間に合わない
+      - name: reschedule-always
+        label: どの資材でも、すぐに AI が案を出し直す
+    affects:
+      - MaterialOrder
+      - Reschedule
+      - ProposeRescheduleOnDeliveryUnchangeable
+    decided_by: ai-persona
+    note: ほかの仕入れ先で買ったときの元の発注の扱いは未確認（Q6）
+  - id: D13
+    topic: 図面が変わったとき、所長が承認済みで、購買がまだ発注していない物をどうするか
+    chosen: stop-and-reapprove
+    options:
+      - name: stop-and-reapprove
+        label: 購買の発注も止める。関係する物は案に戻し、数量を拾い直してから承認し直す
+        adopted: true
+        why: 発注する前なら止めても損は出ない。関係のない物は、洗い出しで確かめられたら承認のまま発注を進められる
+      - name: order-as-approved
+        label: 承認したものなので、そのまま発注する。変更の分は、発注したあとで止められるか確かめる
+        why_not: 古い図面の数量だと分かっていて発注するのは、前の失敗と同じになる。発注したあとでは、止められるかどうかが相手しだいになる
+    affects:
+      - MaterialOrder
+      - DrawingSet
+      - QuantityTakeoff
+      - HoldRelatedOrdersOnImpactIdentified
+    decided_by: ai-persona
+  - id: D14
+    topic: 決められた工程が終わったことを、職長の入力で決めるか、所長が判断するか
+    chosen: manager-judges
+    options:
+      - name: manager-judges
+        label: ほかの会社の作業が残っていないかを所長が見て、終わりを判断する
+        adopted: true
+        why: 職長の「終わった」は自分の会社の受け持ち分のことなので、ほかの会社の作業が残っていることがある
+      - name: foreman-report-decides
+        label: 職長の「終わった」の入力で、決められた工程も終わったことにする
+        why_not: たとえば鉄骨の職長が「終わった」と入れても、ほかの会社の作業が残っていれば、工程は終わっていない。残りがあるのに検査を受けてしまう
+    affects:
+      - MasterSchedule
+      - StageInspection
+    decided_by: ai-persona
+  - id: D15
+    topic: 協力会社が新しい日では来られないとき、先に何をするか
+    chosen: find-substitute-first
+    options:
+      - name: find-substitute-first
+        label: 工程表はそのままにして、同じ日に来られる別の会社に頼む。見つからなければ AI が案を出し直し、所長が承認し直す
+        adopted: true
+        why: 工程表を組み直すと、断った 1 社だけでなく、来られると言ってくれたほかの会社の日程や資材の納期まで、また全部動いてしまう。別の会社が見つかれば、入れ替わるのは 1 社だけで済む
+      - name: reschedule-first
+        label: すぐに AI が案を出し直し、工程表のほうを変える
+    affects:
+      - WorkRequest
+      - Reschedule
+      - ProposeRescheduleOnNoSubstitute
+    decided_by: ai-persona
+  - id: D16
+    topic: 施工手順の図の案を、AI がいつ、どの単位で作るか
+    chosen: per-floor-after-ordering
+    options:
+      - name: per-floor-after-ordering
+        label: 資材の発注のあとに、階ごとに作る
+        adopted: true
+      - name: all-floors-at-once
+        label: 一度に全部の階を作る
+    affects:
+      - WorkProcedure
+      - DraftWorkProcedureOnMaterialOrdered
+    decided_by: ai-persona
+    note: この場で選んだ決定ではなく、いまそうしていると所長が答えた業務の事実（Q4）。理由は聞いていない。理由は未確認のまま残した（Q20）
+  - id: D17
+    topic: 組み替えを承認したとき、まだ発注していない資材の納期をどうするか
+    chosen: redraft-changed-only
+    options:
+      - name: redraft-changed-only
+        label: 納期が変わる物だけ、AI が新しい工程表に合わせて案を作り直す。承認済みの物も案に戻し、所長が承認し直す
+        adopted: true
+        why: 納期が変われば、前に承認したときとは話が違うので、もう一度所長が見てから発注に回す。納期が変わらない物は、そのまま発注を進められる
+      - name: change-date-without-reapproval
+        label: AI が納期だけを直し、承認済みの物は承認し直さずに発注する
+      - name: check-before-ordering
+        label: 自動では直さず、発注する前に購買か所長が納期を確かめる
+    affects:
+      - MaterialOrder
+      - Reschedule
+      - ReviseMaterialOrderDraftOnRescheduleApproved
+    decided_by: ai-persona
+    note: 「納期が変わる物だけに絞る」は所長が足した条件。発注済みの物は D2
+  - id: D18
+    topic: 発注者が工期を変えないと決まったとき、組み替えの案と仮押さえをどうするか
+    chosen: repropose-keep-holds
+    options:
+      - name: repropose-keep-holds
+        label: AI が案を出し直す。仮押さえは新しい案が決まるまでそのままにし、承認したときに日程が合わない会社にだけ取り消しを伝える
+        adopted: true
+        why: 先に全部取り消すと、新しい案でも同じ会社に同じ日で来てもらうことになったとき、もう人が取れなくなっているおそれがある
+      - name: repropose-release-now
+        label: AI が案を出し直す。前の案のための仮押さえは、すぐに取り消しを伝える
+        why_not: 新しい案でも同じ日に来てもらうことになったとき、人が取れなくなっているおそれがある
+      - name: consult-first
+        label: AI に出し直させる前に、所長が本社や協力会社と相談する
+    affects:
+      - Reschedule
+      - ContractChange
+      - DateHold
+      - ProposeRescheduleOnDeadlineLeftUnchanged
+      - ListHoldsToReleaseOnRescheduleApproved
+    decided_by: ai-persona
+    note: 取り消す会社の一覧を AI が出し、若手が連絡するのは D9 のとおり
+  - id: D19
+    topic: 承認待ちの組み替えの案があるときに、また遅れなどが見つかったらどうするか
+    chosen: replace-proposals
+    options:
+      - name: replace-proposals
+        label: AI がいまの状況で案を出し直し、新しい案に入れ替える。前の案は記録に残すが、もう承認できない。入れ替わったことを所長に知らせる
+        adopted: true
+        why: きのうの時点の案をきょう承認しても、現場の状況はもう変わっている。3 日の遅れで作った案は、翌朝 4 日の遅れになっていたら日程が合わない
+      - name: keep-old-until-chosen
+        label: 前の案を残し、所長が選ぶまで新しい案は出さない。遅れが増えたことだけ知らせる
+      - name: list-both
+        label: 前の案と新しい案を並べて、どちらからでも選べるようにする
+    affects:
+      - Reschedule
+      - ProposeRescheduleOnDelay
+      - ProposeRescheduleOnImpactIdentified
+      - ProposeRescheduleOnNoSubstitute
+      - ProposeRescheduleOnDeliveryUnchangeable
+      - TellManagerProposalsReplacedOnRescheduleProposed
+    decided_by: ai-persona
+    note: 入れ替わったことを知らせるのは、所長が足した条件
+policies:
+  - name: RaiseQuestionsOnDocumentsHanded
+    ctx: drawing-and-quantity
+    trg: DocumentsHandedToAi
+    cmd: RaiseDocumentQuestions
+    evt: DocumentQuestionsRaised
+    note: AI の仕事。足りない所と食い違う所を質問の一覧にする
+    agg: DrawingSet
+  - name: TakeOffQuantitiesOnAnswersReady
+    ctx: drawing-and-quantity
+    trgs:
+      evts:
+        - AllQuestionsAnswered
+        - DesignInquiryAnswered
+      mode: any
+    cmd: TakeOffQuantities
+    evt: QuantitiesTakenOff
+    note: AI の仕事
+    agg: QuantityTakeoff
+  - name: DraftScheduleOnQuantitiesTakenOff
+    ctx: schedule-control
+    trg: QuantitiesTakenOff
+    cmd: DraftSchedule
+    evt: ScheduleDrafted
+    note: AI の仕事。数量の拾い出しと一緒に案を作る
+    agg: MasterSchedule
+  - name: DraftAssignmentOnBudgetApproved
+    ctx: subcontracting
+    trg: BudgetApproved
+    cmd: DraftAssignmentPlan
+    evt: AssignmentPlanDrafted
+    note: AI の仕事
+    agg: WorkRequest
+  - name: DraftMaterialOrderOnRequestAccepted
+    ctx: procurement
+    trg: WorkRequestAccepted
+    cmd: DraftMaterialOrder
+    evt: MaterialOrderDrafted
+    note: AI の仕事。納期から逆算して案を作る
+    agg: MaterialOrder
+    rules:
+      - rule: その作業の資材をまだ発注していないときだけ、発注の案を作る
+        why: 工事の途中で別の会社が受けたときに、発注済みの資材をもう一度発注してしまうのを防ぐ
+  - name: DraftWorkProcedureOnMaterialOrdered
+    ctx: schedule-control
+    trg: MaterialOrdered
+    cmd: DraftWorkProcedure
+    evt: WorkProcedureDrafted
+    note: AI の仕事。階ごとに案を作る
+    agg: WorkProcedure
+  - name: ProposeRescheduleOnDelay
+    ctx: schedule-control
+    trg: DelayDetected
+    cmd: ProposeReschedule
+    evt: RescheduleProposed
+    rules:
+      - rule: 遅れが、この現場で決めた日数（いまは 3 日）以上のときだけ、案を出す
+        why: 3 日は今のこの現場の目安で、所長によって違う
+      - rule: 組み替えの案を 2〜3 個、遅れの知らせといっしょに出す
+        why: 所長が比べて選べるようにする
+    note: AI の仕事
+    agg: Reschedule
+  - name: ProposeRescheduleOnNoSubstitute
+    ctx: schedule-control
+    trg: NoSubstituteFound
+    cmd: ProposeReschedule
+    evt: RescheduleProposed
+    note: AI の仕事。同じ日に来られる会社が見つからないときに、案を出し直す（D15）
+    agg: Reschedule
+  - name: ProposeRescheduleOnImpactIdentified
+    ctx: schedule-control
+    trg: ChangeImpactIdentified
+    cmd: ProposeReschedule
+    evt: RescheduleProposed
+    rules:
+      - rule: 工程に影響が出るときだけ案を出す
+        why: 影響が無ければ工程表を変える必要がない
+    note: AI の仕事
+    agg: Reschedule
+  - name: DraftDeliveryChangeOnRescheduleApproved
+    ctx: procurement
+    trg: RescheduleApproved
+    cmd: DraftDeliveryChange
+    evt: DeliveryChangeDrafted
+    note: AI の仕事。納期がずれる資材を洗い出し、変更の依頼の案を作る（D2）
+    agg: MaterialOrder
+    rules:
+      - rule: 発注済みで、納期がずれる資材だけを案に入れる
+        why: 組み替えたのに資材の納期が元のままだと、材料が来ない日に職人が来てしまう
+  - name: IdentifyImpactOnDrawingChangeNotified
+    ctx: drawing-and-quantity
+    trg: DrawingChangeNotifiedToAi
+    cmd: IdentifyChangeImpact
+    evt: ChangeImpactIdentified
+    note: AI の仕事。数量・工程・発注済みの資材への影響を洗い出す
+    agg: DrawingSet
+  - name: RedraftMaterialOrderOnQuantitiesRetaken
+    ctx: procurement
+    cmd: DraftMaterialOrder
+    evt: MaterialOrderDrafted
+    note: AI の仕事。拾い直しが先に終わっても止めた発注が残らないように、両方がそろってから動く
+    agg: MaterialOrder
+    rules:
+      - rule: 変更に関係していて止めていた発注の案だけを作り直す
+    trgs:
+      evts:
+        - RelatedOrderHeld
+        - QuantitiesRetaken
+      mode: all
+  - name: ReviseScheduleOnRescheduleApproved
+    ctx: schedule-control
+    trg: RescheduleApproved
+    cmd: ReviseSchedule
+    evt: ScheduleRevised
+    note: 所長が承認した案が、その時点で正式な工程表になる（D1）
+    agg: MasterSchedule
+  - name: MarkQuantitiesOutdatedOnDrawingChange
+    ctx: drawing-and-quantity
+    trg: DrawingChangeReceived
+    cmd: MarkQuantitiesOutdated
+    evt: QuantitiesOutdated
+    agg: QuantityTakeoff
+    note: 変わった図面を受け取った時点で、いまの数量を「古い図面の数量」と見なす
+  - name: HoldRelatedOrdersOnImpactIdentified
+    ctx: procurement
+    trg: ChangeImpactIdentified
+    cmd: HoldRelatedOrder
+    evt: RelatedOrderHeld
+    agg: MaterialOrder
+    rules:
+      - rule: 変更に関係する資材の、まだ発注していない物だけを止める（承認済みの物も案に戻す）
+        why: 古い図面の数量だと分かっていて発注するのを防ぎ、関係のない資材は納期に間に合わせる
+    note: D10・D13
+  - name: RetakeQuantitiesOnImpactIdentified
+    ctx: drawing-and-quantity
+    trg: ChangeImpactIdentified
+    cmd: RetakeQuantities
+    evt: QuantitiesRetaken
+    agg: QuantityTakeoff
+    note: AI の仕事。発注の前に、変更に関係する分を新しい図面で拾い直す
+    rules:
+      - rule: いちばん新しい図面の影響の洗い出しが出ているときだけ、拾い直した数量を「いまの図面の数量」にする
+        why: 拾い直しの途中で次の変更が届いたときに、古い図面の数量で発注するのを防ぐ
+    requires:
+      - agg: DrawingSet
+        in:
+          - IMPACT_IDENTIFIED
+  - name: RedraftMaterialOrderOnOrderStopConfirmed
+    ctx: procurement
+    trgs:
+      evts:
+        - OrderStopConfirmed
+        - QuantitiesRetaken
+      mode: all
+    cmd: DraftMaterialOrder
+    evt: MaterialOrderDrafted
+    agg: MaterialOrder
+    note: AI の仕事。止められた物は、拾い直した数量で発注し直す
+    rules:
+      - rule: 止められると分かった発注だけを、拾い直した数量で作り直す
+  - name: ListHoldsToReleaseOnRescheduleApproved
+    ctx: subcontracting
+    trg: RescheduleApproved
+    cmd: ListHoldsToRelease
+    evt: HoldReleaseListed
+    agg: DateHold
+    rules:
+      - rule: 承認した日程と合わない仮押さえだけを一覧にする
+        why: 日程が同じ会社には、取り消しではなく本決まりと伝えるため
+    note: AI の仕事（D9）。出し直す前の案のために頼んだ仮押さえも、承認した日程と合わなければここで一覧に入る（D18）
+  - name: ProposeRescheduleOnDeliveryUnchangeable
+    ctx: schedule-control
+    trgs:
+      evts:
+        - MadeToOrderDeliveryUnchangeable
+        - AlternateSupplierNotFound
+      mode: any
+    cmd: ProposeReschedule
+    evt: RescheduleProposed
+    agg: Reschedule
+    note: AI の仕事。資材の納期を動かせないときに、案を出し直す（D12）
+  - name: ReviseMaterialOrderDraftOnRescheduleApproved
+    ctx: procurement
+    trg: RescheduleApproved
+    cmd: ReviseMaterialOrderDraft
+    evt: MaterialOrderDraftRevised
+    agg: MaterialOrder
+    note: AI の仕事（D17）
+    rules:
+      - rule: まだ発注していない物のうち、納期が変わる物だけを案に戻し、新しい工程表に合わせて作り直す
+        why: 納期が変われば、前に承認したときとは話が違う。関係のない物まで承認し直すのは手間になる
+  - name: ProposeRescheduleOnDeadlineLeftUnchanged
+    ctx: schedule-control
+    trg: DeadlineLeftUnchanged
+    cmd: ProposeReschedule
+    evt: RescheduleProposed
+    agg: Reschedule
+    note: AI の仕事（D18）
+    rules:
+      - rule: 発注者が工期を変えないと決めたときは、案を出し直す。仮押さえは、新しい案が承認されるまで取り消さない
+        why: 先に全部取り消すと、新しい案でも同じ会社に同じ日で来てもらうことになったとき、もう人が取れなくなっているおそれがある
+  - name: TellManagerProposalsReplacedOnRescheduleProposed
+    ctx: schedule-control
+    trg: RescheduleProposed
+    cmd: TellManagerProposalsReplaced
+    note: AI の仕事（D19）
+    rules:
+      - rule: 前の案と入れ替わったときだけ、入れ替わったことを所長に知らせる
+        why: 所長が気付かずに、古いほうの案で考え続けるのを防ぐ
+domains:
+  - name: site-construction
+    vision: AI を前提に、所長が判断することと AI がすることを分け、遅れても現場が止まらないように工程を回す
+    subs:
+      - name: schedule-management
+        type: CORE_SUBDOMAIN
+        vision: 遅れが出たときに工程をどう組み替えるか。協力会社がおよそ 60 社入るので、工程が狂うと人も資材もずれる
+      - name: drawing-and-quantity-control
+        type: SUPPORTING_SUBDOMAIN
+        vision: いまの正しい図面と、その図面で拾った数量を 1 か所で見る
+      - name: site-startup
+        type: SUPPORTING_SUBDOMAIN
+        vision: 所長を決め、予算をまとめる
+      - name: subcontractor-arrangement
+        type: SUPPORTING_SUBDOMAIN
+        vision: 協力会社の手配。工程とつながっているので、市販のものをそのままは使えない
+      - name: material-procurement
+        type: SUPPORTING_SUBDOMAIN
+        vision: 資材の発注と納期の変更。工程とつながっているので、市販のものをそのままは使えない
+      - name: statutory-inspection
+        type: GENERIC_SUBDOMAIN
+        vision: 手順も日数も法律で決まっていて、どこの会社がやっても同じになる
+aggregates:
+  - name: DrawingSet
+    ctx: drawing-and-quantity
+    purpose: 受け取った図面一式について、いまの最新がどれで、それを使って先へ進めてよい状態か（質問が片づいているか、変更の影響が洗い出されているか）を示す。
+    background: 現場で困るのは、いまどれが最新の図面で、この数量はどの図面で拾ったのかが分からなくなること。質問や変更の影響が残っている図面で先へ進むと、古い図面の数量で発注してしまう。
+    states:
+      - RECEIVED
+      - HANDED_TO_AI
+      - QUESTIONS_OPEN
+      - DESIGN_INQUIRY_NEEDED
+      - WAITING_DESIGN_REPLY
+      - SETTLED
+      - CHANGED
+      - CHANGE_NOTIFIED
+      - IMPACT_IDENTIFIED
+    events:
+      - name: ContractDocumentsReceived
+      - name: DocumentsHandedToAi
+      - name: DesignQuestionsRemained
+      - name: AllQuestionsAnswered
+      - name: DesignInquirySent
+      - name: DesignInquiryAnswered
+      - name: DrawingChangeReceived
+      - name: DrawingChangeNotifiedToAi
+      - name: DocumentQuestionsRaised
+      - name: ChangeImpactIdentified
+        params:
+          - name: revision
+            type: string
+            required: true
+          - name: affectedItems
+            type: string[]
+            required: true
+    transitions:
+      - from: NONE
+        to: RECEIVED
+        via: ReceiveContractDocuments
+      - from: RECEIVED
+        to: HANDED_TO_AI
+        via: HandDocumentsToAi
+      - from: HANDED_TO_AI
+        to: QUESTIONS_OPEN
+        via: RaiseDocumentQuestions
+      - from: QUESTIONS_OPEN
+        to:
+          - DESIGN_INQUIRY_NEEDED
+          - SETTLED
+        via: AnswerDocumentQuestions
+      - from: DESIGN_INQUIRY_NEEDED
+        to: WAITING_DESIGN_REPLY
+        via: SendDesignInquiry
+      - from: WAITING_DESIGN_REPLY
+        to: SETTLED
+        via: AnswerDesignInquiry
+      - from:
+          - SETTLED
+          - IMPACT_IDENTIFIED
+          - CHANGED
+          - CHANGE_NOTIFIED
+        to: CHANGED
+        via: ReceiveDrawingChange
+        note: 影響の洗い出しが終わる前に次の変更が届いたら、知らせるところからやり直す。質問に答えている途中で届いた場合は未確認（Q14）
+      - from: CHANGED
+        to: CHANGE_NOTIFIED
+        via: NotifyAiOfDrawingChange
+      - from: CHANGE_NOTIFIED
+        to: IMPACT_IDENTIFIED
+        via: IdentifyChangeImpact
+    attrs:
+      - name: drawingSetId
+        type: DrawingSetId
+        required: true
+      - name: revision
+        type: string
+        required: true
+        note: いまの最新がどの図面か
+      - name: receivedAt
+        type: date
+        required: true
+        note: 受け取った日
+      - name: openQuestions
+        type: string[]
+        required: false
+        note: AI が出した質問の一覧
+      - name: affectedItems
+        type: string[]
+        required: false
+        note: 変更の影響が出る数量・工程・発注済みの資材
+  - name: QuantityTakeoff
+    ctx: drawing-and-quantity
+    purpose: 拾い出した数量が「どの図面で拾ったものか」を持ち、いまの図面に合った数量かどうかを発注の前に確かめられるようにする。
+    background: 前に、図面が新しくなったのに、古い図面で拾った数量のまま発注したことがあった。
+    states:
+      - CURRENT
+      - OUTDATED
+    events:
+      - name: QuantitiesTakenOff
+      - name: QuantitiesRetaken
+        params:
+          - name: drawingRevision
+            type: string
+            required: true
+      - name: QuantitiesOutdated
+    transitions:
+      - from: NONE
+        to: CURRENT
+        via: TakeOffQuantities
+      - from: CURRENT
+        to: OUTDATED
+        via: MarkQuantitiesOutdated
+      - from: OUTDATED
+        to: CURRENT
+        via: RetakeQuantities
+    attrs:
+      - name: drawingRevision
+        type: string
+        required: true
+        note: どの図面で拾った数量か
+      - name: quantities
+        type: QuantityLine[]
+        required: true
+        note: 拾い出した数量
+  - name: Budget
+    ctx: site-preparation
+    purpose: 承認された工程表をもとに作った現場の予算が、本社に承認されているかどうかを示し、協力会社の割り付けに進めるかを決める。
+    states:
+      - SUBMITTED
+      - APPROVED
+    events:
+      - name: BudgetSubmitted
+      - name: BudgetApproved
+    transitions:
+      - from: SUBMITTED
+        to: APPROVED
+        via: ApproveBudget
+    terminalStates:
+      - APPROVED
+    attrs:
+      - name: amount
+        type: money
+        required: true
+        note: 予算の金額
+  - name: MasterSchedule
+    ctx: schedule-control
+    purpose: 現場に 1 つだけの正式な工程表として、人と資材の日程のもとになり、毎日の進み具合と比べる基準になる。
+    background: 協力会社がおよそ 60 社入るので、工程が狂うと人も資材も全部ずれる。
+    constraints:
+      - 正式な工程表は、所長が承認したものだけである
+      - AI の案を承認したら、だれが・いつ・どんな理由で承認したかを一言で残す
+    states:
+      - DRAFTED
+      - APPROVED
+      - IN_PROGRESS
+    events:
+      - name: ScheduleApproved
+      - name: ConstructionStarted
+      - name: CompletedWorkReported
+      - name: ProgressOnSchedule
+      - name: DelayDetected
+        params:
+          - name: delayDays
+            type: int
+            required: true
+            note: 予定より何日遅れているか
+      - name: StageFinished
+      - name: ScheduleDrafted
+      - name: ScheduleRevised
+    transitions:
+      - from: DRAFTED
+        to: APPROVED
+        via: ApproveSchedule
+      - from: APPROVED
+        to: IN_PROGRESS
+        via: StartConstruction
+    terminalStates:
+      - IN_PROGRESS
+    attrs:
+      - name: scheduleId
+        type: ScheduleId
+        required: true
+      - name: plannedDates
+        type: PlannedDate[]
+        required: true
+        note: 作業ごとの日程
+      - name: deadline
+        type: date
+        required: true
+        note: 発注者と決めた工期
+      - name: approvedBy
+        type: string
+        required: false
+        note: 最初の案を承認した人。組み替えの承認は、組み替え 1 回ごとの記録に残る
+      - name: approvedAt
+        type: datetime
+        required: false
+        note: 承認した日時
+      - name: approvalReason
+        type: string
+        required: false
+        note: 承認の理由（一言）
+    note: 所長は「全体工程表」とも呼ぶ。現場に 1 つだけで、ほかの工程表は無い。工事中を最後の状態とし、工事の完了は完了検査の側で扱う
+  - name: Reschedule
+    ctx: schedule-control
+    purpose: 工程を組み替えた 1 回ごとに、出てきた案と、だれがどんな理由でどれを選んだかを残し、あとから日程の理由を答えられるようにする。
+    background: いまは AI の案をだれがどんな理由で承認したかが残らず、「なぜこの日程にしたのか」と聞かれても答えられないことがある。
+    constraints:
+      - 承認した人・日時・理由がそろわない組み替えは、承認済みにしない
+      - 承認できるのは、いちばん新しい案だけである
+    states:
+      - PROPOSED
+      - APPROVED
+    terminalStates:
+      - APPROVED
+    events:
+      - name: RescheduleApproved
+        params:
+          - name: rescheduleId
+            type: RescheduleId
+            required: true
+          - name: chosenProposal
+            type: string
+            required: true
+          - name: approvedBy
+            type: string
+            required: true
+          - name: approvedAt
+            type: datetime
+            required: true
+          - name: approvalReason
+            type: string
+            required: true
+      - name: RescheduleProposed
+        params:
+          - name: rescheduleId
+            type: RescheduleId
+            required: true
+          - name: cause
+            type: string
+            required: true
+          - name: proposals
+            type: ScheduleProposal[]
+            required: true
+    transitions:
+      - from: NONE
+        to: PROPOSED
+        via: ProposeReschedule
+      - from: PROPOSED
+        to: PROPOSED
+        via: ProposeReschedule
+        note: 承認待ちのあいだに、また遅れなどが見つかるか、工期を変えないと決まったら、同じ 1 件の中で案を入れ替える。前の案は記録に残すが、もう承認できない（D18・D19）
+      - from: PROPOSED
+        to: APPROVED
+        via: ApproveReschedule
+    attrs:
+      - name: rescheduleId
+        type: RescheduleId
+        required: true
+      - name: cause
+        type: string
+        required: true
+        note: きっかけ（遅れ・別の会社が見つからない・資材の納期を動かせない・図面の変更）
+      - name: delayDays
+        type: int
+        required: false
+        note: 見つかった遅れの日数
+      - name: proposals
+        type: ScheduleProposal[]
+        required: true
+        note: AI が出した 2〜3 個の案
+      - name: replacedProposals
+        type: ScheduleProposal[]
+        required: false
+        note: 入れ替わって、もう承認できない前の案
+      - name: chosenProposal
+        type: string
+        required: false
+        note: 選んだ案
+      - name: approvedBy
+        type: string
+        required: false
+        note: 承認した人
+      - name: approvedAt
+        type: datetime
+        required: false
+        note: 承認した日時
+      - name: approvalReason
+        type: string
+        required: false
+        note: 承認の理由（一言）
+  - name: WorkProcedure
+    ctx: schedule-control
+    purpose: 階ごとの施工手順の図が、協力会社の職長と打ち合わせて決まったものかどうかを示し、着工してよいかの判断に使う。
+    states:
+      - DRAFTED
+      - AGREED
+    terminalStates:
+      - AGREED
+    events:
+      - name: WorkProcedureAgreed
+      - name: WorkProcedureDrafted
+    constraints:
+      - 職長と打ち合わせて決めるときに、所長が承認した人・日時・理由を残す。この 3 つがそろうまで、決まったことにしない
+    transitions:
+      - from: DRAFTED
+        to: AGREED
+        via: AgreeWorkProcedure
+    attrs:
+      - name: floor
+        type: string
+        required: true
+        note: どの階か
+      - name: agreedWith
+        type: string
+        required: false
+        note: 打ち合わせた職長
+      - name: approvedBy
+        type: string
+        required: false
+        note: 承認した人
+      - name: approvedAt
+        type: datetime
+        required: false
+        note: 承認した日時
+      - name: approvalReason
+        type: string
+        required: false
+        note: 承認の理由（一言）
+  - name: ContractChange
+    ctx: schedule-control
+    purpose: 工期や、止められなかった物の費用について発注者と相談した 1 件ごとに、代金や工期を変えるかどうかの結論を残し、変えるときは書面も残す。
+    states:
+      - CONSULTING_DEADLINE
+      - CONSULTING_COST
+      - DOCUMENTED
+      - LEFT_UNCHANGED
+    terminalStates:
+      - DOCUMENTED
+      - LEFT_UNCHANGED
+    events:
+      - name: ContractChangeDocumented
+        params:
+          - name: newDeadline
+            type: date
+            required: false
+          - name: costChange
+            type: money
+            required: false
+      - name: ContractLeftUnchanged
+      - name: DeadlineConsultationOpened
+      - name: CostConsultationOpened
+      - name: DeadlineLeftUnchanged
+    transitions:
+      - from: NONE
+        to: CONSULTING_DEADLINE
+        via: ConsultOwnerOnDeadline
+      - from: NONE
+        to: CONSULTING_COST
+        via: ConsultOwnerOnCost
+      - from:
+          - CONSULTING_DEADLINE
+          - CONSULTING_COST
+        to:
+          - DOCUMENTED
+          - LEFT_UNCHANGED
+        via: AgreeContractChange
+    attrs:
+      - name: subject
+        type: string
+        required: true
+        note: 工期か、止められなかった物の費用か
+      - name: newDeadline
+        type: date
+        required: false
+        note: 変わったあとの工期
+      - name: costChange
+        type: money
+        required: false
+        note: 代金の増減
+      - name: documentedAt
+        type: date
+        required: false
+        note: 書面にした日
+    background: 発注者と話がつく前に組み替えを承認すると、延びる前提の日程で人も資材も動いてしまう。
+  - name: WorkRequest
+    ctx: subcontracting
+    purpose: 協力会社 1 社への依頼ごとに、割り付けの案から、受けたか断ったか、組み替え後の新しい日でも来られるかまでの返事を追いかけ、断られて代わりも見つからない所（人の手配の穴）を見つける。
+    states:
+      - PLAN_DRAFTED
+      - REQUESTED
+      - ACCEPTED
+      - DECLINED
+      - ASKING_NEW_DATE
+      - NO_SUBSTITUTE
+    events:
+      - name: WorkRequestSent
+      - name: WorkRequestAccepted
+      - name: WorkRequestDeclined
+      - name: NewDateAsked
+      - name: NewDateAccepted
+      - name: NewDateDeclined
+      - name: SubstituteRequested
+      - name: NoSubstituteFound
+      - name: AssignmentPlanDrafted
+    constraints:
+      - AI の割り付けの案を承認することと、協力会社に依頼することは、1 つの操作である。そのとき、だれが・いつ・どんな理由で承認したかを一言で残す
+    transitions:
+      - from: NONE
+        to: PLAN_DRAFTED
+        via: DraftAssignmentPlan
+      - from: PLAN_DRAFTED
+        to: REQUESTED
+        via: SendWorkRequest
+      - from: REQUESTED
+        to:
+          - ACCEPTED
+          - DECLINED
+        via: AnswerWorkRequest
+      - from: ACCEPTED
+        to: ASKING_NEW_DATE
+        via: AskNewDate
+      - from: ASKING_NEW_DATE
+        to:
+          - ACCEPTED
+          - DECLINED
+        via: AnswerNewDate
+      - from: NONE
+        to: REQUESTED
+        via: RequestSubstitute
+        note: 別の会社への依頼は、新しい 1 件として「返事待ち」から始まる。断られた件は「断られた」のまま残る
+      - from: DECLINED
+        to: NO_SUBSTITUTE
+        via: RequestSubstitute
+        note: 探しても見つからなかったことは、断られた件に残す
+    terminalStates:
+      - NO_SUBSTITUTE
+    attrs:
+      - name: workRequestId
+        type: WorkRequestId
+        required: true
+      - name: subcontractor
+        type: string
+        required: true
+        note: 頼んだ会社
+      - name: workDates
+        type: DateRange
+        required: true
+        note: 来てもらう日程
+      - name: requestedAt
+        type: date
+        required: false
+        note: 頼んだ日（5 営業日を数えるもと）
+      - name: approvedBy
+        type: string
+        required: false
+        note: 承認した人
+      - name: approvedAt
+        type: datetime
+        required: false
+        note: 承認した日時
+      - name: approvalReason
+        type: string
+        required: false
+        note: 承認の理由（一言）
+    background: 協力会社がおよそ 60 社入り、返事が無いと別の会社を探し始められない。
+  - name: MaterialOrder
+    ctx: procurement
+    purpose: 1 回の発注ごとに、案・承認・発注・納期の変更・取りやめのどこにいるかを追いかけ、工程に合った納期と、いまの図面に合った正しい量で発注されているかを示す。
+    background: 前に、工程を組み替えたのに資材の納期が元のままで、材料が来ない日に職人が来てしまったことがあった。
+    constraints:
+      - 購買に出す前に、所長が承認する
+      - AI の案を承認したら、だれが・いつ・どんな理由で承認したかを一言で残す。発注の承認と納期の変更の承認は、別々に残す
+    states:
+      - DRAFTED
+      - ON_HOLD
+      - APPROVED
+      - ORDERED
+      - DELIVERY_CHANGE_DRAFTED
+      - DELIVERY_CHANGE_APPROVED
+      - FINDING_SUPPLIER
+      - STOPPABLE
+      - NOT_STOPPABLE
+    events:
+      - name: MaterialOrderApproved
+        params:
+          - name: orderId
+            type: MaterialOrderId
+            required: true
+          - name: approvedBy
+            type: string
+            required: true
+          - name: approvedAt
+            type: datetime
+            required: true
+          - name: approvalReason
+            type: string
+            required: true
+      - name: MaterialOrdered
+      - name: DeliveryChangeApproved
+      - name: DeliveryChangeArranged
+      - name: OrderStopConfirmed
+      - name: OrderStopRefused
+      - name: MaterialOrderDrafted
+      - name: DeliveryChangeDrafted
+        params:
+          - name: orderId
+            type: MaterialOrderId
+            required: true
+          - name: deliveryDate
+            type: date
+            required: true
+            note: 新しい納期の案
+      - name: RelatedOrderHeld
+      - name: DeliveryChangeRefused
+      - name: MadeToOrderDeliveryUnchangeable
+      - name: AlternateSupplierFound
+      - name: AlternateSupplierNotFound
+      - name: MaterialOrderDraftRevised
+    transitions:
+      - from: NONE
+        to: DRAFTED
+        via: DraftMaterialOrder
+      - from:
+          - DRAFTED
+          - APPROVED
+        to: ON_HOLD
+        via: HoldRelatedOrder
+      - from:
+          - ON_HOLD
+          - STOPPABLE
+        to: DRAFTED
+        via: DraftMaterialOrder
+      - from:
+          - DRAFTED
+          - APPROVED
+        to: DRAFTED
+        via: ReviseMaterialOrderDraft
+        note: 組み替えで納期が変わる物だけ。承認済みでも案に戻す（D17）
+      - from: DRAFTED
+        to: APPROVED
+        via: ApproveMaterialOrder
+      - from: APPROVED
+        to: ORDERED
+        via: PlaceMaterialOrder
+      - from: ORDERED
+        to: DELIVERY_CHANGE_DRAFTED
+        via: DraftDeliveryChange
+      - from: DELIVERY_CHANGE_DRAFTED
+        to: DELIVERY_CHANGE_APPROVED
+        via: ApproveDeliveryChange
+      - from: DELIVERY_CHANGE_APPROVED
+        to:
+          - ORDERED
+          - FINDING_SUPPLIER
+        via: ArrangeDeliveryChange
+      - from: ORDERED
+        to:
+          - STOPPABLE
+          - NOT_STOPPABLE
+        via: CheckOrderStop
+      - from: FINDING_SUPPLIER
+        to: ORDERED
+        via: FindAlternateSupplier
+    terminalStates:
+      - NOT_STOPPABLE
+    attrs:
+      - name: orderId
+        type: MaterialOrderId
+        required: true
+      - name: material
+        type: string
+        required: true
+        note: 資材
+      - name: quantity
+        type: QuantityLine
+        required: true
+        note: 数量
+      - name: drawingRevision
+        type: string
+        required: true
+        note: どの図面で拾った数量か
+      - name: deliveryDate
+        type: date
+        required: true
+        note: 納期
+      - name: approvedBy
+        type: string
+        required: false
+        note: 発注を承認した人
+      - name: approvedAt
+        type: datetime
+        required: false
+        note: 発注を承認した日時
+      - name: approvalReason
+        type: string
+        required: false
+        note: 発注を承認した理由（一言）
+      - name: deliveryChangeApprovedBy
+        type: string
+        required: false
+        note: 納期の変更を承認した人
+      - name: deliveryChangeApprovedAt
+        type: datetime
+        required: false
+        note: 納期の変更を承認した日時
+      - name: deliveryChangeApprovalReason
+        type: string
+        required: false
+        note: 納期の変更を承認した理由（一言）
+  - name: StageInspection
+    ctx: inspection
+    purpose: 決められた工程ごとに、中間検査の合格証が出ているかを示し、次の決められた工程に進んでよいかを決める。
+    states:
+      - WAITING
+      - PASSED
+    terminalStates:
+      - PASSED
+    events:
+      - name: StageCertificateIssued
+    transitions:
+      - from: WAITING
+        to: PASSED
+        via: IssueStageCertificate
+    attrs:
+      - name: stage
+        type: string
+        required: true
+        note: 決められた工程
+      - name: certificateIssuedAt
+        type: date
+        required: false
+        note: 合格証が出た日
+    background: 合格証が出るまで次の決められた工程に進めないので、工程表の日程に直接響く。
+  - name: CompletionInspection
+    ctx: inspection
+    purpose: 工事が完了した日から検査済証が出るまでを 1 つの流れとして持ち、完了検査の申請が日数の決まりに間に合うかを追えるようにする。
+    constraints:
+      - 完了検査を申請するのは発注者である
+      - 工事が完了した日から 4 日以内に申請する
+    states:
+      - CONSTRUCTION_COMPLETED
+      - OWNER_TOLD
+      - REQUESTED
+      - CERTIFIED
+    terminalStates:
+      - CERTIFIED
+    events:
+      - name: ConstructionCompleted
+        params:
+          - name: completedAt
+            type: date
+            required: true
+      - name: CompletionInspectionRequested
+      - name: CompletionCertificateIssued
+      - name: CompletionToldToOwner
+    transitions:
+      - from: CONSTRUCTION_COMPLETED
+        to: OWNER_TOLD
+        via: TellOwnerCompletion
+      - from: OWNER_TOLD
+        to: REQUESTED
+        via: RequestCompletionInspection
+      - from: REQUESTED
+        to: CERTIFIED
+        via: IssueCompletionCertificate
+    attrs:
+      - name: completedAt
+        type: date
+        required: true
+        note: 工事が完了した日（直しが全部終わった日。4 日を数えるもと）。4 日を過ぎたかどうかは、状態を持たずにこの日から数えて見る
+      - name: ownerToldAt
+        type: date
+        required: false
+        note: 発注者に伝えた日
+      - name: requestedAt
+        type: date
+        required: false
+        note: 発注者が申請した日
+      - name: certificateIssuedAt
+        type: date
+        required: false
+        note: 検査済証が出た日
+    background: 申請の 4 日は工事が完了した日から数えるので、発注者に伝えるのが 1 日遅れると、発注者が申請できる日数がその分減ってしまう。
+  - name: DateHold
+    ctx: subcontracting
+    purpose: 所長が案を承認する前に頼んだ仮の日程が、本決まりになったのか取り消したのかを 1 社ごとに追いかけ、使わない日程のために職人が押さえられたままになるのを防ぐ。
+    background: 前に、承認する前の工程の案が協力会社に出回り、その日程で職人を押さえられてしまったことがあった。一方で、早く押さえないと人が取れない。
+    constraints:
+      - 仮の日程だと協力会社に伝えないまま、仮押さえを頼まない
+    states:
+      - HELD
+      - TO_RELEASE
+      - CONFIRMED
+      - RELEASED
+    transitions:
+      - from: NONE
+        to: HELD
+        via: RequestDateHold
+      - from: HELD
+        to: TO_RELEASE
+        via: ListHoldsToRelease
+      - from: HELD
+        to: CONFIRMED
+        via: ConfirmDateHold
+      - from: TO_RELEASE
+        to: RELEASED
+        via: ReleaseDateHold
+    terminalStates:
+      - CONFIRMED
+      - RELEASED
+    attrs:
+      - name: subcontractor
+        type: string
+        required: true
+        note: 仮押さえを頼んだ会社
+      - name: rescheduleId
+        type: RescheduleId
+        required: true
+        note: どの組み替えの案のための仮押さえか
+      - name: heldDates
+        type: DateRange
+        required: true
+        note: 仮の日程
+    events:
+      - name: DateHoldRequested
+        params:
+          - name: subcontractor
+            type: string
+            required: true
+          - name: heldDates
+            type: DateRange
+            required: true
+      - name: DateHoldConfirmed
+      - name: DateHoldReleased
+      - name: HoldReleaseListed
+        params:
+          - name: subcontractor
+            type: string
+            required: true
+invariants:
+  - name: NoConfirmedHoldBeforeApproval
+    kind: safety
+    note: 所長が組み替えの案を承認する前に、仮押さえが本決まりになっていてはいけない
+    never:
+      - agg: Reschedule
+        in:
+          - PROPOSED
+      - agg: DateHold
+        in:
+          - CONFIRMED
+  - name: NoApprovalDuringDeadlineConsultation
+    kind: safety
+    note: 発注者と工期を相談しているあいだに、組み替えが承認済みになっていてはいけない
+    never:
+      - agg: Reschedule
+        in:
+          - APPROVED
+      - agg: ContractChange
+        in:
+          - CONSULTING_DEADLINE
+actions:
+  - id: A1
+    text: 【先に決める】図面が変わったことを、だれが AI に知らせるかを決める（D11・Q3）
+    owner: 所長（若手・本社と相談）
+    done: false
+    note: 決まるまでは、図面が変わるたびに全部の発注が止まったままになるおそれがある
+  - id: A2
+    text: 所長が不在のとき、AI の案をだれが承認するかを決める（Q5）
+    owner: 所長（本社と相談）
+    done: false
+    note: '優先度: 1 番（A1）の次に急ぐ。どの案も所長の承認で進むので、所長が休むと全部止まる'
+  - id: A3
+    text: 中間検査の対象になる工程を、行政の指定で確かめる（Q1）
+    owner: 所長（工事監理をしている設計事務所に聞いたうえで確かめる）
+    done: false
+    note: '優先度: 1 番（A1）の次に急ぐ。合格証が出るまで次の工程に進めないので、工程表の日程に直接響く'
+queries:
+  - name: RescheduleComparison
+    ctx: schedule-control
+    purpose: 所長が組み替えの案を比べて選ぶための一覧
+    users: 所長
+    sources:
+      - Reschedule
+      - MasterSchedule
+      - WorkRequest
+      - MaterialOrder
+    formula: 案ごとに、動く日程・工期に収まるか・影響する協力会社と資材を並べる
+  - name: CurrentDrawingAndQuantity
+    ctx: drawing-and-quantity
+    purpose: いまどれが最新の図面で、この数量はどの図面で拾ったのかを 1 か所で見る（D4）
+    users: 所長・若手
+    sources:
+      - DrawingSet
+      - QuantityTakeoff
+    formula: 最新の図面と、数量を拾った図面が同じかどうかを並べる
+  - name: HoldsToRelease
+    ctx: subcontracting
+    purpose: 取り消す仮押さえを、若手が漏らさず相手の会社に伝えるための一覧（D9）
+    users: 若手
+    sources:
+      - DateHold
+      - Reschedule
+    formula: 承認した日程と合わない仮押さえを会社ごとに並べる
