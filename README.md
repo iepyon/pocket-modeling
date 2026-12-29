@@ -68,7 +68,7 @@ docs/eventstorming/*.dml.yaml ──┬──→ eventstorming_build.py ──�
 ## セットアップ
 
 1. リポジトリを clone し、ルートで [Claude Code](https://claude.com/claude-code) を起動する（`.claude/settings.json` のフックとスキルが自動で有効になる。スクリプトはリポジトリルートからの相対パスで動く。フックは `$CLAUDE_PROJECT_DIR` 基準なので、作業フォルダがサブフォルダに移っても効く）。
-2. Python 3 と依存ライブラリを入れる:
+2. Python 3.10 以上と依存ライブラリを入れる:
 
 ```sh
 pip install -r .claude/skills/eventstorming-facilitator/requirements.txt
