@@ -52,7 +52,7 @@
 session:
   id: eventstorming-20261229-1922
   domain: 野鳥観察のワークフローを助けてくれるアプリ
-  status: Phase 1 (スコープ確認中)
+  status: Phase 2 (ストーリー確認中)
   started_at: '2026-12-29T19:22:00+09:00'
   html_link: ../../dist/eventstorming/eventstorming-20261229-1922.html
   goal: モデリングを試す（アプリを作ることは目的にしていない）
@@ -72,6 +72,13 @@ questions:
     decision_id: D3
   - id: Q4
     topic: 3つの場面のうち、どれをいちばん優先するか
+    status: open
+  - id: Q5
+    topic: 場所を先に決める流れと、見たい鳥を先に決める流れの、どちらがふだんの流れか
+    status: open
+    note: 利用者の答えは2パターンとも。仮に、場所を先に決めるほうを中心の流れに置いている
+  - id: Q6
+    topic: 見たい鳥を先に決めたとき、行く場所はどう決めるか
     status: open
 decisions:
   - id: D1
@@ -114,3 +121,12 @@ decisions:
       - name: consider-building
         label: 作るかどうかを考える
         adopted: false
+narratives:
+  - id: place-first
+    kind: happy
+    title: 行く場所を決めてから出かける
+    prose: 自分ひとりで野鳥観察に出かける。出かける前に、まず行く場所を決める。[?] このあと、観察中と帰ってからの流れはまだ聞いていない。
+  - id: bird-first
+    kind: alt
+    title: 見たい鳥を決めてから出かける
+    prose: 出かける前に、まず見たい鳥を決める。[?] そのあと行く場所をどう決めるかは、まだ聞いていない。
