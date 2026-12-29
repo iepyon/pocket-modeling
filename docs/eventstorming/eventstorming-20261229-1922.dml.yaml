@@ -82,12 +82,16 @@ questions:
     status: open
   - id: Q7
     topic: 何の鳥か見分けられなかったときは、どうするか
-    status: open
+    status: closed
+    decision_id: D4
   - id: Q8
     topic: 写真のほかに、見た場所や時刻などをその場で記録するか
     status: open
   - id: Q9
     topic: 見た鳥の記録に何を書くか。記録したあとに何をするか
+    status: open
+  - id: Q10
+    topic: 見分けられなかった鳥を、写真や記録に残すことがあるか
     status: open
 decisions:
   - id: D1
@@ -130,6 +134,20 @@ decisions:
       - name: consider-building
         label: 作るかどうかを考える
         adopted: false
+  - id: D4
+    topic: 何の鳥か見分けられなかったときは、どうするか
+    chosen: give-up-and-move-on
+    decided_by: user
+    options:
+      - name: give-up-and-move-on
+        label: あきらめて次の鳥を探す
+        adopted: true
+      - name: photo-then-look-up
+        label: 写真を撮って、あとで調べる
+        adopted: false
+      - name: look-up-on-site
+        label: その場で図鑑などで調べる
+        adopted: false
 narratives:
   - id: place-first
     kind: happy
@@ -139,3 +157,7 @@ narratives:
     kind: alt
     title: 見たい鳥を決めてから出かける
     prose: 出かける前に、まず見たい鳥を決める。[?] そのあと行く場所をどう決めるかは、まだ聞いていない。
+  - id: unidentified-bird
+    kind: alt
+    title: 何の鳥か見分けられない
+    prose: 観察中に鳥を見つけたが、何の鳥か見分けられない。そのときは、あきらめて次の鳥を探す。[?] 見分けられなかった鳥を、写真や記録に残すことがあるかは、まだ聞いていない。
