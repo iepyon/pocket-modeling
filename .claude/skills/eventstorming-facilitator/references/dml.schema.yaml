@@ -4,7 +4,7 @@
 # + decisions + 散文系 session / narratives / actions / questions / queries + 任意の domains）。
 # フローはトップレベル flows[] ではなく、narratives[].entry + narratives[].kind と
 # scenarios[].next / brs[].next / brs[].terminal の連鎖で表現する。
-# HTML §3 フロー図は narratives[] の各エントリを起点に scenarios[].next を辿り、
+# HTML §2 フロー図は narratives[] の各エントリを起点に scenarios[].next を辿り、
 # 途中で scenarios[].evt → policies[].trg をマッチさせて policy を自動挿入して生成される。
 # このスキーマは「構文 validity（形が正しいか）」のみを機械検証する。
 # 「意味 validity（参照の実在・因果整合・モデル品質）」は品質チェックが担う
@@ -404,7 +404,7 @@ $defs:
       decided_by: { $ref: "#/$defs/decidedBy" } # v10・AI が補ったシナリオなら ai-*
       pivotal: { type: boolean }                # v9・節目イベント宣言。この scenario の evt がタイムラインを
                                                 # 大きく区切る Pivotal Event であることを示す（BC 境界候補の手がかり。
-                                                # 1 モデルに 2〜4 個が目安。HTML §3 で強調描画）
+                                                # 1 モデルに 2〜4 個が目安。HTML §2 で強調描画）
       rules:
         type: array
         items: { $ref: "#/$defs/rule" }
@@ -582,7 +582,7 @@ $defs:
       note: { type: string }
 
   # ---------- Narrative（v5・散文：旧 .md §1〜§2） ----------
-  # v6: フロー定義の起点も兼ねる。`entry` を指定すると HTML §3 でフロー図 1 行を駆動する。
+  # v6: フロー定義の起点も兼ねる。`entry` を指定すると HTML §2 でフロー図 1 行を駆動する。
   # entry を持たない narrative はプロセ散文だけのエントリ（フロー図には描画されない）。
   # v8: トップレベル `story:` 廃止に伴い、ハッピーパスは kind: happy のエントリとしてここに統合。
   #     kind を必須化、enum は [happy, alt]。kind: happy は 0 or 1 件（複数指定は narrative-happy-unique で検出）。
@@ -593,11 +593,11 @@ $defs:
     properties:
       id:                                       # 散文識別子・兼フロー ID（例: happy / alt-rejected）
         $ref: "#/$defs/contextName"
-      title: { type: string }                   # 表示用見出し（HTML §1 散文カード／§3 フロー図見出しに使用）
+      title: { type: string }                   # 表示用見出し（HTML §1 散文カード／§2 フロー図見出しに使用）
       kind:                                     # フロー種別（HTML §1 では happy が先頭、alt が後続）
         type: string
         enum: [happy, alt]
-      entry: { type: string }                   # v6・このフローの開始 scenarios[].name（指定時のみ §3 に描画）
+      entry: { type: string }                   # v6・このフローの開始 scenarios[].name（指定時のみ §2 に描画）
       via:                                      # v10・このフローが通る分岐（scenarios[].name → brs[].evt）。
         type: object                            #   entry や途中のシナリオに分岐があるとき、どの分岐をたどるかを指定する。
         additionalProperties: { $ref: "#/$defs/pascalCase" }   # 書かないと先頭の分岐をたどる。値に errs[].err を書くと「この流れでは断られて終わる」

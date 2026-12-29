@@ -163,7 +163,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 - **`pivotal: true`（節目イベント）の宣言**: Big Picture EventStorming の Pivotal Event（タイムラインを大きく区切る節目）を、発火元 scenario の `pivotal: true` で宣言する。
   - **判定基準**: そのイベントの前後で「業務の関心事・登場人物・言葉」が変わるか（例: 「注文が確定した」を境に販売の言葉から物流の言葉に変わる）。
   - **個数の目安**: 1 モデルに 2〜4 個。多すぎると節目の意味を失う。
-  - **効能**: BC 境界候補の最有力な手がかり（§9・フェーズ 4.5 で「節目の前後で言葉が変わるか」を確認）。HTML §3 で ⭐ バッジ＋強調枠で描画。
+  - **効能**: BC 境界候補の最有力な手がかり（§9・フェーズ 4.5 で「節目の前後で言葉が変わるか」を確認）。HTML §2 で ⭐ バッジ＋強調枠で描画。
   - `brs` を持つ scenario に付けると全分岐 EVT が節目扱い。特定分岐だけが節目なら scenario 分割を検討。
 - フロー連鎖の起点・連結における EVT の役割は §12 を参照。
 
@@ -423,7 +423,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 
 - schema: `decisions[]` は `#/$defs/decision`（必須 `[id, topic, chosen, options]`）、`options[]` は `#/$defs/decisionOption`。
 - `chosen` は `options[].name` のいずれかと完全一致（未確定なら `chosen: 未確定`）。
-- **`options[].adopted: true`** — 採用した option を boolean で明示する。`chosen`（採用案の名前）と `adopted: true`（採用フラグ）は**対で書く**。構造チェック `decision_chosen_adopted` が両者の整合（不在 / 0 件 / 複数 / 不一致）を検証するため、`chosen` だけ書いて `adopted` を落とすと違反になる。
+- **`options[].adopted: true`** — 採用した option を boolean で明示する。**任意**で、省くと `chosen`（採用案の名前）と同じ `name` の option が採用として扱われる。書くなら 1 件だけにし、`chosen` と一致させる。構造チェック `decision_chosen_adopted` は、`chosen` が `options[].name` に無い / `adopted: true` が複数 / `chosen` と不一致、を違反とする。
 - `options[].name` は追跡用の英語 slug 推奨（例 `10-days`, `hold-difference`）。`options[].label` は HTML 表示用の日本語ラベル（あれば「label (name)」形式で描画）。
 
 ### 設計判断ルール
@@ -447,7 +447,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 
 ### 検証観点
 
-- 構造: `decision_chosen_adopted`（chosen ⇔ adopted: true の整合）、`decision_affects_presence`（affects の有無）、`question_decision_link`（closed question の decision_id が実在するか）。
+- 構造: `decision_chosen_adopted`（chosen が options にあるか、adopted: true を書いたときに chosen と一致するか）、`decision_affects_presence`（affects の有無）、`question_decision_link`（closed question の decision_id が実在するか）。
 - 意味: [`checks/decision-rationale-clarity.md`](./checks/decision-rationale-clarity.md)（why/why_not の非循環性・affects 粒度・ストローマン回避）。
 
 ### `[?]`（未確認）の慣習と昇格
@@ -510,6 +510,6 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 | **構造チェック**（Python・LLM 不要） | 参照実在・命名・到達可能性（観点一覧は [`quality-check.md`](./quality-check.md)、実体は [`checks.py`](../scripts/dml_filters/checks.py)） | `trg` が実在 EVT を指すか、`scenarios[].cmd` ↔ `transitions[].via` |
 | **意味チェック**（観点別 LLM） | 因果整合・モデル品質（6 観点は [`checks/*.md`](./checks/)） | 分岐の MECE 性、業務語彙の適切さ、Saga 完結性 |
 
-**スキーマ通過は必要条件であって十分条件ではない。** ビルダー（`eventstorming_build.py`）は読込時に schema 検証し HTML §9 にバナー（✅ / ⚠ 違反一覧）を描画する。検証は**非ブロッキング**（違反があっても HTML は生成される）。全行コメントのみ（YAML→`None`）や空ファイルは「未記述」として検証対象外（進行中セッション許容）。
+**スキーマ通過は必要条件であって十分条件ではない。** ビルダー（`eventstorming_build.py`）は読込時に schema 検証し HTML §11 にバナー（✅ / ⚠ 違反一覧）を描画する。検証は**非ブロッキング**（違反があっても HTML は生成される）。全行コメントのみ（YAML→`None`）や空ファイルは「未記述」として検証対象外（進行中セッション許容）。
 
 書き出し後の標準フロー・Agent 起動テンプレは [`quality-check.md`](./quality-check.md) を参照。
