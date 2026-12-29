@@ -55,6 +55,8 @@ session:
   status: Phase 1 (スコープ確認中)
   started_at: '2026-12-29T19:22:00+09:00'
   html_link: ../../dist/eventstorming/eventstorming-20261229-1922.html
+  goal: モデリングを試す（アプリを作ることは目的にしていない）
+  phase: '1'
 questions:
   - id: Q1
     topic: 野鳥観察のどの場面を助けたいか
@@ -66,7 +68,8 @@ questions:
     decision_id: D2
   - id: Q3
     topic: 整理した結果を何に使うか
-    status: open
+    status: closed
+    decision_id: D3
   - id: Q4
     topic: 3つの場面のうち、どれをいちばん優先するか
     status: open
@@ -96,4 +99,18 @@ decisions:
         adopted: false
       - name: all-birders
         label: 野鳥観察をする人みんな
+        adopted: false
+  - id: D3
+    topic: 整理した結果を何に使うか
+    chosen: try-modeling-only
+    decided_by: user
+    options:
+      - name: try-modeling-only
+        label: モデリングを試すだけ
+        adopted: true
+      - name: build-own-app
+        label: 自分用のアプリを作る
+        adopted: false
+      - name: consider-building
+        label: 作るかどうかを考える
         adopted: false
