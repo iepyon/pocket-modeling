@@ -20,6 +20,18 @@
           }
         ]
       }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/bantty-notify.sh\"",
+            "async": true,
+            "timeout": 60
+          }
+        ]
+      }
     ]
   }
 }
