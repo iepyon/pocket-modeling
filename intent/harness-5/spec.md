@@ -5,6 +5,10 @@
 1. 「同名異義」「異名同義」の説明を、構造チェック `bc_vocabulary_collision` の実装と同じ向きにそろえる。
 2. playbook §2 の「内部 CMD」の表を、§6 の決まりに合わせる。
 3. 参照例から、POLICY と同じ CMD を出す System のシナリオを消す。
+4. playbook §6 の中で、シナリオも書くよう求める 2 か所を、同じ §6 の「POLICY の CMD に、人でない actor のシナリオを置かない」に合わせる。
+
+要件 4 は、実装後のレビューを受けて範囲に足した。
+利用者が「2 か所とも、シナリオは書かず、POLICY に書く」と承認した（2026-12-29、まとめ役から受け取った）。
 
 ## 設計
 
@@ -40,6 +44,11 @@
 - `check --all` は変更の前後とも error 0 件、warn 9 件。違いは、消したぶんだけ番号がずれた 1 か所だけ。
 - `test_html_escaping.py` は、写しを読ませても 7 件すべて通った。
 
+### 5. references/ddd-playbook.md §6 の 2 か所
+
+- 「副作用専用 POLICY の `cmd` 省略基準」の最後の文: 「AGG を更新する処理が含まれるなら必ず `cmd` を書く」にする。
+- 「POLICY とシナリオで同じ動きを書くときは中身を揃える」の「内部の集約を変えないなら〜それを指す」の文: 「POLICY が起こす動きは、内部の集約を変えるときも POLICY だけに書く（`cmd` / `evt` / `agg` を書く）。同じ `cmd` のシナリオを足すのは、CMD の失敗（`errs`）を書きたいときと、人が手で同じ CMD を出す経路も本当にあるときだけで、その `actor` は人にする」にする。構造チェックが警告するのは中身の食い違いなので、この文は「構造チェック `policy_scenario_overlap` が警告する。」の後ろに置く。
+
 ## 完成条件
 
 - **同名異義の向きがそろう**: `quality-check.md` の `bc_vocabulary_collision` の行と `bc-vocabulary-consistency.md` の例が、設計 1、2 の文と一致し、逆向きの説明が references に残っていない
@@ -49,6 +58,7 @@
 - **構造チェックが通る**: `dmlctl check examples/sample.dml.yaml --all` が exit 0 で、warn が変更前の 9 件から増えない
 - **テストが通る**: `test_html_escaping.py` がすべて通り、ほかのテストに新しい失敗がない
 - **監査の指摘が消える**: `/doctor prompt-audit` を再実行し、この 2 件が出ない
+- **§6の中で決まりがそろう**: playbook §6 の 2 か所が設計 5 の文と一致し、`必ず `cmd` と SCENARIO を書く` と `変えるならシナリオを書いて` が playbook に残っていない
 
 ## 懸念点
 

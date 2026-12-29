@@ -194,7 +194,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
   | SAME | SCENARIO の `brs`（§2） | コマンド内の同期処理。Repository のトランザクション境界内で完結 |
   | EVENTUAL | `policies` の要素 | EventBus 経由の非同期処理。別トランザクションで発火 |
 
-- **副作用専用 POLICY の `cmd` 省略基準**: 外部通知 / メール / プッシュ送信など infrastructure 呼び出しで、内部 AGG を一切変更しないものに限り `cmd` を省略できる（対応する SCENARIO も書かない）。AGG を更新する処理が含まれるなら必ず `cmd` と SCENARIO を書く。
+- **副作用専用 POLICY の `cmd` 省略基準**: 外部通知 / メール / プッシュ送信など infrastructure 呼び出しで、内部 AGG を一切変更しないものに限り `cmd` を省略できる（対応する SCENARIO も書かない）。AGG を更新する処理が含まれるなら必ず `cmd` を書く。
 - **`policies[].agg`**: POL の `cmd` が AGG を変更するなら `agg` を併記する（scenarios と対称化）。`dangling_cmd` は `policies[].cmd` も declared として扱う。
 - **bulk / qry の関係**: `bulk: true` のとき `qry` 必須（送信対象リストを明示）。単一宛先が `trg` ペイロードから決まる場合は省略可。HTML §2 では fanout（× N バッジ）で描画。
 - **複数トリガーの join / OR（`trgs`）**:
@@ -244,7 +244,7 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 - **人が見回って期限を判定する業務**（朝の見回りで期限切れを確かめる等）: 期限の数え方は、人のシナリオの `rules[]`（「受取期限は連絡の翌日から 7 開館日」）に書く。期限が来たこと自体を見える出来事にしたいなら、`timer` 付きの POLICY が「期限が来た」EVT（例 `HoldPickupDue`）だけを出し、職員のシナリオがその EVT を受けて期限切れを確定する（状態を変えるのは人のシナリオ）。POLICY に状態変更まで持たせると、上の「人が担う運用」を自動処理と読ませることになる。
 
 - **POLICY が起動する CMD のシナリオへ `next` でつなぐのは、前のシナリオがその POLICY の `trg` を発行するときだけ**: ビルダーは「前のシナリオの evt → その evt を `trg` に持つ POLICY を挿入 → `next` で POLICY の CMD を実行するシナリオへ」とフローを描く（POLICY の `cmd` 付箋は後続シナリオと重複するので描かない）。前のシナリオが `trg` を発行していないのに `next` でつなぐと、図の上では手順の直結に見え、「在庫が閾値を下回ったら焙煎する」という起動条件が消える（例: 入荷の `next` が焙煎に直結）。この場合は、`trg` を発行するシナリオ（例: `システムが在庫の減少を検知する`）を間に挟む。人が直接起動する経路も本当にあるなら、`actor` の違うシナリオに分ける（例: `マスターが焙煎を指示する` / `焙煎ロボットが生豆を焙煎する`）。構造チェック `next_bypasses_policy` が警告する。
-- **POLICY とシナリオで同じ動きを書くときは中身を揃える**: POLICY の `cmd` と同じ `cmd` のシナリオがあるなら、POLICY の `evt` / `agg` はそのシナリオの `evt` / `agg` と一致させる。`cmd` を持たない副作用専用 POLICY（通知など）の `evt` を、別のシナリオにも発行させない（同じ通知の二重記述）。内部の集約を変えないなら POLICY だけに、変えるならシナリオを書いて POLICY は `cmd` でそれを指す。構造チェック `policy_scenario_overlap` が警告する。
+- **POLICY とシナリオで同じ動きを書くときは中身を揃える**: POLICY の `cmd` と同じ `cmd` のシナリオがあるなら、POLICY の `evt` / `agg` はそのシナリオの `evt` / `agg` と一致させる。`cmd` を持たない副作用専用 POLICY（通知など）の `evt` を、別のシナリオにも発行させない（同じ通知の二重記述）。構造チェック `policy_scenario_overlap` が警告する。POLICY が起こす動きは、内部の集約を変えるときも POLICY だけに書く（`cmd` / `evt` / `agg` を書く）。同じ `cmd` のシナリオを足すのは、CMD の失敗（`errs`）を書きたいときと、人が手で同じ CMD を出す経路も本当にあるときだけで、その `actor` は人にする。
 
 ### 検証観点
 
