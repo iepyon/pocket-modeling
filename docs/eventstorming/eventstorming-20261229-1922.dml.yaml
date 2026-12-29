@@ -62,7 +62,8 @@ questions:
     decision_id: D1
   - id: Q2
     topic: だれが使うか
-    status: open
+    status: closed
+    decision_id: D2
   - id: Q3
     topic: 整理した結果を何に使うか
     status: open
@@ -82,3 +83,17 @@ decisions:
         label: どれか1つの場面にしぼる
         adopted: false
     note: 利用者の答えは「３つで」。候補の3つすべて、という意味に受け取っている。どれを優先するかは聞いていない（Q4）
+  - id: D2
+    topic: おもにだれが使うか
+    chosen: self-only
+    decided_by: user
+    options:
+      - name: self-only
+        label: 自分ひとり
+        adopted: true
+      - name: group-members
+        label: 観察会などの仲間
+        adopted: false
+      - name: all-birders
+        label: 野鳥観察をする人みんな
+        adopted: false
