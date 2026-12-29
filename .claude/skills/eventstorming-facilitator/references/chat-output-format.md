@@ -347,4 +347,4 @@ quality-check で **`agg_purpose_minlength` 違反**（AGG `purpose` 未記入 /
 - 「迷ったら `？`」案内は毎ターン繰り返さない (フェーズ完了時 + 初回のみ)
 - 「保存しました」「再起動します」のような実装的なメッセージは出さない
 - フェーズ完了マーク `✅` は使ってよい (進捗が見える)
-- HTML ファイルパス案内は **相対パス** で書く（`docs/eventstorming/...`）、Markdown リンク `[file.html](path)` 形式
+- HTML ファイルパス案内は **相対パス** で書く（`dist/eventstorming/...`）、Markdown リンク `[file.html](path)` 形式

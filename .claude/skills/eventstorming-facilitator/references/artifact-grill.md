@@ -8,7 +8,7 @@
 
 1. 依存の確認: `python3 -c 'import yaml, jsonschema, ruamel.yaml'` が落ちたら `pip install -r .claude/skills/eventstorming-facilitator/requirements.txt`（通常は SessionStart フックが入れている）
 2. `dmlctl init docs/eventstorming/eventstorming-YYYYMMDD-HHMM.dml.yaml --session-id=… --domain=<最初の発言をそのまま>`（`--goal` は後で `set`）
-3. `eventstorming_build.py <dml> --artifact` → `Artifact` で公開（`capabilities` は 下の「初回公開」）
+3. `python3 .claude/skills/eventstorming-facilitator/scripts/eventstorming_build.py <dml> --artifact` → `Artifact` で公開（`capabilities` は 下の「初回公開」）
 4. `grill/current` にフェーズ 1 の質問を 2〜3 問積む（下の例）
 5. チャットには **URL 1 行と「質問はページ上部に出しています」だけ**を書く。**質問文そのものはチャットに載せない**
 
@@ -37,7 +37,7 @@
 
 | 要素 | 置き場所 | 書き手 |
 |---|---|---|
-| ページ本体 | `dist/eventstorming/<session>-artifact.html`（`eventstorming_build.py <dml> --artifact`） | ビルダー（手で編集しない） |
+| ページ本体 | `dist/eventstorming/<session>-artifact.html`（`python3 .claude/skills/eventstorming-facilitator/scripts/eventstorming_build.py <dml> --artifact`） | ビルダー（手で編集しない） |
 | 質問の列 | Artifact の db `grill/current`（`questions[]`） | Claude（`ArtifactData`）。閲覧者は読むだけ |
 | 反映の記録 | Artifact の db `grill/progress`（`reflected{}`） | Claude（`ArtifactData`） |
 | 回答 | Artifact の db `answers/<qid>--<回答者id>` | 閲覧者（質問パネル） |
@@ -47,7 +47,7 @@
 
 ### 初回公開
 
-1. `python3 scripts/eventstorming_build.py docs/eventstorming/<session>.dml.yaml --artifact`
+1. `python3 .claude/skills/eventstorming-facilitator/scripts/eventstorming_build.py docs/eventstorming/<session>.dml.yaml --artifact`
 2. `Artifact` ツールで `<session>-artifact.html` を公開。`capabilities` は次のとおり（再公開時は省略すれば引き継がれる）:
    ```json
    {"db": {"rules": [{"path": "grill", "write": "admin"}]},
@@ -115,12 +115,12 @@
 1. **未反映の回答**をすべて拾う。通知 1 回につき 1 件とは限らない。未反映とは「`qid` が `reflected` に無い」か「回答の `at` が `reflected[qid].at` より新しい」（**選び直された回答**）もの。1 コマンドで出せる:
    ```sh
    # ArtifactData list collection=answers と get grill/progress を、同じ out_dir に保存してから
-   python3 scripts/grill_pending.py <out_dir>    # 未反映が無ければ exit 0・何も出さない。あれば exit 1 で一覧
+   python3 .claude/skills/eventstorming-facilitator/scripts/grill_pending.py <out_dir>    # 未反映が無ければ exit 0・何も出さない。あれば exit 1 で一覧
    ```
    通知で起きて未反映が 0 件なら（処理済みの回答に対する遅れた通知）、チャットにも何も書かずにターンを終える
 2. **先に質問の列を補充する**（回答者は待たずに次へ進んでいるので、列を空にしないことが最優先）。反映済みで全員が答えた質問は列から外し、深掘りがあれば先頭に、足りなければ独立した質問を後ろに足す
 3. 回答を解釈して DML を dmlctl で更新（build + validate は自動）。`hint: true` の回答は ①会話プロトコルの `？` シグナルとして扱い、DML は変えずに `hint` を付けた質問を新しい qid で列の先頭に出し直す
-4. `eventstorming_build.py <dml> --artifact` → 同じファイルパスで `Artifact` 再公開（dmlctl の書き込みは、`<session>-artifact.html` が既にあれば自動でそれも作り直し「Artifact を再公開してください」と出す。**その表示が出たら、そのターンのうちに再公開する**）。**再公開は 1 ターンに 1 回**: 未反映の回答をすべて DML に反映し終えてからまとめて行う（1 回答ごとに再公開しない。版が積み上がり、開いている画面の差し替えが続く）。開いている画面はモデル部分が更新され、質問エリアの表示中の質問・選択中の選択肢・書きかけの文章は引き継がれる（`hot.snapshot`）
+4. `python3 .claude/skills/eventstorming-facilitator/scripts/eventstorming_build.py <dml> --artifact` → 同じファイルパスで `Artifact` 再公開（dmlctl の書き込みは、`<session>-artifact.html` が既にあれば自動でそれも作り直し「Artifact を再公開してください」と出す。**その表示が出たら、そのターンのうちに再公開する**）。**再公開は 1 ターンに 1 回**: 未反映の回答をすべて DML に反映し終えてからまとめて行う（1 回答ごとに再公開しない。版が積み上がり、開いている画面の差し替えが続く）。開いている画面はモデル部分が更新され、質問エリアの表示中の質問・選択中の選択肢・書きかけの文章は引き継がれる（`hot.snapshot`）
 5. 反映した qid を `grill/progress.reflected` に `summary` つきで書く（ヒント要求の qid も、応答したら書く）。`at` は**反映した時刻**（回答の `at` 以降）にする。2 と 5 は `batch` で 1 回にまとめてよい
 6. **コメントへの返信は、確認の質問を出したとき（食い違い・選び直しの影響が大きいとき）だけ**。通常の反映は反映エリアの `summary` で伝わるので返信しない（毎回返すとスレッドが「返信待ち」の印で埋まるだけで、読み手の役に立たない）
 7. **ターンを終える前に、必ず 1 の `grill_pending.py` をもう一度回す**。exit 1 なら 1 に戻る（パネルは連続回答の通知を 1 回にまとめるので、後から届いた分は通知されないことがある。ここを抜かすと、パネルが「反映中」のまま回り続ける）
