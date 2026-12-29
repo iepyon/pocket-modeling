@@ -99,8 +99,12 @@ questions:
     status: open
   - id: Q12
     topic: 出来事の候補の並びに、抜けや違いはないか
+    status: closed
+    note: 候補は、聞いた話をもとに作業役が並べ、利用者が確かめた
+    decision_id: D6
+  - id: Q13
+    topic: 流れを大きく区切る節目は、どの出来事か
     status: open
-    note: 候補は、聞いた話をもとに作業役が並べたもの。確かめるまでは仮
 decisions:
   - id: D1
     topic: 野鳥観察のどの場面を助けるか
@@ -170,6 +174,20 @@ decisions:
       - name: usual-place
         label: いつもの場所に行く
         adopted: false
+  - id: D6
+    topic: 出来事の候補の並びに、抜けや違いはないか
+    chosen: keep-as-is
+    decided_by: user
+    options:
+      - name: keep-as-is
+        label: このままでよい
+        adopted: true
+      - name: add-missing
+        label: 足りない出来事がある
+        adopted: false
+      - name: change-order
+        label: 順番や中身が違う
+        adopted: false
 narratives:
   - id: place-first
     kind: happy
@@ -213,25 +231,23 @@ scenarios:
     actor: Birder
     cmd: ChooseTargetBird
     evt: TargetBirdChosen
-    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ。見たい鳥を先に決める流れのときだけ'
+    note: '見たい鳥を先に決める流れのときだけ'
   - name: 観察する人がその鳥がいる場所を調べる
     ctx: birding
     actor: Birder
     cmd: LookUpBirdLocation
     evt: BirdLocationLookedUp
-    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ。見たい鳥を先に決める流れのときだけ'
+    note: '見たい鳥を先に決める流れのときだけ'
   - name: 観察する人が行く場所を決める
     ctx: birding
     actor: Birder
     cmd: ChooseDestination
     evt: DestinationChosen
-    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ'
   - name: 観察する人が鳥を見つける
     ctx: birding
     actor: Birder
     cmd: SpotBird
     evt: BirdSpotted
-    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ'
   - name: 観察する人が何の鳥か見分ける
     ctx: birding
     actor: Birder
@@ -242,16 +258,14 @@ scenarios:
         evt: BirdIdentified
       - cond: 見分けられない
         evt: IdentificationGivenUp
-    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ'
   - name: 観察する人が写真を撮る
     ctx: birding
     actor: Birder
     cmd: PhotographBird
     evt: BirdPhotographed
-    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ'
   - name: 観察する人が見た鳥を記録に残す
     ctx: birding
     actor: Birder
     cmd: RecordSighting
     evt: SightingRecorded
-    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ。観察から帰ったあと'
+    note: '観察から帰ったあと'
