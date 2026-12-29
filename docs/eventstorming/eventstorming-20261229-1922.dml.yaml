@@ -52,11 +52,11 @@
 session:
   id: eventstorming-20261229-1922
   domain: 野鳥観察のワークフローを助けてくれるアプリ
-  status: Phase 3 (イベント発見中)
+  status: Phase 3 完了（ここで止めて、続けるかを決める）
   started_at: '2026-12-29T19:22:00+09:00'
   html_link: ../../dist/eventstorming/eventstorming-20261229-1922.html
   goal: モデリングを試す（アプリを作ることは目的にしていない）
-  phase: '2'
+  phase: '3'
 questions:
   - id: Q1
     topic: 野鳥観察のどの場面を助けたいか
@@ -104,7 +104,8 @@ questions:
     decision_id: D6
   - id: Q13
     topic: 流れを大きく区切る節目は、どの出来事か
-    status: open
+    status: closed
+    decision_id: D7
 decisions:
   - id: D1
     topic: 野鳥観察のどの場面を助けるか
@@ -188,6 +189,20 @@ decisions:
       - name: change-order
         label: 順番や中身が違う
         adopted: false
+  - id: D7
+    topic: 流れを大きく区切る節目は、どの出来事か
+    chosen: place-bird-record
+    decided_by: user
+    options:
+      - name: place-bird-record
+        label: 場所が決まる・鳥が分かる・記録が残る
+        adopted: true
+      - name: place-record
+        label: 場所が決まる・記録が残る
+        adopted: false
+      - name: spot-record
+        label: 鳥が見つかる・記録が残る
+        adopted: false
 narratives:
   - id: place-first
     kind: happy
@@ -243,6 +258,7 @@ scenarios:
     actor: Birder
     cmd: ChooseDestination
     evt: DestinationChosen
+    pivotal: true
   - name: 観察する人が鳥を見つける
     ctx: birding
     actor: Birder
@@ -258,6 +274,7 @@ scenarios:
         evt: BirdIdentified
       - cond: 見分けられない
         evt: IdentificationGivenUp
+    pivotal: true
   - name: 観察する人が写真を撮る
     ctx: birding
     actor: Birder
@@ -269,3 +286,4 @@ scenarios:
     cmd: RecordSighting
     evt: SightingRecorded
     note: '観察から帰ったあと'
+    pivotal: true
