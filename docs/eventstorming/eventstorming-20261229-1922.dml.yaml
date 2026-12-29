@@ -58,10 +58,27 @@ session:
 questions:
   - id: Q1
     topic: 野鳥観察のどの場面を助けたいか
-    status: open
+    status: closed
+    decision_id: D1
   - id: Q2
     topic: だれが使うか
     status: open
   - id: Q3
     topic: 整理した結果を何に使うか
     status: open
+  - id: Q4
+    topic: 3つの場面のうち、どれをいちばん優先するか
+    status: open
+decisions:
+  - id: D1
+    topic: 野鳥観察のどの場面を助けるか
+    chosen: all-three-scenes
+    decided_by: user
+    options:
+      - name: all-three-scenes
+        label: 出かける前の準備・観察中の記録や見分け・帰ってからの整理や共有の3つとも
+        adopted: true
+      - name: single-scene
+        label: どれか1つの場面にしぼる
+        adopted: false
+    note: 利用者の答えは「３つで」。候補の3つすべて、という意味に受け取っている。どれを優先するかは聞いていない（Q4）
