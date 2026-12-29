@@ -52,11 +52,11 @@
 session:
   id: eventstorming-20261229-1420
   domain: 【シミュレーション】AI を前提にした建築の施工業務（注文から検査済証まで）
-  status: フェーズ 6 完了（意思決定ログの棚卸し）
+  status: フェーズ 7 完了（整合性チェック）。モデル検査は、本体が 21 手まで網羅して違反なし、縮めた写しで網羅して違反なし
   html_link: ../../dist/eventstorming/eventstorming-20261229-1420.html
   goal: AI を使う前提の仕事の進め方を社内でそろえる。そのあとシステムを作るときの要件としても使う。いちばん整理したいのは工程の組み替え
   note: 担当者の答えは、AI が演じた役の発言である。目線は、施工だけを請ける中堅ゼネコンの現場所長（鉄骨 7 階建ての事務所ビル）。図面は発注者から受け取り、設計と工事監理は別の設計事務所が担う
-  phase: '6'
+  phase: '7'
 questions:
   - id: Q1
     topic: 完了検査をする人と、検査済証を出す人は同じか
@@ -196,6 +196,16 @@ questions:
   - id: Q29
     topic: 組み替えの承認前に、すでに引き受けてくれた協力会社へ新しい日を仮押さえするとき、元の日の約束は残すか
     why: 今の形では、まだ頼んでいない会社にしか仮押さえができない
+    status: open
+  - id: Q30
+    topic: 承認の前に仮押さえを断られ、別の会社が見つかったとき、その会社に本決まりだと伝えてよいか
+    why: モデル検査の反例。全体工程表も予算も承認されていないのに、本決まりにできてしまう流れだった
+    status: closed
+    decision_id: D25
+    note: '何社目でも承認の前は仮押さえまで（担当者の答え）。反例の手順: 仮押さえをお願いする → 断られる → 別の会社が見つかる → 本決まりだと伝える'
+  - id: Q31
+    topic: 全体工程表を承認する前に図面が変わったとき、工程の組み替えとして扱うか、案の作り直しとして扱うか
+    why: モデル検査の反例の途中で、まだ承認していない工程を組み替えて承認する手順が出た。今の形ではそれができてしまう
     status: open
 narratives:
   - id: happy
@@ -729,6 +739,25 @@ decisions:
       - TellSiteManagerOnStopCheckRequested
     decided_by: ai-persona
     note: 注文を直すのは、所長が数量を承認してから
+  - id: D25
+    topic: 承認の前に仮押さえを断られ、別の会社が見つかったとき、その会社に本決まりだと伝えてよいか
+    chosen: hold-only-for-any-company
+    options:
+      - name: hold-only-for-any-company
+        label: 何社目でも、承認の前は仮押さえまで。本決まりは、全体工程表と予算の両方が承認されてから
+        adopted: true
+        why: 断られたあとは焦って「決まりで」と言ってしまう。予算が通らずに頼めなくなったら、相手に顔向けできない
+      - name: commit-after-refusal
+        label: 一度断られて見つけた会社だけは、承認の前でも本決まりにしてよい
+      - name: wait-schedule-only
+        label: 全体工程表が承認されていれば、予算はまだでもよい
+        why_not: 予算が通らなくて頼めなくなると、相手に顔向けできない
+    affects:
+      - SubcontractorBooking
+      - MasterSchedule
+      - ExecutionBudget
+    decided_by: ai-persona
+    note: モデル検査の反例から見つかった。D13 と同じ考え方
 contexts:
   - name: project-setup
     label_ja: 工事の準備
@@ -987,6 +1016,7 @@ contexts:
         SubcontractorBooking.NO_COMPANY_AVAILABLE: 来られる会社がいない
         SubcontractorBooking.HOLD_ASKED: 仮押さえの返事待ち
         SubcontractorBooking.HOLD_CANCELLED: 仮押さえを取り消した
+        SubcontractorBooking.HOLD_DECLINED: 仮押さえを断られた
     up:
       - ctx: project-setup
         rel: Customer-Supplier
@@ -1375,9 +1405,12 @@ scenarios:
       - cond: 無理（別の会社に仮押さえをお願いする）
         evt: TentativeHoldDeclined
         next: 現場が協力会社に仮押さえをお願いする
-        to: DECLINED
+        to: HOLD_DECLINED
     note: 返事は電話のその場でもらう。正式に頼むのは、全体工程表と予算が承認されてから
     decided_by: ai-persona
+    rules:
+      - rule: 断られて見つけた別の会社にも、承認の前は仮押さえまで。本決まりだと伝えるのは、全体工程表と予算の両方が承認され、正式に頼むとき
+        why: 断られたあとは焦って「決まりで」と言ってしまう。予算が通らずに頼めなくなったら、相手に顔向けできない
   - name: 現場が協力会社に仮押さえの日の変更を電話する
     ctx: subcontracting
     actor: SiteStaff
@@ -1654,9 +1687,17 @@ scenarios:
           - NONE
           - ORDERED
         every: true
+      - agg: MasterSchedule
+        in:
+          - APPROVED
+      - agg: ExecutionBudget
+        in:
+          - APPROVED
     rules:
       - rule: その作業に要る資材が全部、組み替えたあとの日に間に合うと決まってから伝える
         why: 材料が来ない日に職人が来てしまう
+      - rule: 本決まりだと伝えるのは、全体工程表と予算の両方が承認されてから
+        why: 予算が通らずに頼めなくなったら、相手に顔向けできない
     errs:
       - cond: その作業に要る資材のどれかが、新しい日に間に合うとまだ決まっていない
         err: DeliveryDateNotSettled
@@ -2766,6 +2807,7 @@ aggregates:
     states:
       - HOLD_ASKED
       - HELD
+      - HOLD_DECLINED
       - HOLD_CANCELLED
       - REQUESTED
       - ACCEPTED
@@ -2778,14 +2820,14 @@ aggregates:
     transitions:
       - from:
           - NONE
-          - DECLINED
+          - HOLD_DECLINED
           - HOLD_CANCELLED
         to: HOLD_ASKED
         via: RequestTentativeHold
       - from: HOLD_ASKED
         to:
           - HELD
-          - DECLINED
+          - HOLD_DECLINED
         via: ReplyToTentativeHold
       - from: HELD
         to:
@@ -2795,6 +2837,7 @@ aggregates:
       - from:
           - NONE
           - HELD
+          - HOLD_DECLINED
           - HOLD_CANCELLED
           - DECLINED
         to: REQUESTED
@@ -3469,7 +3512,17 @@ actions:
     done: false
     note: 急がない（担当者の答え）
   - id: A5
-    text: 品質チェックで見つかった未決の点（Q17〜Q29）を、所長と本社の購買に確かめる
+    text: 品質チェックで見つかった未決の点（Q17〜Q29・Q31）を、所長と本社の購買に確かめる
     owner: 所長
     done: false
-    note: 意味チェックの指摘から足した
+    note: 意味チェックとモデル検査から足した
+  - id: A6
+    text: AI が演じた担当者の決定（D1〜D25 のうち ai-persona のもの）と、AI の描き方の選び（D18〜D20）を、実際の現場の人に確かめる
+    owner: 所長
+    done: false
+    note: 担当者の答えは AI が演じた役の発言。D21〜D25 は、設定に無くその場で作った答えをもとにしている
+  - id: A7
+    text: 意味チェック 6 観点を、直したあとのモデルにもう一度かける
+    owner: 進行役
+    done: false
+    note: 今ある結果は、直す前のモデルのもの
