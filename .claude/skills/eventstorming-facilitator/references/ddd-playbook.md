@@ -58,9 +58,9 @@ DML（Domain Modeling Language）に関するルールは 3 つの真実源に�
 
   | 類型 | 書き方 | 例 |
   |----|-------|----|
-  | 時刻駆動（タイムアウト・失効） | BULK policy（`qry`・`cmd` 必須）＋ 対応する scenario（actor: System） | `DetectArrivalTimeoutWhenItemNotReceived` policy + `システムが未着タイムアウトを検出する` scenario |
+  | 時刻駆動（タイムアウト・失効） | BULK policy（`qry`・`cmd` 必須）。`actor: System` の scenario は置かない（§6） | `DetectArrivalTimeoutWhenItemNotReceived` policy |
   | 外部コールバック（決済結果通知等） | 結果を 2 値以上に分けるなら `brs` で SAME-TX 分岐、別トランザクションなら policy | ExecutePayout の brs に PayoutExecuted / PayoutFailed |
-  | 内部副作用（再試行・補償・リカバリ） | 別 scenario（actor: System）。trigger 元は前 scenario の `brs[].next` か policy | `システムが入金をリトライする` |
+  | 内部副作用（再試行・補償・リカバリ） | policy が起こすなら `policies[].cmd` だけで書く（§6）。前 scenario の `brs[].next` で続くなら別 scenario（actor: System） | `システムが入金をリトライする` |
 
 ### 検証観点
 

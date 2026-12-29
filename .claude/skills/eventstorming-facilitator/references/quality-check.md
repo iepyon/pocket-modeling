@@ -39,7 +39,7 @@ DML 品質チェックは **2 段階**で行い、`invariants[]` があるとき
 | `decision_chosen_adopted` | `chosen` が `options[].name` に無い／`adopted: true` が複数、または `chosen` と不一致（`adopted` は任意。省略は違反ではない） | `chosen` を選択肢の name に合わせる。`adopted` は 1 件にするか省く |
 | `decision_affects_presence` | decisions[].affects が欠落 / 空 | 影響を受ける AGG / Policy / BC を記載 |
 | `err_name_quality` | errs[].err が数字入りコード風 or 1 語のみの汎用語 | 業務語彙の複合語エラー名に |
-| `bc_vocabulary_collision` | lang 辞書の同名異義（同 EN 別ラベル）/ 異名同義（同ラベル別 EN） | 識別子統一 or note で Conformist/ACL 明示 |
+| `bc_vocabulary_collision` | lang 辞書の同名異義（同ラベル別 EN）/ 異名同義（同 EN 別ラベル） | 識別子統一 or note で Conformist/ACL 明示 |
 | `crud_cmd_naming` | CMD が CRUD 風接頭辞（Create/Add/Update/Delete/Get/Set 等） | 業務行為の動詞に言い換え |
 | `subdomain_classification` | コアドメイン蒸留の未実施（domains[].subs 未定義・contexts[].sub 未設定/参照切れ・CORE 0 件・全件 CORE） | domains[].subs に CORE/SUPPORTING/GENERIC を定義し contexts[].sub で割り当て |
 | `transition_state_integrity` | transitions[].from/to・terminalStates が states に無い（`from: NONE` は許容）／同じ (from, via) が曖昧（to 重複 or when 欠落） | states か遷移を修正。分岐は `when` 付きで to を分ける |
