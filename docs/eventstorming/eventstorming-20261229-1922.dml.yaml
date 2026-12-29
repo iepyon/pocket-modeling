@@ -52,11 +52,11 @@
 session:
   id: eventstorming-20261229-1922
   domain: 野鳥観察のワークフローを助けてくれるアプリ
-  status: Phase 2 (ストーリー確認中)
+  status: Phase 3 (イベント発見中)
   started_at: '2026-12-29T19:22:00+09:00'
   html_link: ../../dist/eventstorming/eventstorming-20261229-1922.html
   goal: モデリングを試す（アプリを作ることは目的にしていない）
-  phase: '1'
+  phase: '2'
 questions:
   - id: Q1
     topic: 野鳥観察のどの場面を助けたいか
@@ -79,7 +79,8 @@ questions:
     note: 利用者の答えは2パターンとも。仮に、場所を先に決めるほうを中心の流れに置いている
   - id: Q6
     topic: 見たい鳥を先に決めたとき、行く場所はどう決めるか
-    status: open
+    status: closed
+    decision_id: D5
   - id: Q7
     topic: 何の鳥か見分けられなかったときは、どうするか
     status: closed
@@ -93,6 +94,13 @@ questions:
   - id: Q10
     topic: 見分けられなかった鳥を、写真や記録に残すことがあるか
     status: open
+  - id: Q11
+    topic: 見たい鳥に会えなかったときは、どうするか
+    status: open
+  - id: Q12
+    topic: 出来事の候補の並びに、抜けや違いはないか
+    status: open
+    note: 候補は、聞いた話をもとに作業役が並べたもの。確かめるまでは仮
 decisions:
   - id: D1
     topic: 野鳥観察のどの場面を助けるか
@@ -148,6 +156,20 @@ decisions:
       - name: look-up-on-site
         label: その場で図鑑などで調べる
         adopted: false
+  - id: D5
+    topic: 見たい鳥を先に決めたとき、行く場所はどう決めるか
+    chosen: look-up-habitat
+    decided_by: user
+    options:
+      - name: look-up-habitat
+        label: その鳥がいる場所を調べる
+        adopted: true
+      - name: past-sighting-place
+        label: 前にその鳥を見た場所に行く
+        adopted: false
+      - name: usual-place
+        label: いつもの場所に行く
+        adopted: false
 narratives:
   - id: place-first
     kind: happy
@@ -156,8 +178,80 @@ narratives:
   - id: bird-first
     kind: alt
     title: 見たい鳥を決めてから出かける
-    prose: 出かける前に、まず見たい鳥を決める。[?] そのあと行く場所をどう決めるかは、まだ聞いていない。
+    prose: 出かける前に、まず見たい鳥を決める。次に、その鳥がいる場所を調べて、行く場所を決める。[?] 見たい鳥に会えなかったときにどうするかは、まだ聞いていない。
   - id: unidentified-bird
     kind: alt
     title: 何の鳥か見分けられない
     prose: 観察中に鳥を見つけたが、何の鳥か見分けられない。そのときは、あきらめて次の鳥を探す。[?] 見分けられなかった鳥を、写真や記録に残すことがあるかは、まだ聞いていない。
+contexts:
+  - name: birding
+    label_ja: 野鳥観察（仮）
+    note: '[?] まとまりの分け方は、まだ決めていない。流れ図を出すために仮に1つにしている'
+    lang:
+      actors:
+        Birder: 観察する人
+      cmds:
+        ChooseTargetBird: 見たい鳥を決める
+        LookUpBirdLocation: その鳥がいる場所を調べる
+        ChooseDestination: 行く場所を決める
+        SpotBird: 鳥を見つける
+        IdentifyBird: 何の鳥か見分ける
+        PhotographBird: 写真を撮る
+        RecordSighting: 見た鳥を記録に残す
+      evts:
+        TargetBirdChosen: 見たい鳥が決まった
+        BirdLocationLookedUp: その鳥がいる場所が分かった
+        DestinationChosen: 行く場所が決まった
+        BirdSpotted: 鳥が見つかった
+        BirdIdentified: 何の鳥か分かった
+        IdentificationGivenUp: 見分けるのをあきらめた
+        BirdPhotographed: 写真が撮れた
+        SightingRecorded: 見た鳥が記録に残った
+scenarios:
+  - name: 観察する人が見たい鳥を決める
+    ctx: birding
+    actor: Birder
+    cmd: ChooseTargetBird
+    evt: TargetBirdChosen
+    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ。見たい鳥を先に決める流れのときだけ'
+  - name: 観察する人がその鳥がいる場所を調べる
+    ctx: birding
+    actor: Birder
+    cmd: LookUpBirdLocation
+    evt: BirdLocationLookedUp
+    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ。見たい鳥を先に決める流れのときだけ'
+  - name: 観察する人が行く場所を決める
+    ctx: birding
+    actor: Birder
+    cmd: ChooseDestination
+    evt: DestinationChosen
+    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ'
+  - name: 観察する人が鳥を見つける
+    ctx: birding
+    actor: Birder
+    cmd: SpotBird
+    evt: BirdSpotted
+    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ'
+  - name: 観察する人が何の鳥か見分ける
+    ctx: birding
+    actor: Birder
+    cmd: IdentifyBird
+    brMode: exclusive
+    brs:
+      - cond: 見分けられた
+        evt: BirdIdentified
+      - cond: 見分けられない
+        evt: IdentificationGivenUp
+    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ'
+  - name: 観察する人が写真を撮る
+    ctx: birding
+    actor: Birder
+    cmd: PhotographBird
+    evt: BirdPhotographed
+    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ'
+  - name: 観察する人が見た鳥を記録に残す
+    ctx: birding
+    actor: Birder
+    cmd: RecordSighting
+    evt: SightingRecorded
+    note: '[?] 聞いた話から作業役が並べた候補。利用者の確認はまだ。観察から帰ったあと'
