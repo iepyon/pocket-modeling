@@ -27,11 +27,12 @@
 #
 # 命名方針:
 #   - トップレベルキーは略語禁止（contexts / aggregates / scenarios / policies / queries /
-#     decisions / questions / actions / narratives / domains / session）
+#     decisions / questions / actions / narratives / domains / session / invariants）
 #   - 散文は narratives[] に一本化。ハッピーパスは kind: happy のエントリ、代替は kind: alt
 #   - ネストの短いキー（name/type/vision/note/lang/mod/qry/cmd/evt/agg/pol 等）は維持
 #   - 主なネスト略語: ctx / aggs / sub(s) / up / dn / rel / prRoles / brMode / brs /
-#     cond / err / errs / resp / tech / trg / trgs / evts / cmds / lang / mod / via
+#     cond / err / errs / resp / tech / trg / trgs / evts / cmds / pols / qrys / vos /
+#     lang / mod / via
 # 型の方針:
 #   - 「単数を表すキー＝文字列／複数を表すキー＝配列」が基本（例: queries[].users=文字列、
 #     queries[].sources / scenarios[].pol / attrs / params=配列）。
