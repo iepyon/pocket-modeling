@@ -28,7 +28,7 @@ EventStorming／DDD ドメインモデリングのファシリテータースキ
 リポジトリルートから実行。依存（`pyyaml` / `jsonschema` / `ruamel.yaml`、モデル検査用の `quint` と Java 21+）は SessionStart フック `.claude/hooks/session-start.sh` が入れる。
 
 ```sh
-d() { python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py "$@"; }
+# 下の d は python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py の略。関数は定義せず、このパスのまま実行する
 d views / d checks                      # view 名・構造チェック観点の一覧
 d view  <file> --view=<name>            # 観点別に読む
 d init  <file> --session-id=<id> --domain=<name>
