@@ -38,6 +38,7 @@ description: Facilitate DDD domain modeling sessions via EventStorming conversat
 - `cmd` / `evt` / `actor` / 集約 / POLICY / 状態を新しく使ったら、所属 BC の `lang` に**同じターンで**日本語ラベルを足す（無いと図が英語のまま。`check --check=language_coverage`）。`scenarios[].ctx` に使う BC も同じターンに `contexts[]` へ宣言する
 - `policies[]` は EVENTUAL-TX 専用（SAME-TX の分岐は `brs`）。**POLICY は「システムが必ずそうする」**。職員が判断して行う運用ルールは人のシナリオの `rules` に書く。POLICY の CMD に `System` など人でない actor のシナリオを置かない（playbook §6）
 - 期限・時間（「〜日以内」「毎週〜」）は散文に流さず `policies[].timer` に書く（聞き方は `references/session-guide.md`）
+- `narratives[].prose` には、利用者が答えたことだけを事実として書く。聞いていない人数・同行者・場所・順序などを、文をつなぐために補わない。必要なら `[?]` を付け、`questions[]` に項目を足す。公開の前に、prose を1文ずつ利用者の答えと突き合わせる。
 - 代替フローには `narratives[].via` を書く（書かないと図がハッピーパスと同じ道になる）。失敗の分岐に `terminal: happy` を書かない（playbook §12）
 - 他の集約の状態が出てくる決まりは自然文の `rules` だけだと検査されない。前提なら `requires`（分岐ごとなら `brs[].requires`）、同時に成り立ってはいけない組なら `invariants[]`。そこに出る集約は生成を `from: NONE` の遷移で書く（範囲外で生まれるなら `aggregates[].initial`）（playbook §3・§8）
 - `rules` / `errs` は全シナリオの義務ではない。業務価値のある所に絞る（`view --view=coverage` の残欠はバグではない）

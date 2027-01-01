@@ -4,8 +4,8 @@
 ## 変更するファイル
 - `.claude/skills/eventstorming-facilitator/SKILL.md`
 ## 作業の順番
-- [ ] 1行を足してコミットする
-- [ ] テストを全部動かし、evidence.md を書く
+- [x] 1行を足してコミットする
+- [ ] テストを動かし、evidence.md を書く
 ## リスク
 - なし
 ## 確かめ方
