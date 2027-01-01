@@ -7,9 +7,9 @@
 - 確かめ方: spec.md の1行を取り出し、`grep -cxF` で `$S` と丸ごと比べた。位置は `grep -n` で見た
 - 出力: 一致は1件。41行目にあり、「特に間違えやすいもの」（35行目）の中で `narratives[].via` の行（42行目）の直前
 ## 2. ほかの部分は変わらない
-- 結果: 満たしていない（`$S` の差分は1行の追加だけ。ほかに bantty のフックが残っている）
-- 確かめ方: `git diff --numstat main HEAD -- . ':!intent'`
-- 出力: `$S` は追加1行、削除0行。ほかに `ce2f552` で bantty が足した `.claude/hooks/bantty-notify.sh`（12行）と `.claude/settings.json`（12行）が出る。消してよいかは利用者の答え待ち
+- 結果: 満たした
+- 確かめ方: `git diff --numstat main HEAD`
+- 出力: `intent/` の外は `$S` の追加1行、削除0行だけ。bantty が足したフックの2か所は、利用者の答えを受けて `c8c498f` で消した
 ## 3. テストが通る
 - 結果: 満たした
 - 確かめ方: `python3 -m pytest -q tests` と `bash tests/smoke_test_dmlctl.sh`
