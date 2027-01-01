@@ -17,6 +17,7 @@ EventStorming／DDD ドメインモデリングのファシリテータースキ
 - dmlctl の書き込みは schema 検証と HTML の再ビルドを自動で回す（`--no-postprocess` で抑止）。HTML は手で編集しない
 - チャットに DML 全文を流さない
 - Artifact ツールがあるセッションでは HTML を Artifact として公開し、質問はページ上部のパネルに出す（`<skill>/references/artifact-grill.md`）
+- intent.md・spec.md・plan.md（作業の目的・仕様・手順の文書）と、承認を求める説明は短く書く。1項目は1〜2文、重なる項目は1つにまとめ、理由は利用者の判断に要る分だけ添える。
 
 ## YAML キーの命名規約
 
