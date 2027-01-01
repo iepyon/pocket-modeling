@@ -331,7 +331,7 @@ python3 $SKILL/dmlctl.py quint <file> --verify   # Apalache による有界の�
 
 ## もっと知る
 
-- 運用原則・命名規約・アーキテクチャ詳細 → [CLAUDE.md](./CLAUDE.md)
+- 運用原則・アーキテクチャ詳細 → [CLAUDE.md](./CLAUDE.md)
 - ファシリテーションの進め方 → `.claude/skills/eventstorming-facilitator/SKILL.md`
 - DDD モデリングルール（定義・命名・設計判断・検証観点）→ `references/ddd-playbook.md`
 - DML の構文（型・enum・命名 pattern）→ `references/dml.schema.yaml`
