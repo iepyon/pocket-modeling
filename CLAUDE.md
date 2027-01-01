@@ -18,11 +18,6 @@ EventStorming／DDD ドメインモデリングのファシリテータースキ
 - チャットに DML 全文を流さない
 - Artifact ツールがあるセッションでは HTML を Artifact として公開し、質問はページ上部のパネルに出す（`<skill>/references/artifact-grill.md`）
 
-## YAML キーの命名規約
-
-- **トップレベルは略語禁止**：`contexts` / `aggregates` / `scenarios` / `policies` / `queries` / `decisions` / `questions` / `actions` / `narratives` / `domains` / `session` / `invariants`
-- **ネストの短いキーは略語のまま**：`ctx` / `aggs` / `cmds` / `evts` / `pols` / `qrys` / `vos` / `trg` / `trgs` / `brs` / `brMode` / `up` / `dn` / `rel` など（意図的な設計。schema 冒頭の「命名方針」）
-
 ## 主要なコマンド
 
 リポジトリルートから実行。依存（`pyyaml` / `jsonschema` / `ruamel.yaml`、モデル検査用の `quint` と Java 21+）は SessionStart フック `.claude/hooks/session-start.sh` が入れる。
