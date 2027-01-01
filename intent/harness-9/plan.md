@@ -5,9 +5,9 @@
 ## 変更するファイル
 - `.claude/settings.json`、`CLAUDE.md`
 ## 作業の順番
-- [ ] settings.json に許可の2行を足す
-- [ ] CLAUDE.md の `d()` の行を置き換える
-- [ ] 完成条件と既存のテストを確かめ、evidence.md を書く
+- [x] settings.json に許可の2行を足す
+- [x] CLAUDE.md の `d()` の行を置き換える
+- [x] 完成条件と既存のテストを確かめ、evidence.md を書く
 ## リスク
 - 設定の変更が、この作業の権限で断られるかもしれない。断られたら止まって知らせる。
 ## 確かめ方
