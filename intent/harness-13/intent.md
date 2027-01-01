@@ -2,7 +2,7 @@
 ## 問題
 - modeling-simulation の plan.md に「長い」と2回指摘があった（日付は記録にない）。
 ## 期待する成果
-- 利用者が、intent・spec・plan と承認の説明をすぐ読み切れる。
+- intent・spec・plan と承認の説明を読み切れる。
 ## 影響を受ける利用者とシステム
 - 利用者と、`CLAUDE.md` を読む AI。
 ## 価値の確かめ方
