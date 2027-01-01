@@ -1,4 +1,10 @@
 {
+  "permissions": {
+    "allow": [
+      "Bash(python3 .claude/skills/eventstorming-facilitator/scripts/dmlctl.py:*)",
+      "Bash(python3 .claude/skills/eventstorming-facilitator/scripts/eventstorming_build.py:*)"
+    ]
+  },
   "hooks": {
     "SessionStart": [
       {
