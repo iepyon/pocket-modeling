@@ -25,6 +25,27 @@
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/skills/eventstorming-facilitator/scripts/hooks/block_direct_dml.py\""
           }
         ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|Artifact|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$CLAUDE_CODE_REMOTE\" = true ] && cd \"$CLAUDE_PROJECT_DIR\" || exit 0; for g in .git/bantty/guard/guard.py .bantty/guard/guard.py; do [ ! -f \"$g\" ] || { python3 \"$g\" tool || exit 2; exit 0; }; done",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$CLAUDE_CODE_REMOTE\" = true ] && cd \"$CLAUDE_PROJECT_DIR\" || exit 0; for g in .bantty/guard/guard.py .git/bantty/guard/guard.py; do [ ! -f \"$g\" ] || { python3 \"$g\" prompt; exit; }; done",
+            "timeout": 20
+          }
+        ]
       }
     ]
   }
