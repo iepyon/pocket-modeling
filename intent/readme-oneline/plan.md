@@ -4,8 +4,8 @@
 ## 変更するファイル
 - `README.md`
 ## 作業の順番
-- [ ] `README.md` に1行を足す
-- [ ] 差分を確かめ、evidence.md を書く
+- [x] `README.md` に1行を足す
+- [x] 差分を確かめ、evidence.md を書く
 ## リスク
 - なし
 ## 確かめ方
