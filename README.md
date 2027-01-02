@@ -1,5 +1,7 @@
 # pocket-modeling
 
+業務の流れとルールを、AI と話しながらドメインモデルに整理する Claude Code 用のスキル集。
+
 <p align="center">
   <img src="docs/assets/pocket-modeling-promo.svg" alt="pocket-modeling 紹介動画: 話しかけるだけでドメインモデルが育ち、検証済みの YAML と閲覧用 HTML になる" width="880">
 </p>
